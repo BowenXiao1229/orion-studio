@@ -1,0 +1,819 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub zotero_dir: String,
+    pub codex_path: String,
+    pub codex_model: String,
+    pub codex_effort: String,
+    pub codex_use_mcp: bool,
+    pub research_topics_keywords: Vec<String>,
+    pub openalex_email: String,
+    pub zotero_web_api_enabled: bool,
+    pub zotero_user_id: String,
+    pub zotero_api_key_set: bool,
+    // Profile, tray, GPT model list & public academic API keys
+    pub user_name: String,
+    pub user_affiliation: String,
+    pub onboarding_completed: bool,
+    pub close_to_tray: bool,
+    pub codex_saved_models: Vec<String>,
+    pub ncbi_api_key_set: bool,
+    pub semantic_scholar_api_key_set: bool,
+    pub openalex_api_key_set: bool,
+    // Dual AI Provider (Codex CLI vs Custom OpenAI-Compatible API)
+    pub ai_provider_mode: String, // "codex_cli" | "custom_api"
+    pub custom_api_base_url: String,
+    pub custom_api_key_set: bool,
+    pub custom_api_model: String,
+    pub custom_api_saved_models: Vec<String>,
+}
+
+pub fn now_iso() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Parses Mozilla/Zotero `prefs.js` content to extract `(use_data_dir, data_dir)`.
+pub fn parse_zotero_prefs_js(content: &str) -> (bool, Option<String>) {
+    let mut use_data_dir = false;
+    let mut data_dir: Option<String> = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with("user_pref(") {
+            continue;
+        }
+        if line.contains("\"extensions.zotero.useDataDir\"") {
+            if let Some(comma_idx) = line.find(',') {
+                let rhs = line[comma_idx + 1..]
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim_end_matches(')')
+                    .trim();
+                if rhs.eq_ignore_ascii_case("true") {
+                    use_data_dir = true;
+                } else if rhs.eq_ignore_ascii_case("false") {
+                    use_data_dir = false;
+                }
+            }
+        } else if line.contains("\"extensions.zotero.dataDir\"") {
+            if let Some(comma_idx) = line.find(',') {
+                let rhs = line[comma_idx + 1..]
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim_end_matches(')')
+                    .trim();
+                if let Ok(decoded) = serde_json::from_str::<String>(rhs) {
+                    let clean = decoded.trim().to_string();
+                    if !clean.is_empty() {
+                        data_dir = Some(clean);
+                    }
+                }
+            }
+        }
+    }
+
+    (use_data_dir, data_dir)
+}
+
+/// Detects local Zotero data directory from Zotero profile `prefs.js`, falling back to
+/// `%USERPROFILE%\Zotero` (or empty string if home dir cannot be resolved).
+pub fn detect_default_zotero_dir() -> String {
+    if let Some(config_dir) = dirs::config_dir() {
+        let profiles_root = config_dir.join("Zotero").join("Zotero").join("Profiles");
+        if let Ok(entries) = fs::read_dir(&profiles_root) {
+            let mut profile_dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            profile_dirs.sort_by_key(|p| {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name.contains("default") {
+                    0
+                } else {
+                    1
+                }
+            });
+
+            for profile_dir in profile_dirs {
+                let prefs_path = profile_dir.join("prefs.js");
+                if let Ok(content) = fs::read_to_string(&prefs_path) {
+                    let (use_data_dir, maybe_dir) = parse_zotero_prefs_js(&content);
+                    if use_data_dir {
+                        if let Some(dir) = maybe_dir {
+                            if Path::new(&dir).exists() {
+                                return dir;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        return home.join("Zotero").to_string_lossy().into_owned();
+    }
+    String::new()
+}
+
+/// Detects `codex` binary across standard Windows/npm install locations and `PATH`.
+pub fn detect_default_codex_path() -> String {
+    if let Some(local) = dirs::data_local_dir() {
+        let candidate = local
+            .join("Programs")
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("codex.exe");
+        if candidate.exists() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+
+    if let Some(roaming) = dirs::config_dir() {
+        for name in ["codex.cmd", "codex.exe"] {
+            let npm_candidate = roaming.join("npm").join(name);
+            if npm_candidate.exists() {
+                return npm_candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            #[cfg(windows)]
+            let names: &[&str] = &["codex.exe", "codex.cmd", "codex"];
+            #[cfg(not(windows))]
+            let names: &[&str] = &["codex"];
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+
+    "codex".to_string()
+}
+
+/// Parses top-level `model = "..."` from `~/.codex/config.toml` content.
+pub fn parse_codex_config_model(toml_content: &str) -> Option<String> {
+    for raw_line in toml_content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            let rest = rest.trim_start();
+            if let Some(after_eq) = rest.strip_prefix('=') {
+                let val_part = after_eq.split('#').next().unwrap_or("").trim();
+                let unquoted = if (val_part.starts_with('"') && val_part.ends_with('"'))
+                    || (val_part.starts_with('\'') && val_part.ends_with('\''))
+                {
+                    &val_part[1..val_part.len() - 1]
+                } else {
+                    val_part
+                };
+                let clean = unquoted.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Reads default Codex model from `~/.codex/config.toml` if present, else `"gpt-5.4"`.
+pub fn detect_default_codex_model() -> String {
+    if let Some(home) = dirs::home_dir() {
+        let cfg = home.join(".codex").join("config.toml");
+        if let Ok(content) = fs::read_to_string(&cfg) {
+            if let Some(model) = parse_codex_config_model(&content) {
+                return model;
+            }
+        }
+    }
+    "gpt-5.4".to_string()
+}
+
+pub fn init_db(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_SQL)?;
+    migrate_schema(conn)?;
+    seed_default_settings(conn)?;
+    crate::lab_seed_sops::seed_builtin_lab_sops_once(conn)?;
+    Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for col in rows {
+        if col?.eq_ignore_ascii_case(column) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn migrate_schema(conn: &Connection) -> Result<()> {
+    // v1.1 migration: add scholars.pubmed_query if upgrading from v1.0 DB
+    if !table_has_column(conn, "scholars", "pubmed_query")? {
+        conn.execute(
+            "ALTER TABLE scholars ADD COLUMN pubmed_query TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    // v1.2 migration: add scholar_papers.abstract_zh if upgrading from v1.0/v1.1 DB
+    if !table_has_column(conn, "scholar_papers", "abstract_zh")? {
+        conn.execute(
+            "ALTER TABLE scholar_papers ADD COLUMN abstract_zh TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    let value = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            params![key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(value)
+}
+
+/// Internal helper for write-only secrets (`zotero_api_key`, `ncbi_api_key`).
+/// Never expose return values directly to frontend DTOs or logs.
+pub fn get_secret_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(get_setting(conn, key)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, value, now],
+    )?;
+    Ok(())
+}
+
+pub fn get_all_settings_map(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT key, value FROM app_settings")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    let mut map = HashMap::new();
+    for item in rows {
+        let (k, v) = item?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+fn parse_string_list_setting(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_else(|_| {
+        raw.split([',', '，', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+}
+
+pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
+    let map = get_all_settings_map(conn)?;
+    let get = |key: &str, default: &str| -> String {
+        map.get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_string())
+    };
+    let get_bool = |key: &str, default: bool| -> bool {
+        match map.get(key).map(|s| s.trim().to_ascii_lowercase()) {
+            Some(ref v) if v == "true" || v == "1" => true,
+            Some(ref v) if v == "false" || v == "0" => false,
+            _ => default,
+        }
+    };
+    let is_secret_set = |key: &str| -> bool {
+        map.get(key)
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    };
+
+    let keywords_raw = get("research_topics_keywords", DEFAULT_RESEARCH_KEYWORDS_JSON);
+    let research_topics_keywords = parse_string_list_setting(&keywords_raw);
+    let codex_saved_models = parse_string_list_setting(&get("codex_saved_models_json", "[]"));
+    let custom_api_saved_models =
+        parse_string_list_setting(&get("custom_api_saved_models_json", "[]"));
+    let ai_provider_mode = match get("ai_provider_mode", "codex_cli")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "custom_api" => "custom_api".to_string(),
+        _ => "codex_cli".to_string(),
+    };
+
+    Ok(AppSettings {
+        theme: get("theme", "dark"),
+        zotero_dir: get("zotero_dir", &detect_default_zotero_dir()),
+        codex_path: get("codex_path", &detect_default_codex_path()),
+        codex_model: get("codex_model", &detect_default_codex_model()),
+        codex_effort: get("codex_effort", "medium"),
+        codex_use_mcp: get_bool("codex_use_mcp", false),
+        research_topics_keywords,
+        openalex_email: get("openalex_email", ""),
+        zotero_web_api_enabled: get_bool("zotero_web_api_enabled", false),
+        zotero_user_id: get("zotero_user_id", ""),
+        zotero_api_key_set: is_secret_set("zotero_api_key"),
+        user_name: get("user_name", ""),
+        user_affiliation: get("user_affiliation", ""),
+        onboarding_completed: get_bool("onboarding_completed", false),
+        close_to_tray: get_bool("close_to_tray", true),
+        codex_saved_models,
+        ncbi_api_key_set: is_secret_set("ncbi_api_key"),
+        semantic_scholar_api_key_set: is_secret_set("semantic_scholar_api_key"),
+        openalex_api_key_set: is_secret_set("openalex_api_key"),
+        ai_provider_mode,
+        custom_api_base_url: get("custom_api_base_url", ""),
+        custom_api_key_set: is_secret_set("custom_api_key"),
+        custom_api_model: get("custom_api_model", ""),
+        custom_api_saved_models,
+    })
+}
+
+const DEFAULT_RESEARCH_KEYWORDS_JSON: &str = "[]";
+
+fn seed_default_settings(conn: &Connection) -> Result<()> {
+    let now = now_iso();
+    let zotero_dir = detect_default_zotero_dir();
+    let codex_path = detect_default_codex_path();
+    let codex_model = detect_default_codex_model();
+
+    let defaults: [(&str, &str); 24] = [
+        ("theme", "dark"),
+        ("zotero_dir", &zotero_dir),
+        ("codex_path", &codex_path),
+        ("codex_model", &codex_model),
+        ("codex_effort", "medium"),
+        ("codex_use_mcp", "false"),
+        ("research_topics_keywords", DEFAULT_RESEARCH_KEYWORDS_JSON),
+        ("openalex_email", ""),
+        ("zotero_web_api_enabled", "false"),
+        ("zotero_user_id", ""),
+        ("zotero_api_key", ""),
+        ("user_name", ""),
+        ("user_affiliation", ""),
+        ("onboarding_completed", "false"),
+        ("close_to_tray", "true"),
+        ("codex_saved_models_json", "[]"),
+        ("ncbi_api_key", ""),
+        ("semantic_scholar_api_key", ""),
+        ("openalex_api_key", ""),
+        ("ai_provider_mode", "codex_cli"),
+        ("custom_api_base_url", ""),
+        ("custom_api_key", ""),
+        ("custom_api_model", ""),
+        ("custom_api_saved_models_json", "[]"),
+    ];
+
+    let mut stmt = conn.prepare(
+        "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+    )?;
+    for (key, value) in defaults {
+        stmt.execute(params![key, value, &now])?;
+    }
+    Ok(())
+}
+
+const SCHEMA_SQL: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+
+-- ============================================================
+-- MODULE 1: SCHOLAR PATROL (学界巡检)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS scholars (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  affiliation TEXT NOT NULL DEFAULT '',
+  research_focus TEXT NOT NULL DEFAULT '',
+  homepage_url TEXT NOT NULL DEFAULT '',
+  orcid TEXT NOT NULL DEFAULT '',
+  openalex_id TEXT NOT NULL DEFAULT '',
+  google_scholar_id TEXT NOT NULL DEFAULT '',
+  pubmed_query TEXT NOT NULL DEFAULT '',
+  h_index INTEGER NOT NULL DEFAULT 0,
+  works_count INTEGER NOT NULL DEFAULT 0,
+  citations_count INTEGER NOT NULL DEFAULT 0,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  active INTEGER NOT NULL DEFAULT 1,
+  last_synced_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_topics (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  keywords_json TEXT NOT NULL DEFAULT '[]',
+  description TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#6366f1',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scholar_papers (
+  id TEXT PRIMARY KEY,
+  scholar_id TEXT REFERENCES scholars(id) ON DELETE SET NULL,
+  topic_id TEXT REFERENCES research_topics(id) ON DELETE SET NULL,
+  external_id TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  authors_json TEXT NOT NULL DEFAULT '[]',
+  venue TEXT NOT NULL DEFAULT '',
+  year INTEGER,
+  published_date TEXT NOT NULL DEFAULT '',
+  doi TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  pdf_url TEXT NOT NULL DEFAULT '',
+  abstract_text TEXT NOT NULL DEFAULT '',
+  abstract_zh TEXT NOT NULL DEFAULT '',
+  ai_summary TEXT NOT NULL DEFAULT '',
+  key_takeaway TEXT NOT NULL DEFAULT '',
+  relevance_score INTEGER NOT NULL DEFAULT 50,
+  matched_topics_json TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL DEFAULT 'openalex',
+  is_read INTEGER NOT NULL DEFAULT 0,
+  is_starred INTEGER NOT NULL DEFAULT 0,
+  imported_to_zotero INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scholar_papers_scholar ON scholar_papers(scholar_id);
+CREATE INDEX IF NOT EXISTS idx_scholar_papers_date ON scholar_papers(published_date DESC);
+
+CREATE TABLE IF NOT EXISTS patrol_runs (
+  id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  scholars_checked INTEGER NOT NULL DEFAULT 0,
+  new_papers_count INTEGER NOT NULL DEFAULT 0,
+  summary_markdown TEXT NOT NULL DEFAULT '',
+  error_message TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
+-- ============================================================
+-- MODULE 2: IDEA VAULT (灵感仓库)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS ideas (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'inbox',
+  research_line TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'medium',
+  linked_zotero_key TEXT,
+  linked_lab_id TEXT,
+  organized_markdown TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(status);
+CREATE INDEX IF NOT EXISTS idx_ideas_updated ON ideas(updated_at DESC);
+
+-- ============================================================
+-- MODULE 3: RESEARCH TIMELINE & SUBMISSIONS (研究时间线 / 投稿追踪)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS timeline_events (
+  id TEXT PRIMARY KEY,
+  event_type TEXT NOT NULL DEFAULT 'milestone',
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  target_date TEXT NOT NULL,
+  end_date TEXT,
+  research_line TEXT NOT NULL DEFAULT '',
+  venue TEXT NOT NULL DEFAULT '',
+  tier_tags_json TEXT NOT NULL DEFAULT '[]',
+  acceptance_rate TEXT NOT NULL DEFAULT '',
+  starred INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'planned',
+  progress INTEGER NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  linked_idea_id TEXT REFERENCES ideas(id) ON DELETE SET NULL,
+  linked_lab_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_date ON timeline_events(target_date ASC);
+CREATE INDEX IF NOT EXISTS idx_timeline_type ON timeline_events(event_type);
+
+-- ============================================================
+-- MODULE 4: ZOTERO AI READER & SAFE WRITE-BACK QUEUE
+-- ============================================================
+CREATE TABLE IF NOT EXISTS zotero_sessions (
+  id TEXT PRIMARY KEY,
+  zotero_item_key TEXT NOT NULL UNIQUE,
+  paper_title TEXT NOT NULL DEFAULT '',
+  attachment_key TEXT,
+  codex_thread_id TEXT,
+  model TEXT NOT NULL DEFAULT 'gpt-5.4',
+  reasoning_effort TEXT NOT NULL DEFAULT 'medium',
+  use_mcp INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS zotero_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES zotero_sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  quoted_text TEXT,
+  quoted_page INTEGER,
+  usage_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_zotero_messages_session ON zotero_messages(session_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS zotero_pending_writes (
+  id TEXT PRIMARY KEY,
+  write_type TEXT NOT NULL,
+  target_item_key TEXT NOT NULL,
+  target_attachment_key TEXT,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  zotero_created_key TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  synced_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_zotero_pending_status ON zotero_pending_writes(status);
+CREATE INDEX IF NOT EXISTS idx_zotero_pending_target ON zotero_pending_writes(target_item_key);
+
+-- ============================================================
+-- MODULE 5: LAB SOPs & EXPERIMENT LOGS (实验协议与记录)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS lab_sops (
+  id TEXT PRIMARY KEY,
+  category TEXT NOT NULL DEFAULT 'wet',
+  group_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT '',
+  objective TEXT NOT NULL DEFAULT '',
+  principle TEXT NOT NULL DEFAULT '',
+  sample_types TEXT NOT NULL DEFAULT '',
+  reagents_or_env TEXT NOT NULL DEFAULT '',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  version TEXT NOT NULL DEFAULT 'v1.0',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lab_sops_category ON lab_sops(category);
+
+CREATE TABLE IF NOT EXISTS lab_logs (
+  id TEXT PRIMARY KEY,
+  sop_id TEXT REFERENCES lab_sops(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  research_line TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running',
+  step_checks_json TEXT NOT NULL DEFAULT '[]',
+  observations TEXT NOT NULL DEFAULT '',
+  conclusions TEXT NOT NULL DEFAULT '',
+  next_actions TEXT NOT NULL DEFAULT '',
+  linked_timeline_id TEXT REFERENCES timeline_events(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lab_logs_date ON lab_logs(date DESC);
+CREATE INDEX IF NOT EXISTS idx_lab_logs_sop ON lab_logs(sop_id);
+
+-- ============================================================
+-- MODULE 6: APP SETTINGS (应用配置)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_init_db_schema_seeds_and_idempotency() {
+        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        init_db(&conn).expect("first init_db");
+        // Calling a second time must be idempotent
+        init_db(&conn).expect("second init_db");
+
+        let table_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_count, 12, "Expected exactly 12 tables");
+
+        let wet_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM lab_sops WHERE category = 'wet'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let dry_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM lab_sops WHERE category = 'dry'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wet_count, 8);
+        assert_eq!(dry_count, 4);
+
+        let topic_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM research_topics", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(topic_count, 0, "Open-source fresh DB must start with 0 personal topics");
+
+        let settings = load_app_settings(&conn).unwrap();
+        assert_eq!(settings.theme, "dark");
+        assert!(!settings.codex_model.is_empty());
+        assert_eq!(settings.codex_effort, "medium");
+        assert!(!settings.codex_use_mcp);
+        assert!(settings.research_topics_keywords.is_empty());
+        assert!(!settings.zotero_api_key_set);
+        assert!(settings.close_to_tray);
+        assert!(!settings.onboarding_completed);
+        assert!(!settings.ncbi_api_key_set);
+        assert!(!settings.semantic_scholar_api_key_set);
+        assert!(!settings.openalex_api_key_set);
+        assert_eq!(settings.ai_provider_mode, "codex_cli");
+        assert!(settings.custom_api_base_url.is_empty());
+        assert!(!settings.custom_api_key_set);
+        assert!(settings.custom_api_model.is_empty());
+        assert!(settings.custom_api_saved_models.is_empty());
+
+        set_setting(&conn, "zotero_api_key", "secret-dummy-value").unwrap();
+        set_setting(&conn, "ncbi_api_key", "ncbi-secret-key").unwrap();
+        set_setting(&conn, "semantic_scholar_api_key", "s2-secret-key").unwrap();
+        set_setting(&conn, "custom_api_key", "sk-custom-secret-key").unwrap();
+        set_setting(&conn, "ai_provider_mode", "custom_api").unwrap();
+        let updated = load_app_settings(&conn).unwrap();
+        assert!(updated.zotero_api_key_set);
+        assert!(updated.ncbi_api_key_set);
+        assert!(updated.semantic_scholar_api_key_set);
+        assert!(updated.custom_api_key_set);
+        assert_eq!(updated.ai_provider_mode, "custom_api");
+        let serialized = serde_json::to_string(&updated).unwrap();
+        assert!(!serialized.contains("secret-dummy-value"));
+        assert!(!serialized.contains("ncbi-secret-key"));
+        assert!(!serialized.contains("s2-secret-key"));
+        assert!(!serialized.contains("sk-custom-secret-key"));
+        assert!(serialized.contains("\"zoteroApiKeySet\":true"));
+        assert!(serialized.contains("\"ncbiApiKeySet\":true"));
+        assert!(serialized.contains("\"semanticScholarApiKeySet\":true"));
+        assert!(serialized.contains("\"customApiKeySet\":true"));
+        assert!(serialized.contains("\"aiProviderMode\":\"custom_api\""));
+    }
+
+    #[test]
+    fn test_parse_zotero_prefs_and_codex_config_and_migration() {
+        let prefs = r#"
+// Mozilla User Preferences
+user_pref("extensions.zotero.dataDir", "D:\\Research\\ZoteroData");
+user_pref("extensions.zotero.useDataDir", true);
+"#;
+        let (use_dir, dir) = parse_zotero_prefs_js(prefs);
+        assert!(use_dir);
+        assert_eq!(dir.as_deref(), Some(r"D:\Research\ZoteroData"));
+
+        let cfg = r#"
+# user codex config
+model = "gpt-5.4"
+[windows]
+model = "should-ignore-section"
+"#;
+        assert_eq!(parse_codex_config_model(cfg).as_deref(), Some("gpt-5.4"));
+
+        // Verify idempotent v1.0 -> v1.1 scholars.pubmed_query migration
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE scholars (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        assert!(!table_has_column(&legacy, "scholars", "pubmed_query").unwrap());
+        init_db(&legacy).unwrap();
+        assert!(table_has_column(&legacy, "scholars", "pubmed_query").unwrap());
+        init_db(&legacy).unwrap();
+    }
+
+    #[test]
+    fn test_v12_scholar_papers_abstract_zh_migration_idempotent() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE scholar_papers (
+                    id TEXT PRIMARY KEY,
+                    scholar_id TEXT,
+                    topic_id TEXT,
+                    external_id TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    authors_json TEXT NOT NULL DEFAULT '[]',
+                    venue TEXT NOT NULL DEFAULT '',
+                    year INTEGER,
+                    published_date TEXT NOT NULL DEFAULT '',
+                    doi TEXT NOT NULL DEFAULT '',
+                    url TEXT NOT NULL DEFAULT '',
+                    pdf_url TEXT NOT NULL DEFAULT '',
+                    abstract_text TEXT NOT NULL DEFAULT '',
+                    ai_summary TEXT NOT NULL DEFAULT '',
+                    key_takeaway TEXT NOT NULL DEFAULT '',
+                    relevance_score INTEGER NOT NULL DEFAULT 50,
+                    matched_topics_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'openalex',
+                    is_read INTEGER NOT NULL DEFAULT 0,
+                    is_starred INTEGER NOT NULL DEFAULT 0,
+                    imported_to_zotero INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO scholar_papers (
+                    id, external_id, title, abstract_text, created_at
+                ) VALUES (
+                    'legacy-paper-1', 'doi:10.1000/legacy', 'Legacy Paper',
+                    'Original English abstract.', '2026-01-01T00:00:00Z'
+                );",
+            )
+            .unwrap();
+
+        assert!(!table_has_column(&legacy, "scholar_papers", "abstract_zh").unwrap());
+        init_db(&legacy).unwrap();
+        assert!(table_has_column(&legacy, "scholar_papers", "abstract_zh").unwrap());
+
+        let initial_zh: String = legacy
+            .query_row(
+                "SELECT abstract_zh FROM scholar_papers WHERE id = 'legacy-paper-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(initial_zh, "");
+
+        legacy
+            .execute(
+                "UPDATE scholar_papers SET abstract_zh = ?1 WHERE id = 'legacy-paper-1'",
+                params!["原始英文摘要的中文译文。"],
+            )
+            .unwrap();
+
+        // Second init_db must be idempotent and keep existing translated abstract intact
+        init_db(&legacy).unwrap();
+        let persisted_zh: String = legacy
+            .query_row(
+                "SELECT abstract_zh FROM scholar_papers WHERE id = 'legacy-paper-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted_zh, "原始英文摘要的中文译文。");
+    }
+}

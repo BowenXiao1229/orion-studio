@@ -1,0 +1,629 @@
+[
+  {
+    "id": "builtin-wet-he-stain",
+    "category": "wet",
+    "groupName": "组织染色",
+    "title": "苏木精-伊红染色（H&E 石蜡切片）",
+    "tags": [
+      "组织染色",
+      "H&E",
+      "石蜡切片",
+      "形态学",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "适用于常规福尔马林固定石蜡切片的高对比度 H&E 染色标准操作流程，清晰呈现细胞核、细胞质与间质结构。\n预计耗时：约 30–40 min（含脱蜡、染色与脱水封片）。",
+    "objective": "在同一张石蜡切片上稳定展示细胞核（蓝紫色）、细胞质（粉红色）及嗜酸性胞外基质，用于常规组织形态学评估。",
+    "principle": "碱性苏木精氧化产物与酸性细胞核染色质结合呈蓝紫色，经弱碱性 PBS 返蓝后核结构清晰；酸性伊红 Y 对细胞质、肌纤维及胶原等嗜酸性成分着色呈粉红色。",
+    "sampleTypes": "福尔马林固定、石蜡包埋的常规组织切片（3–5 μm）",
+    "reagentsOrEnv": "苏木精染液（Mayer 或 Harris）、1× PBS (pH 7.2–7.4)\n0.5%–1% 伊红 Y 染液（水溶型或乙醇型）\n1% 盐酸乙醇分化液（可选，视苏木精类型而定）\n二甲苯、无水乙醇、95% 乙醇、85% 乙醇、75% 乙醇、中性树胶封片剂与盖玻片",
+    "steps": [
+      {
+        "step": 1,
+        "title": "切片脱蜡与梯度水化",
+        "purpose": "彻底去除石蜡并使切片平稳过渡至水相",
+        "operation": "依次经二甲苯 I/II（各 10 min）脱蜡，再经无水乙醇、95%、85%、75% 乙醇（各 3–5 min）逐级水化，最后蒸馏水浸洗 2 min。",
+        "params": "二甲苯 2×10 min → 下行梯度乙醇各 3–5 min → 蒸馏水 2 min",
+        "notes": "确保脱蜡充分；残余石蜡会导致染色不均和切片起雾。"
+      },
+      {
+        "step": 2,
+        "title": "苏木精染核与分化返蓝",
+        "purpose": "使细胞核染色质着色清晰且细胞质背景洁净",
+        "operation": "1）切片浸入苏木精染液染色 1–5 min（依染液浓度试染确定）；\n2）自来水或蒸馏水轻柔漂洗去浮色；\n3）如核染过深，经 1% 盐酸乙醇快速分化 2–5 s 后立即水洗；\n4）置入 1× PBS (pH 7.2–7.4) 返蓝 1–2 min，蒸馏水洗 2 次。",
+        "params": "苏木精 1–5 min → 1× PBS 返蓝 1–2 min → 蒸馏水洗 2 次",
+        "notes": "使用 1× PBS 返蓝较为温和，可显著降低组织脱片风险。"
+      },
+      {
+        "step": 3,
+        "title": "伊红复染细胞质",
+        "purpose": "将细胞质与嗜酸性基质染成层次分明的粉红色",
+        "operation": "将切片浸入伊红染液复染 30 s–2 min；若为乙醇型伊红，染色后切勿水洗，直接进入 95% 乙醇脱水；若为水溶型伊红，蒸馏水轻涮 1–2 次后迅速脱水。",
+        "params": "伊红复染 0.5–2 min",
+        "notes": "乙醇型伊红遇水易迅速脱色，应直接转入高浓度乙醇。"
+      },
+      {
+        "step": 4,
+        "title": "梯度脱水、二甲苯透明与封片",
+        "purpose": "彻底脱水透明并实现长期镜检保存",
+        "operation": "依次经 95% 乙醇（2×1 min）、无水乙醇（2×2 min）脱水，二甲苯透明（2×5 min），于通风橱内滴加中性树胶并缓慢盖上盖玻片排尽气泡。",
+        "params": "95% EtOH 2×1 min → 100% EtOH 2×2 min → 二甲苯 2×5 min → 封片",
+        "notes": "封片操作请在通风橱内进行，待树胶自然干燥后再使用高倍物镜或扫描仪成像。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-bca-protein-assay",
+    "category": "wet",
+    "groupName": "蛋白与免疫",
+    "title": "BCA 蛋白浓度测定（96 孔板微板法）",
+    "tags": [
+      "蛋白定量",
+      "BCA",
+      "标准曲线",
+      "酶标仪",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "标准 96 孔板 BCA 蛋白定量操作规程，含 0–0.5 mg/mL 八点标准曲线加样表、50:1 工作液配比、控温显色与干扰物排查指南。\n预计耗时：约 45–60 min。",
+    "objective": "准确测定细胞或组织裂解液总蛋白浓度，为下游 Western Blot、ELISA 或质谱等量上样提供可靠依据。",
+    "principle": "碱性条件下蛋白质将 Cu2+ 还原为 Cu+，两分子二喹啉甲酸（BCA）与一个 Cu+ 螯合形成稳定紫色复合物，在 562 nm 处吸光度与蛋白浓度呈良好线性关系。",
+    "sampleTypes": "RIPA / NP-40 等裂解液提取的细胞总蛋白、组织总蛋白及纯化蛋白溶液",
+    "reagentsOrEnv": "BCA 蛋白定量试剂盒（含 BSA 标准品、BCA 试剂 A、BCA 试剂 B）\n与样品匹配的稀释液（或 1× PBS / 0.9% NaCl）\n透明平底 96 孔板、微量移液器、37°C 孵箱、酶标仪（562 nm，兼容 540–595 nm）",
+    "steps": [
+      {
+        "step": 1,
+        "title": "配制 0.5 mg/mL BSA 工作标准品",
+        "purpose": "制备准确浓度梯度的蛋白标准品用于线性拟合",
+        "operation": "按试剂盒说明溶解 BSA 母液（常见 25 mg/mL），取 20 μL 加入 980 μL 稀释液混匀得 0.5 mg/mL 工作标准品（分装后 -20°C 保存）。",
+        "params": "工作标准品终浓度 0.5 mg/mL",
+        "notes": "标准品稀释缓冲液尽量与待测裂解液一致，以抵消去污剂背景吸收。"
+      },
+      {
+        "step": 2,
+        "title": "现配 BCA 工作液（50:1）",
+        "purpose": "按总孔数配制均匀稳定的显色工作液",
+        "operation": "按（标准孔数 + 样品孔数 + 2 孔余量）× 200 μL 计算总需求量，按 50 体积试剂 A + 1 体积试剂 B 充分混匀至澄清苹果绿色。",
+        "params": "试剂 A : 试剂 B = 50 : 1；每孔 200 μL",
+        "notes": "工作液室温 24 h 内稳定，现配现用效果最佳。"
+      },
+      {
+        "step": 3,
+        "title": "96 孔板标准曲线与待测样品加样",
+        "purpose": "构建 0–0.5 mg/mL 八点标准曲线并确保样品落入线性区间",
+        "operation": "向标准孔依次加入 0、1、2、4、8、12、16、20 μL 的 0.5 mg/mL BSA，用稀释液补足至 20 μL（对应 0–0.5 mg/mL，建议 2–3 复孔）；待测样品取 1–4 μL 并用稀释液补足至 20 μL，准确记录稀释倍数。",
+        "params": "每孔样品/标品终体积 20 μL；高浓度裂解液建议 10–20 倍稀释",
+        "notes": "加样过程避免产生气泡，以免影响酶标仪光路读数。"
+      },
+      {
+        "step": 4,
+        "title": "控温显色与 A562 读数拟合",
+        "purpose": "获得高线性度标准曲线（R² ≥ 0.99）并换算原液浓度",
+        "operation": "每孔加入 200 μL BCA 工作液轻摇混匀，37°C 孵育 25–30 min；酶标仪测定 562 nm 吸光度，扣除空白孔本底后拟合标准曲线并乘以稀释倍数得样品浓度。",
+        "params": "37°C 孵育 25–30 min；检测波长 562 nm；目标 R² ≥ 0.99",
+        "notes": "若整板显色异常偏深，请排查样品缓冲液是否含高浓度 DTT、β-巯基乙醇、EDTA 或还原糖；必要时改用兼容型 BCA 或 Bradford 法。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-western-blot",
+    "category": "wet",
+    "groupName": "蛋白与免疫",
+    "title": "Western Blot（蛋白免疫印迹标准流程）",
+    "tags": [
+      "Western Blot",
+      "SDS-PAGE",
+      "湿转",
+      "PVDF膜",
+      "ECL",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "覆盖样品变性、SDS-PAGE 凝胶电泳、湿法转膜、封闭与一抗/二抗孵育及 ECL 化学发光成像的通用 Western Blot 标准协议。\n预计耗时：约 1.5 天（含一抗 4°C 过夜）。",
+    "objective": "定性及半定量检测细胞或组织裂解液中靶蛋白及翻译后修饰（如磷酸化、乙酰化）的表达水平。",
+    "principle": "SDS 与还原剂使蛋白变性并带均一负电荷，经聚丙烯酰胺凝胶按分子量分离后电转移至固相 PVDF/NC 膜，通过特异性一抗与 HRP 偶联二抗结合，在 ECL 底物催化下发光成像。",
+    "sampleTypes": "BCA 定量并变性后的细胞或组织总蛋白裂解液",
+    "reagentsOrEnv": "RIPA 裂解液（含蛋白酶/磷酸酶抑制剂）、5× Loading Buffer、预染蛋白 Marker\nSDS-PAGE 凝胶（预制胶或自配胶）、1× 电泳液、1× 转膜液、甲醇（激活 PVDF 膜）\n0.22/0.45 μm PVDF 膜或 NC 膜、滤纸与海绵、TBST 洗膜液\n封闭液（5% 脱脂牛奶或 5% BSA）、特异性一抗、HRP 偶联二抗、ECL 化学发光底物",
+    "steps": [
+      {
+        "step": 1,
+        "title": "蛋白定量变性与上样准备",
+        "purpose": "保证各泳道等量上样与蛋白充分变性",
+        "operation": "按 BCA 结果调齐各组蛋白浓度，加入 5× Loading Buffer 混匀，95–100°C 金属浴变性 5–10 min（多次跨膜蛋白建议 37°C 30 min 防聚集），瞬离待上样。",
+        "params": "常规上样量 20–30 μg/孔",
+        "notes": "上样前用移液器轻柔吹洗胶孔道，去除未聚合残胶；空边缘孔可补 1× Loading Buffer 防止“微笑效应”。"
+      },
+      {
+        "step": 2,
+        "title": "SDS-PAGE 分段电泳分离",
+        "purpose": "先浓缩条带至同一水平线，再按分子量清晰分离",
+        "operation": "加满 1× 电泳液，上样 Marker 与样品；浓缩胶阶段 80 V 恒压跑约 20–30 min，进入分离胶后切换至 120 V 恒压电泳至目标分子量充分展开。",
+        "params": "80 V（20–30 min）→ 120 V（45–70 min）",
+        "notes": "如电泳槽明显发热，可适当降低电压或置于冰浴中电泳，避免条带弯曲发散。"
+      },
+      {
+        "step": 3,
+        "title": "裁膜激活与三明治湿转",
+        "purpose": "将凝胶蛋白高效、无气泡转移至 PVDF/NC 膜",
+        "operation": "裁剪对应尺寸 PVDF 膜并标记正反角，甲醇激活 30 s 后转入转膜液平衡；按“负极(黑)—海绵—滤纸—凝胶—膜—滤纸—海绵—正极(白)”顺序装夹并赶尽气泡，冰浴条件下恒流转膜。",
+        "params": "常规湿转 250–300 mA 60–90 min（小分子 <20 kDa 用 0.22 μm 膜并适当缩短时间）",
+        "notes": "务必确认负极对凝胶、正极对膜；全程冰袋/冰浴控温防止过热导致转膜效率下降。"
+      },
+      {
+        "step": 4,
+        "title": "封闭与抗体孵育",
+        "purpose": "封闭非特异结合位点并建立高信噪比免疫复合物",
+        "operation": "1）5% 脱脂牛奶（磷酸化抗体改用 5% BSA）室温摇床封闭 1 h；\n2）TBST 漂洗后加入适当比例稀释的一抗，4°C 慢摇孵育过夜；\n3）次日 TBST 洗膜 3×10 min；\n4）室温孵育 HRP 偶联二抗 1 h，随后 TBST 洗膜 3×10 min。",
+        "params": "封闭 1 h → 一抗 4°C 过夜 → 二抗室温 1 h → TBST 洗膜 3×10 min",
+        "notes": "充分洗膜可显著降低非特异性背景；不同一抗需使用洁净孵育盒避免交叉污染。"
+      },
+      {
+        "step": 5,
+        "title": "ECL 化学发光成像与原图归档",
+        "purpose": "在线性非过曝区间采集可定量原始图像",
+        "operation": "将 ECL A/B 液按 1:1 避光现配混匀，均匀覆盖膜表面 1–2 min 后置化学发光成像仪梯度曝光；同时保存原始高动态位深（16-bit TIFF）与预览图像用于灰度定量及数据溯源。",
+        "params": "ECL A:B = 1:1；保留原始未裁剪 TIFF 与 Marker 叠加图",
+        "notes": "切勿使用过曝条带进行灰度定量；同步保留内参（如 GAPDH、β-Actin 或总蛋白染色）作为归一化基准。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-immunofluorescence",
+    "category": "wet",
+    "groupName": "蛋白与免疫",
+    "title": "免疫荧光染色（细胞爬片与冰冻切片 IF）",
+    "tags": [
+      "免疫荧光",
+      "IF",
+      "冰冻切片",
+      "细胞爬片",
+      "DAPI",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "涵盖固定、破膜、BSA 封闭、一抗/荧光二抗孵育及 DAPI 染核封片的通用免疫荧光染色双日标准 SOP。\n预计耗时：Day 1 约 2.5 h + 4°C 过夜；Day 2 约 2.5 h。",
+    "objective": "在保持细胞与组织亚细胞结构完整的前提下，实现单标或多标靶蛋白的高信噪比荧光定位成像。",
+    "principle": "经多聚甲醛固定和温和去污剂破膜暴露抗原表位后，以封闭液阻断非特异性吸附，依次结合特异性一抗与荧光染料偶联二抗，并用 DAPI 标记细胞核 DNA。",
+    "sampleTypes": "4% 多聚甲醛固定的细胞爬片、OCT 包埋冰冻组织切片",
+    "reagentsOrEnv": "4% 多聚甲醛（PFA）、1× PBS、免疫组化疏水笔（PAP 笔）\n破膜液：0.1%–0.2% Triton X-100（PBS 配制；膜蛋白靶点可省略破膜）\n封闭液与抗体稀释液：5% BSA 或 5% 对应二抗种属正常血清\n特异性一抗、荧光偶联二抗、DAPI 染核液、抗荧光淬灭封片剂、避光湿盒",
+    "steps": [
+      {
+        "step": 1,
+        "title": "样本复温/固定与洗涤",
+        "purpose": "稳定样本结构并清除残留培养基或 OCT 包埋剂",
+        "operation": "细胞爬片用预冷 4% PFA 室温固定 15 min 后 PBS 洗 3×5 min；冰冻切片从 -80°C 取出室温复温 30–60 min，PAP 笔画疏水圈后 PBS 轻柔浸洗 3×5 min 去除 OCT。",
+        "params": "固定 15 min；PBS 洗 3×5 min",
+        "notes": "全程避免液流直接垂直冲击细胞面或组织切片，防止脱片。"
+      },
+      {
+        "step": 2,
+        "title": "温和破膜与非特异位点封闭",
+        "purpose": "提高胞内抗原可及性并压低荧光背景",
+        "operation": "1）若检测胞内/核内抗原，滴加 0.1%–0.2% Triton X-100 室温破膜 10 min，PBS 洗 3×5 min（膜表面抗原跳过破膜）；\n2）滴加 5% BSA 封闭液，室温湿盒封闭 1 h。",
+        "params": "0.1%–0.2% Triton X-100 10 min；5% BSA 室温 1 h",
+        "notes": "湿盒底部须铺湿润纸巾，切片全程不可干涸，否则会产生严重非特异荧光背景。"
+      },
+      {
+        "step": 3,
+        "title": "一抗 4°C 过夜孵育（Day 1）",
+        "purpose": "实现高特异性抗原-抗体结合",
+        "operation": "轻甩封闭液（无需水洗），按推荐稀释比配制一抗工作液（每张约 50 μL），均匀覆盖样本，置湿盒 4°C 孵育过夜；建议同步设置仅加二抗的阴性对照。",
+        "params": "约 50 μL/片，4°C 湿盒过夜（12–16 h）",
+        "notes": "多标共染须确认各一抗来源种属不同，避免二抗交叉识别。"
+      },
+      {
+        "step": 4,
+        "title": "避光荧光二抗、DAPI 染核与封片（Day 2）",
+        "purpose": "完成多通道荧光标记并防止荧光淬灭",
+        "operation": "1）次日 PBS 轻摇洗 3×5 min；\n2）室温避光孵育荧光二抗 1–1.5 h，PBS 避光洗 3×5 min；\n3）滴加 DAPI 室温避光染核 5 min，PBS 洗 2×5 min；\n4）滴加抗荧光淬灭封片剂盖片封固，4°C 避光保存并尽快显微成像。",
+        "params": "荧光二抗避光 1–1.5 h → DAPI 5 min → 抗淬灭封片",
+        "notes": "自加入荧光二抗起全程避光，成像时同批次对照组与实验组须固定曝光时间与激光增益。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-trizol-rna",
+    "category": "wet",
+    "groupName": "分子生物学",
+    "title": "TRIzol 法总 RNA 提取与质控",
+    "tags": [
+      "RNA提取",
+      "TRIzol",
+      "相分离",
+      "OD质控",
+      "RNase-free",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "经典 TRIzol-氯仿-异丙醇总 RNA 提取与纯度/完整性检验标准 SOP，适用于贴壁/悬浮细胞及动物/植物组织样本。\n预计耗时：约 1–1.5 h。",
+    "objective": "提取高纯度、无明显降解的总 RNA，满足下游逆转录、RT-qPCR 及 RNA-seq 建库需求。",
+    "principle": "TRIzol 含异硫氰酸胍与苯酚，可迅速裂解细胞并变性内源 RNase；加入氯仿离心分相后，酸性条件下 RNA 留于上层无色水相，再经异丙醇沉淀与 75% 乙醇洗涤得到纯化总 RNA。",
+    "sampleTypes": "培养细胞（6 孔板 1 孔约 1×10^6 细胞）、新鲜或液氮速冻组织（50–100 mg）",
+    "reagentsOrEnv": "TRIzol 试剂、分析纯氯仿、异丙醇\n75% 乙醇（无水乙醇 + RNase-free Water 现配）、RNase-free Water\n无酶离心管与带滤芯枪头、4°C 冷冻离心机、通风橱、微量分光光度计（NanoDrop）",
+    "steps": [
+      {
+        "step": 1,
+        "title": "样本裂解与匀浆",
+        "purpose": "充分裂解释放 RNA 并即时灭活 RNase",
+        "operation": "培养细胞弃培养基后直接加 1 mL TRIzol 吹打裂解；组织样本（50–100 mg）加 1 mL TRIzol 低温匀浆或液氮研磨。室温静置 5 min 使核蛋白复合物充分解离。",
+        "params": "1 mL TRIzol / 样本；室温静置 5 min",
+        "notes": "TRIzol 含腐蚀性苯酚，须在通风橱佩戴手套操作；组织匀浆全程保持低温。"
+      },
+      {
+        "step": 2,
+        "title": "氯仿抽提与相分离",
+        "purpose": "将 RNA 与 DNA、变性蛋白彻底分离",
+        "operation": "每 1 mL TRIzol 加入 200 μL 氯仿，剧烈颠倒/震荡混匀 15 s，室温静置 2–3 min；4°C 12,000 ×g 离心 15 min；小心吸取上层无色水相转移至新无酶 EP 管。",
+        "params": "氯仿 200 μL；4°C 12,000 ×g 离心 15 min",
+        "notes": "吸取水相宁少勿贪，严禁吸入中间白色蛋白/DNA 层。"
+      },
+      {
+        "step": 3,
+        "title": "异丙醇沉淀与 75% 乙醇洗涤",
+        "purpose": "析出 RNA 沉淀并洗去残留盐分与酚类",
+        "operation": "1）每 1 mL 原始 TRIzol 加 500 μL 异丙醇混匀，室温静置 10 min，4°C 12,000 ×g 离心 10 min 弃上清；\n2）加 1 mL 75% 无酶乙醇轻弹洗涤沉淀，4°C 7,500 ×g 离心 5 min，彻底吸除上清。",
+        "params": "异丙醇 500 μL（12,000 ×g 10 min）→ 75% 乙醇 1 mL（7,500 ×g 5 min）",
+        "notes": "离心时保持管盖铰链朝外，便于识别管底半透明微量沉淀。"
+      },
+      {
+        "step": 4,
+        "title": "适度晾干、复溶与浓度纯度质检",
+        "purpose": "挥发残余乙醇并验证 RNA 浓度、纯度及完整性",
+        "operation": "室温开盖自然晾干 5–10 min 至沉淀呈半透明状，加入 20–40 μL RNase-free Water 轻柔吹打溶解；使用 NanoDrop 测定浓度、OD260/280（理想 1.8–2.2）与 OD260/230（理想 2.0–2.5），必要时电泳核查 28S/18S 完整性，-80°C 分装保存。",
+        "params": "晾干 5–10 min；OD260/280 = 1.8–2.2；-80°C 保存",
+        "notes": "切勿过度吹干至发白干裂，否则 RNA 极难重新溶解。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-rt-qpcr",
+    "category": "wet",
+    "groupName": "分子生物学",
+    "title": "逆转录（RT）与实时荧光定量 PCR（RT-qPCR）",
+    "tags": [
+      "逆转录",
+      "qPCR",
+      "SYBR Green",
+      "2^-ΔΔCt",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "标准化两步法去基因组 DNA 逆转录及 SYBR Green 实时荧光定量 PCR 流程，含复孔设计、熔解曲线质控与 2^-ΔΔCt 相对定量计算规范。\n预计耗时：逆转录约 30 min + qPCR 上机约 1.5 h。",
+    "objective": "高重复性定量检测目的基因 mRNA 相对表达变化，排除基因组 DNA 污染及非特异性扩增干扰。",
+    "principle": "先经 gDNA 去除酶消化残留基因组 DNA，再以逆转录酶将总 RNA 合成第一链 cDNA；随后利用 SYBR Green 荧光染料实时监测双链 PCR 扩增产物累积，通过阈值循环数 Ct 与内参基因归一化计算表达倍数变化。",
+    "sampleTypes": "质检合格的总 RNA（建议每次投入 500 ng–1 μg）",
+    "reagentsOrEnv": "去 gDNA 逆转录预混试剂盒、2× SYBR Green qPCR Master Mix\n经过验证的特异性正反向引物（10 μM 工作液）、内参基因引物（如 GAPDH / ACTB / 18S）\nRNase-free Water、96/384 孔光学 qPCR 板与高透封板膜、实时荧光定量 PCR 仪",
+    "steps": [
+      {
+        "step": 1,
+        "title": "基因组 DNA 去除与逆转录合成 cDNA",
+        "purpose": "消除残留 gDNA 干扰并按统一投入量合成稳定 cDNA",
+        "operation": "按各样本 RNA 浓度统一取等量总 RNA（如 1 μg），在冰上按试剂盒说明依次执行 gDNA 去除反应及 20 μL 逆转录反应；所得 cDNA 建议用无酶水稀释 5–10 倍作为 qPCR 模板，-20°C 保存。",
+        "params": "统一 RNA 投入量 500–1000 ng / 20 μL；cDNA 稀释 5–10 倍",
+        "notes": "所有待对比组必须在同一批次、相同 RNA 投入量下完成逆转录以消除批次偏差。"
+      },
+      {
+        "step": 2,
+        "title": "配制 qPCR 反应体系并设置技术复孔与 NTC",
+        "purpose": "保证各孔加样一致并监控引物二聚体或试剂污染",
+        "operation": "冰上按每孔 10 μL 或 20 μL 体系配制预混液（2× SYBR Mix + 正反向引物终浓度 0.2–0.4 μM + 无酶水），按 1.1× 余量配制；每个样本设 3 个技术复孔，每对引物设 1 组无模板阴性对照（NTC）。贴光学膜后瞬时离心赶尽气泡。",
+        "params": "10 μL/孔体系；每样本 3 技术复孔；必设 NTC 阴性对照",
+        "notes": "优先使用预混液分装，尽量减少单个微量移液误差；封板膜边缘务必压实防止蒸发。"
+      },
+      {
+        "step": 3,
+        "title": "荧光定量扩增与熔解曲线采集",
+        "purpose": "完成定量扩增并验证产物单一特异性",
+        "operation": "按试剂盒推荐两步法或三步法程序运行（典型：95°C 预变性 30 s → 40 cycles [95°C 5–10 s, 60°C 30 s 采集荧光]），扩增结束后必须附加 60°C–95°C 熔解曲线程序。",
+        "params": "40 cycles（95°C 5–10 s / 60°C 30 s）+ 熔解曲线",
+        "notes": "熔解曲线应呈单一尖锐主峰；若出现双峰或 NTC 在 35 循环内起峰，需排查污染或重新设计引物。"
+      },
+      {
+        "step": 4,
+        "title": "Ct 质控与 2^-ΔΔCt 相对定量分析",
+        "purpose": "获得统计可靠的基因相对表达倍数",
+        "operation": "检查技术复孔标准差（SD < 0.3）；计算 ΔCt = Ct(目的) − Ct(内参)，再以对照组均值为基准计算 ΔΔCt 与相对表达量 2^-ΔΔCt；统计学检验建议基于 ΔCt 或对数变换值执行。",
+        "params": "技术复孔 SD < 0.3；单峰熔解曲线；内参在各处理组间 Ct 稳定",
+        "notes": "统计检验以独立生物学重复（n ≥ 3）为单位，切勿将技术复孔当作独立样本量。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-pcr-electrophoresis",
+    "category": "wet",
+    "groupName": "分子生物学",
+    "title": "常规 PCR 扩增与琼脂糖凝胶电泳鉴定",
+    "tags": [
+      "PCR",
+      "琼脂糖电泳",
+      "引物",
+      "基因型鉴定",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "通用常规 PCR 扩增体系配制、循环参数优化及 1%–2% 琼脂糖凝胶电泳成像鉴定标准流程。\n预计耗时：PCR 约 1–1.5 h + 电泳成像约 40 min。",
+    "objective": "特异性扩增目标 DNA 片段并通过琼脂糖凝胶电泳准确判定片段大小与条带纯度。",
+    "principle": "通过高温变性、低温引物退火与 DNA 聚合酶延伸循环指数级扩增靶序列；带负电的 DNA 分子在电场中沿琼脂糖凝胶网孔按片段长度分离，与核酸染料结合后在紫外/蓝光下成像。",
+    "sampleTypes": "基因组 DNA、质粒 DNA、cDNA 或组织快速裂解上清",
+    "reagentsOrEnv": "2× PCR Master Mix（常规 Taq 或高保真聚合酶）、正反向引物（10 μM）、ddH2O\n1× TAE 或 TBE 电泳缓冲液、分子生物学级琼脂糖、安全核酸染料（如 GelRed/SYBR Safe）\nDNA Marker、PCR 仪、水平电泳槽与电源、凝胶成像仪",
+    "steps": [
+      {
+        "step": 1,
+        "title": "PCR 反应体系配制与对照设置",
+        "purpose": "确保各反应管组分一致并及时发现交叉污染",
+        "operation": "冰上按 20 μL 或 25 μL 体系配制预混液（2× Master Mix + 正反向引物各 0.4 μM + ddH2O，按 1.1× 余量备液），分装后加入模板 DNA，同步设置阳性对照与 ddH2O 阴性对照（NTC），混匀瞬离。",
+        "params": "20–25 μL 体系；引物终浓度 0.2–0.5 μM；必设 NTC",
+        "notes": "每批次加模板时更换带滤芯枪头，防止气溶胶交叉污染。"
+      },
+      {
+        "step": 2,
+        "title": "梯度或标准热循环扩增",
+        "purpose": "高特异性、高产量扩增预期长度 DNA 片段",
+        "operation": "设置预变性 95°C 3–5 min → 30–35 个循环（95°C 15–30 s → 退火 Tm−3°C 15–30 s → 72°C 按酶速率延伸，常规 Taq 1 kb/min、高保真酶 15–30 s/kb）→ 终延伸 72°C 5 min → 4°C 保存。",
+        "params": "30–35 cycles；退火温度约 Tm − 3°C；终延伸 5 min",
+        "notes": "首次使用新引物建议做 ±4°C 梯度退火摸索最佳特异性温度；循环数一般不超过 35 轮。"
+      },
+      {
+        "step": 3,
+        "title": "琼脂糖凝胶制备与电泳成像",
+        "purpose": "清晰分离目标条带并留存高分辨率鉴定图像",
+        "operation": "1）按片段长度配制凝胶（<500 bp 用 2%，500–3000 bp 用 1%），微波加热至完全透明后稍冷加核酸染料倒胶凝固 25 min；\n2）放入电泳槽注满 1× TAE，上样 DNA Marker 与 5–10 μL PCR 产物；\n3）120 V 恒压电泳 25–35 min 至指示染料跑至胶长 2/3 处，凝胶成像仪拍照记录。",
+        "params": "1%–2% 琼脂糖；120 V 25–35 min；匹配染料激发波长拍照",
+        "notes": "若 NTC 出现条带需立即废弃当前引物工作液与水并重新配制。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-wet-cell-culture-basics",
+    "category": "wet",
+    "groupName": "细胞培养",
+    "title": "贴壁细胞复苏、传代与冻存通用流程",
+    "tags": [
+      "细胞培养",
+      "复苏",
+      "传代",
+      "冻存",
+      "无菌操作",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "遵循「快融慢冻」原则与严格无菌规范的哺乳动物贴壁细胞系常规复苏、胰酶消化传代与程序冻存全周期 SOP。\n预计耗时：单次复苏/传代约 15–30 min。",
+    "objective": "保持培养细胞高活力、低支原体/微生物污染风险与稳定的对数生长期表型，确保细胞实验可重复性。",
+    "principle": "复苏时快速通过冰晶重结晶温区并离心去除 DMSO；传代时借胰蛋白酶温和解离细胞粘附蛋白；冻存时以含 DMSO 的冻存液配合梯度降温（-1°C/min）减少胞内冰晶损伤。",
+    "sampleTypes": "常见哺乳动物贴壁细胞系（T25/T75 培养瓶或 6/10 cm 培养皿）",
+    "reagentsOrEnv": "预热至 37°C 的完全培养基（基础培养基 + FBS + 双抗）、无菌 PBS、0.25% Trypsin-EDTA\n细胞冻存液（商品化无血清冻存液或 90% FBS + 10% DMSO）、程序降温盒\n75% 酒精、无菌培养瓶/离心管/冻存管、生物安全柜/超净台、37°C 水浴锅、台式离心机、37°C 5% CO2 培养箱",
+    "steps": [
+      {
+        "step": 1,
+        "title": "细胞复苏（快融去 DMSO）",
+        "purpose": "在 1–2 min 内快速化冻并清除 DMSO 毒性",
+        "operation": "从液氮或 -80°C 取出冻存管，立即于 37°C 水浴轻摇 1–2 min 至仅剩微小冰渣；75% 酒精擦拭管壁入超净台，将细胞悬液移入含 2 mL 预温完全培养基的离心管，1,000 rpm 离心 5 min 弃上清，新鲜培养基重悬后「米字形」摇匀接种。",
+        "params": "37°C 快融 1–2 min；1,000 rpm 5 min；次日视状态换液",
+        "notes": "冻存管口严禁浸入水浴水面以下；取液氮冻存管务必佩戴防冻手套与护目镜。"
+      },
+      {
+        "step": 2,
+        "title": "细胞传代（70%–80% 汇合度）",
+        "purpose": "维持对数生长期并避免过度汇合引发接触抑制",
+        "operation": "镜检确认细胞汇合度达 70%–80% 且无污染；弃旧培养基，沿壁加无菌 PBS 轻洗 1–2 次去除残余血清；加适量 0.25% 胰酶（10 cm 皿约 1–2 mL，T25 约 0.5–1 mL）37°C 消化 1–3 min 至细胞间隙增大变圆；加含血清培养基终止并吹打收集，1,000–1,200 rpm 离心 3–5 min 后按合适比例分瓶接种。",
+        "params": "目标汇合度 70%–80%；37°C 消化 1–3 min；1,000–1,200 rpm 3–5 min",
+        "notes": "切忌消化过度或剧烈吹打产生大量气泡；定期记录传代代次（Passage）并定期检测支原体。"
+      },
+      {
+        "step": 3,
+        "title": "细胞冻存（慢冻保活）",
+        "purpose": "以可控速率降温保存高活力细胞种子库",
+        "operation": "取对数生长期且状态良好的细胞消化离心计数，用预冷冻存液重悬至 1×10^6–5×10^6 cells/mL，分装至标注清晰（细胞名、代次、日期）的冻存管中；置程序降温盒于 -80°C 过夜（约 -1°C/min），次日转入液氮长期保存。",
+        "params": "密度 1×10^6–5×10^6 / mL；-80°C 梯度降温过夜 → 液氮长期保存",
+        "notes": "冻存后 1 周内建议抽检复苏 1 管验证种子库存活率。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-dry-python-eda",
+    "category": "dry",
+    "groupName": "数据科学",
+    "title": "Python 科研数据清洗、统计检验与出版级绘图",
+    "tags": [
+      "Python",
+      "Pandas",
+      "统计检验",
+      "科研绘图",
+      "可复现",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "科研表格与实验定量指标的 Python 自动化清洗、探索性分析（EDA）、严格统计假设检验及出版级矢量图表输出标准流程。",
+    "objective": "建立从只读原始数据到统计结论与高清图表的可复现脚本管线，杜绝手工表格处理错误与统计学误用。",
+    "principle": "遵循原始数据只读原则，通过代码完整记录数据清洗、缺失值策略、正态性与方差齐性检验、参数/非参数检验、多重比较校正及效应量与置信区间报告。",
+    "sampleTypes": "实验测量 CSV / Excel 表、队列指标汇总表、qPCR / ELISA / 传感器定量数据",
+    "reagentsOrEnv": "Python 3.10+ (conda / venv 独立环境)\npandas, numpy, scipy, statsmodels, pingouin\nmatplotlib, seaborn, openpyxl",
+    "steps": [
+      {
+        "step": 1,
+        "title": "目录规范与原始数据只读审计",
+        "purpose": "保证原始数据不可篡改并全面掌握字段质量",
+        "operation": "按 data/raw（只读）、data/processed、scripts、figures 建立项目目录；使用 pandas 加载原始表后自动输出行列维度、数据类型、缺失率、重复键及异常极值摘要。",
+        "params": "记录原始文件 SHA-256 校验和；缺失率 >20% 字段单独标记审查",
+        "notes": "显式将样本 ID 列指定为字符串，防止前导零丢失或表格软件将基因名误转为日期。"
+      },
+      {
+        "step": 2,
+        "title": "数据清洗、编码与 Tidy 长表转换",
+        "purpose": "消除格式噪声并构造适合建模与分组绘图的整洁表",
+        "operation": "统一分组名称与物理量纲，区分缺失机制后按预设规则处理缺失值；使用 melt/pivot 转换为“每行一条观测、每列一个变量”的 Tidy 长表并保存为 Parquet/CSV。",
+        "params": "保留清洗审计日志（每步过滤前后样本数 N 变化）",
+        "notes": "异常值剔除必须基于明确的实验记录或预先定义的统计规则（如 3×IQR），严禁事后随意删点。"
+      },
+      {
+        "step": 3,
+        "title": "分布假设检验与统计推断",
+        "purpose": "匹配正确的参数/非参数检验并输出完整统计量",
+        "operation": "按分组运行 Shapiro-Wilk 正态检验与 Levene 方差齐性检验；两组比较选用 Welch t 检验或 Mann-Whitney U 检验，多组选用 ANOVA+Tukey/Dunnett 或 Kruskal-Wallis+Dunn 检验，多指标同步做 BH-FDR 校正。",
+        "params": "显著性水平 α = 0.05（双侧）；同步输出精确 p 值、效应量（Cohen's d / η²）及 95% CI",
+        "notes": "小样本（n < 6）应同时展示所有原始散点，避免仅凭正态检验做判断。"
+      },
+      {
+        "step": 4,
+        "title": "出版级矢量可视化与结果归档",
+        "purpose": "输出清晰美观、符合主流期刊排版规范的统计图表",
+        "operation": "采用色盲友好配色方案（如 Okabe-Ito），优先绘制“箱线/小提琴图 + 原始散点 + 显著性标注”，统一字体字号与线宽，导出 PDF/SVG 矢量图及 300 DPI PNG，并将汇总统计表导出为独立文件。",
+        "params": "字体 Arial/Helvetica 7–9 pt；DPI ≥ 300；设置 matplotlib pdf.fonttype=42",
+        "notes": "保留绘图脚本与包版本清单（requirements.txt / environment.yml）以便审稿阶段快速微调。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-dry-ml-modeling",
+    "category": "dry",
+    "groupName": "计算建模",
+    "title": "机器学习建模、防泄漏验证与可解释性分析",
+    "tags": [
+      "机器学习",
+      "交叉验证",
+      "防数据泄漏",
+      "SHAP",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "面向跨学科科研数据的机器学习建模标准 SOP，严格防范数据泄漏，涵盖 Pipeline 预处理、嵌套交叉验证、概率校准及 SHAP 可解释性分析。",
+    "objective": "构建泛化稳健、经过严格独立验证且具备清晰领域可解释性的分类、回归或生存预测模型。",
+    "principle": "将所有依赖数据分布的预处理（缺失值插补、标准化、特征选择、重采样）封装在 scikit-learn Pipeline 内部并仅在训练折拟合，通过分层/分组交叉验证与冻结外部测试集客观评估性能。",
+    "sampleTypes": "结构化特征矩阵、多组学/临床队列数据集、工程或物理观测基准数据集",
+    "reagentsOrEnv": "Python 3.10+ (conda / venv 独立环境)\nscikit-learn, xgboost, lightgbm, optuna\nshap, lifelines, joblib",
+    "steps": [
+      {
+        "step": 1,
+        "title": "任务定义与严格防泄漏划分",
+        "purpose": "杜绝任何形式的数据泄漏，保证评估真实反映泛化能力",
+        "operation": "明确任务类型与主评价指标；在任何标准化、插补或特征筛选之前，先按标签分层（或按实体/中心 GroupKFold）切分独立 Hold-out 测试集或留出外部验证集。",
+        "params": "Train/Test = 80%/20%（固定 random_state=42）；同一实体多条样本禁止跨集合切分",
+        "notes": "严禁先在全数据集做标准化、SMOTE 或单变量特征筛选后再交叉验证，否则指标会严重虚高。"
+      },
+      {
+        "step": 2,
+        "title": "端到端 Pipeline 与可解释基线模型",
+        "purpose": "统一预处理流程并建立透明可比对的 Baseline",
+        "operation": "使用 ColumnTransformer + Pipeline 串联插补、缩放与特征选择；优先训练 Logistic/Ridge 等线性模型作为基线，记录 5 折或 10 折分层交叉验证均值与标准差。",
+        "params": "5-fold / 10-fold StratifiedKFold；记录 AUROC、AUPRC、F1、RMSE 或 Brier Score",
+        "notes": "类别不平衡数据（阳性率 <15%）应重点汇报 AUPRC 与精确率-召回率曲线，而非仅看 Accuracy。"
+      },
+      {
+        "step": 3,
+        "title": "多算法横向对比与嵌套超参调优",
+        "purpose": "公平比较不同模型族并防止超参过拟合验证集",
+        "operation": "在相同折划分下横向对比线性模型、RandomForest、XGBoost、LightGBM 与神经网络/SVM；采用嵌套交叉验证（外层评估、内层 Optuna/GridSearchCV 调参）锁定最优配置。",
+        "params": "内层搜索 50–100 trials；梯度提升树启用早停与强正则化",
+        "notes": "高维小样本数据（p >> n）须严格控制特征维度并警惕训练集近乎满分但测试集大幅下滑的过拟合。"
+      },
+      {
+        "step": 4,
+        "title": "独立验证、校准评估与 SHAP 解释归档",
+        "purpose": "全面评估区分度、校准度与特征贡献并持久化产物",
+        "operation": "在冻结测试集上一次性评估最终模型，绘制 ROC/PR/校准曲线并计算 Bootstrap 95% 置信区间；使用 SHAP 计算全局特征重要性与局部样本归因，归档模型权重、特征清单与环境锁定文件。",
+        "params": "Bootstrap 1000 次算 95% CI；保存 model.joblib、feature_list.json、metrics_summary.json",
+        "notes": "外部测试集指标须如实汇报，不得根据测试集结果反复回改特征或超参数。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-dry-scrna-seq",
+    "category": "dry",
+    "groupName": "生物信息学",
+    "title": "单细胞转录组（scRNA-seq）端到端分析",
+    "tags": [
+      "scRNA-seq",
+      "Scanpy",
+      "Harmony",
+      "细胞注释",
+      "生物信息学",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "基于 Python Scanpy 生态的 10x Genomics 单细胞 RNA 测序端到端分析 SOP，涵盖质控、双细胞剔除、批次整合、聚类注释与差异功能富集。",
+    "objective": "将原始表达矩阵转化为高质量细胞图谱，准确解析不同条件间的细胞亚群比例变化、差异表达基因及调控通路。",
+    "principle": "对单细胞 UMI 计数矩阵依次执行基因数与线粒体比例过滤、对数归一化、高变基因筛选、PCA/UMAP 降维与 Leiden 图聚类，结合多样本批次校正消除技术变异并完成生物学注释。",
+    "sampleTypes": "10x Genomics Cell Ranger 输出（filtered_feature_bc_matrix）、.h5ad / .h5 表达矩阵",
+    "reagentsOrEnv": "Python 3.10+ (conda/venv: scanpy, anndata, scrublet, harmonypy, scvi-tools, decoupler, matplotlib, seaborn)",
+    "steps": [
+      {
+        "step": 1,
+        "title": "数据加载与基础质控（QC）",
+        "purpose": "剔除空液滴、低质量破损细胞及高线粒体凋亡细胞",
+        "operation": "读入各样本矩阵并合并元数据，先将原始 raw counts 备份至 adata.layers['counts']；计算 n_genes_by_counts、total_counts 与线粒体基因比例 pct_counts_mt，结合小提琴图设定过滤阈值。",
+        "params": "min_genes ≥ 200；min_cells ≥ 3；pct_counts_mt < 15–20%（按组织特征调整）",
+        "notes": "保留原始整数 counts 层对后续 scVI 整合及 Pseudobulk 差异表达分析至关重要。"
+      },
+      {
+        "step": 2,
+        "title": "单文库双细胞识别与剔除",
+        "purpose": "清除双细胞包裹产生的假性过渡亚群",
+        "operation": "按每个独立测序文库分别运行 Scrublet 或 DoubletDetection 计算 doublet_score，结合上机细胞数对应的预期双细胞率剔除预测双细胞。",
+        "params": "expected_doublet_rate = 0.05–0.08；严格按单样本独立运行",
+        "notes": "切勿跨样本合并后直接做双细胞预测，并检查高表达两类互斥 Marker 的小群。"
+      },
+      {
+        "step": 3,
+        "title": "归一化、高变基因与批次整合",
+        "purpose": "消除测序深度与批次效应，保留真实生物学差异",
+        "operation": "执行 normalize_total(target_sum=1e4) 与 log1p；按 batch_key 筛选 2000–3000 个高变基因（HVG），进行 PCA 降维后使用 Harmony 或 scVI 对齐批次，构建邻接图、UMAP 及多分辨率 Leiden 聚类。",
+        "params": "n_top_genes = 2000–3000；n_pcs = 30–50；resolution = 0.3 / 0.6 / 1.0",
+        "notes": "检查批次混合度与已知细胞类型分离度，防止过度校正抹平真实处理组差异。"
+      },
+      {
+        "step": 4,
+        "title": "细胞类型注释与 Pseudobulk 差异分析",
+        "purpose": "明确亚群生物学身份并挖掘稳健差异调控通路",
+        "operation": "运行 rank_genes_groups 提取 Marker 基因，结合气泡图与文献先验完成大群及亚群注释；对关键细胞类型按独立样本聚合做 Pseudobulk 差异分析与 GO/KEGG/GSEA 富集，导出 300 DPI 矢量图与完整 .h5ad。",
+        "params": "差异筛选参考 |log2FC| > 0.5 且 padj < 0.05；记录随机种子与依赖版本",
+        "notes": "组间差异显著性应以独立样本（Pseudobulk）为基础，避免把单个细胞视作独立重复导致假阳性膨胀。"
+      }
+    ]
+  },
+  {
+    "id": "builtin-dry-reproducible-pipeline",
+    "category": "dry",
+    "groupName": "计算与方法学",
+    "title": "可复现计算实验与版本控制标准规范",
+    "tags": [
+      "可复现研究",
+      "Git",
+      "实验记录",
+      "环境锁定",
+      "通用模板",
+      "内置模板"
+    ],
+    "version": "v1.2",
+    "summary": "适用于计算机科学、生物信息学、物理工程与定量社科的通用计算实验可复现标准流程，确保代码、数据校验、随机种子与运行环境完整可追溯。",
+    "objective": "使任何一次模型训练、仿真计算或统计分析结果在半年后或第三方机器上均可一键精确复现。",
+    "principle": "以“代码版本化 + 数据不可变 + 环境显式锁定 + 参数配置外置 + 指标自动落盘”五要素消除隐式状态与手工调参带来的不可复现风险。",
+    "sampleTypes": "任意计算脚本、仿真实验、深度学习训练任务或数据分析项目",
+    "reagentsOrEnv": "Git、Python (conda / uv / venv) 或 R (renv)、容器化工具（可选 Docker/Singularity）\n结构化配置（YAML/TOML/JSON）、日志与指标记录文件",
+    "steps": [
+      {
+        "step": 1,
+        "title": "环境锁定与项目骨架初始化",
+        "purpose": "消除依赖包版本漂移导致的数值结果不一致",
+        "operation": "创建隔离虚拟环境并导出精确锁定文件（如 uv.lock / requirements.txt / environment.yml / renv.lock）；按 data/、src/、configs/、runs/、figures/ 组织目录并在 .gitignore 中排除大文件与敏感密钥。",
+        "params": "每次重大实验前记录 git commit hash 与环境快照",
+        "notes": "严禁将 API Key、本地绝对路径或未脱敏数据提交至版本库。"
+      },
+      {
+        "step": 2,
+        "title": "配置外置与全局随机种子固定",
+        "purpose": "避免硬编码超参数并保证随机过程可控可复现",
+        "operation": "将所有数据路径（使用相对路径或环境变量）、模型超参数与随机种子集中写入配置文件；在入口脚本统一固定语言/框架/GPU 后端随机种子。",
+        "params": "每次运行将最终生效配置 config_resolved.yaml 复制到输出目录",
+        "notes": "单次实验只改变一个核心变量（受控对照），便于准确归因性能波动。"
+      },
+      {
+        "step": 3,
+        "title": "自动化指标归档与产物校验",
+        "purpose": "形成可直接用于论文写作与审稿复核的完整证据链",
+        "operation": "脚本结束时自动写出结构化 metrics.json、运行耗时、输入数据 SHA-256 校验和及关键图表，并在实验日志中登记核心结论与下一步行动。",
+        "params": "保留每次有效运行的独立时间戳目录（runs/YYYYMMDD_exp_name/）",
+        "notes": "切勿覆盖历史基线运行目录，确保消融实验与基线结果始终可回溯对比。"
+      }
+    ]
+  }
+]

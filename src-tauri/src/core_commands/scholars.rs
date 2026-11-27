@@ -1,0 +1,1227 @@
+use anyhow::{anyhow, Result};
+use chrono::{Duration, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use tauri::State;
+use uuid::Uuid;
+
+use crate::core_models::{
+    CapturePaperInput, OpenAlexAuthorCandidate, PatrolRun, ResearchTopic, ResearchTopicInput,
+    Scholar, ScholarInput, ScholarPaper, ScholarPaperFilter, ScholarSearchCandidate,
+};
+use crate::db;
+use crate::openalex::{self, OpenAlexWorkRecord};
+use crate::pubmed::{self, PubMedOptions};
+use crate::state::AppState;
+
+fn parse_string_vec(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn map_scholar_row(row: &Row<'_>) -> rusqlite::Result<Scholar> {
+    let tags_json: String = row.get(12)?;
+    let active_int: i64 = row.get(13)?;
+    Ok(Scholar {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        affiliation: row.get(2)?,
+        research_focus: row.get(3)?,
+        homepage_url: row.get(4)?,
+        orcid: row.get(5)?,
+        openalex_id: row.get(6)?,
+        google_scholar_id: row.get(7)?,
+        pubmed_query: row.get(8)?,
+        h_index: row.get(9)?,
+        works_count: row.get(10)?,
+        citations_count: row.get(11)?,
+        tags: parse_string_vec(&tags_json),
+        active: active_int != 0,
+        last_synced_at: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
+}
+
+fn map_topic_row(row: &Row<'_>) -> rusqlite::Result<ResearchTopic> {
+    let keywords_json: String = row.get(2)?;
+    let active_int: i64 = row.get(5)?;
+    Ok(ResearchTopic {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        keywords: parse_string_vec(&keywords_json),
+        description: row.get(3)?,
+        color: row.get(4)?,
+        active: active_int != 0,
+        created_at: row.get(6)?,
+    })
+}
+
+fn map_paper_row(row: &Row<'_>) -> rusqlite::Result<ScholarPaper> {
+    let authors_json: String = row.get(5)?;
+    let matched_json: String = row.get(17)?;
+    let is_read: i64 = row.get(19)?;
+    let is_starred: i64 = row.get(20)?;
+    let imported: i64 = row.get(21)?;
+    Ok(ScholarPaper {
+        id: row.get(0)?,
+        scholar_id: row.get(1)?,
+        scholar_name: row.get(2)?,
+        topic_id: row.get(3)?,
+        external_id: row.get(4)?,
+        title: row.get(6)?,
+        authors: parse_string_vec(&authors_json),
+        venue: row.get(7)?,
+        year: row.get(8)?,
+        published_date: row.get(9)?,
+        doi: row.get(10)?,
+        url: row.get(11)?,
+        pdf_url: row.get(12)?,
+        abstract_text: row.get(13)?,
+        abstract_zh: row.get(14)?,
+        ai_summary: row.get(15)?,
+        key_takeaway: row.get(16)?,
+        relevance_score: row.get(18)?,
+        matched_topics: parse_string_vec(&matched_json),
+        source: row.get(22)?,
+        is_read: is_read != 0,
+        is_starred: is_starred != 0,
+        imported_to_zotero: imported != 0,
+        created_at: row.get(23)?,
+    })
+}
+
+fn map_patrol_run_row(row: &Row<'_>) -> rusqlite::Result<PatrolRun> {
+    Ok(PatrolRun {
+        id: row.get(0)?,
+        mode: row.get(1)?,
+        status: row.get(2)?,
+        scholars_checked: row.get(3)?,
+        new_papers_count: row.get(4)?,
+        summary_markdown: row.get(5)?,
+        error_message: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+    })
+}
+
+pub fn scholar_list_inner(conn: &Connection) -> Result<Vec<Scholar>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, affiliation, research_focus, homepage_url, orcid, openalex_id,
+                google_scholar_id, pubmed_query, h_index, works_count, citations_count,
+                tags_json, active, last_synced_at, created_at, updated_at
+         FROM scholars
+         ORDER BY active DESC, updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], map_scholar_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+fn scholar_get_by_id(conn: &Connection, id: &str) -> Result<Scholar> {
+    conn.query_row(
+        "SELECT id, name, affiliation, research_focus, homepage_url, orcid, openalex_id,
+                google_scholar_id, pubmed_query, h_index, works_count, citations_count,
+                tags_json, active, last_synced_at, created_at, updated_at
+         FROM scholars WHERE id = ?1",
+        params![id],
+        map_scholar_row,
+    )
+    .map_err(|e| anyhow!("Scholar not found ({id}): {e}"))
+}
+
+pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<Scholar> {
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(anyhow!("Scholar name cannot be empty"));
+    }
+
+    let now = db::now_iso();
+    let openalex_id = payload
+        .openalex_id
+        .as_deref()
+        .map(openalex::short_openalex_id)
+        .unwrap_or_default();
+    let orcid = payload
+        .orcid
+        .as_deref()
+        .map(openalex::short_orcid)
+        .unwrap_or_default();
+    let pubmed_query = payload
+        .pubmed_query
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let tags_json = serde_json::to_string(&payload.tags.unwrap_or_default())?;
+    let active_int = if payload.active.unwrap_or(true) { 1 } else { 0 };
+
+    let target_id = payload
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    if let Some(ref existing_id) = target_id {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scholars WHERE id = ?1)",
+            params![existing_id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            conn.execute(
+                "UPDATE scholars
+                 SET name = ?1, affiliation = ?2, research_focus = ?3, homepage_url = ?4,
+                     orcid = ?5, openalex_id = ?6, google_scholar_id = ?7, pubmed_query = ?8,
+                     h_index = COALESCE(?9, h_index),
+                     works_count = COALESCE(?10, works_count),
+                     citations_count = COALESCE(?11, citations_count),
+                     tags_json = ?12, active = ?13, updated_at = ?14
+                 WHERE id = ?15",
+                params![
+                    name,
+                    payload.affiliation.unwrap_or_default().trim(),
+                    payload.research_focus.unwrap_or_default().trim(),
+                    payload.homepage_url.unwrap_or_default().trim(),
+                    orcid,
+                    openalex_id,
+                    payload.google_scholar_id.unwrap_or_default().trim(),
+                    pubmed_query,
+                    payload.h_index,
+                    payload.works_count,
+                    payload.citations_count,
+                    tags_json,
+                    active_int,
+                    now,
+                    existing_id
+                ],
+            )?;
+            return scholar_get_by_id(conn, existing_id);
+        }
+    }
+
+    let id = target_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    conn.execute(
+        "INSERT INTO scholars (
+            id, name, affiliation, research_focus, homepage_url, orcid, openalex_id,
+            google_scholar_id, pubmed_query, h_index, works_count, citations_count,
+            tags_json, active, last_synced_at, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?15)",
+        params![
+            id,
+            name,
+            payload.affiliation.unwrap_or_default().trim(),
+            payload.research_focus.unwrap_or_default().trim(),
+            payload.homepage_url.unwrap_or_default().trim(),
+            orcid,
+            openalex_id,
+            payload.google_scholar_id.unwrap_or_default().trim(),
+            pubmed_query,
+            payload.h_index.unwrap_or(0),
+            payload.works_count.unwrap_or(0),
+            payload.citations_count.unwrap_or(0),
+            tags_json,
+            active_int,
+            now
+        ],
+    )?;
+    scholar_get_by_id(conn, &id)
+}
+
+pub fn scholar_delete_inner(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM scholars WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+pub fn topic_list_inner(conn: &Connection) -> Result<Vec<ResearchTopic>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, keywords_json, description, color, active, created_at
+         FROM research_topics
+         ORDER BY active DESC, created_at ASC",
+    )?;
+    let rows = stmt.query_map([], map_topic_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+fn topic_get_by_id(conn: &Connection, id: &str) -> Result<ResearchTopic> {
+    conn.query_row(
+        "SELECT id, name, keywords_json, description, color, active, created_at
+         FROM research_topics WHERE id = ?1",
+        params![id],
+        map_topic_row,
+    )
+    .map_err(|e| anyhow!("Research topic not found ({id}): {e}"))
+}
+
+pub fn topic_upsert_inner(conn: &Connection, payload: ResearchTopicInput) -> Result<ResearchTopic> {
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(anyhow!("Research topic name cannot be empty"));
+    }
+    let now = db::now_iso();
+    let cleaned_keywords: Vec<String> = payload
+        .keywords
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let keywords_json = serde_json::to_string(&cleaned_keywords)?;
+    let description = payload.description.unwrap_or_default().trim().to_string();
+    let color = payload
+        .color
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("#6366f1")
+        .to_string();
+    let active_int = if payload.active.unwrap_or(true) { 1 } else { 0 };
+
+    let target_id = payload
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    if let Some(ref existing_id) = target_id {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM research_topics WHERE id = ?1)",
+            params![existing_id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            conn.execute(
+                "UPDATE research_topics
+                 SET name = ?1, keywords_json = ?2, description = ?3, color = ?4, active = ?5
+                 WHERE id = ?6",
+                params![name, keywords_json, description, color, active_int, existing_id],
+            )?;
+            return topic_get_by_id(conn, existing_id);
+        }
+    }
+
+    let id = target_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    conn.execute(
+        "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, name, keywords_json, description, color, active_int, now],
+    )?;
+    topic_get_by_id(conn, &id)
+}
+
+pub fn topic_delete_inner(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM research_topics WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+pub fn patrol_list_runs_inner(conn: &Connection, limit: Option<u32>) -> Result<Vec<PatrolRun>> {
+    let lim = limit.unwrap_or(20).clamp(1, 200) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT id, mode, status, scholars_checked, new_papers_count, summary_markdown,
+                error_message, started_at, finished_at
+         FROM patrol_runs
+         ORDER BY started_at DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![lim], map_patrol_run_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+fn paper_get_by_id(conn: &Connection, id: &str) -> Result<ScholarPaper> {
+    conn.query_row(
+        "SELECT p.id, p.scholar_id, s.name, p.topic_id, p.external_id, p.authors_json,
+                p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
+                p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
+                p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
+                p.source, p.created_at
+         FROM scholar_papers p
+         LEFT JOIN scholars s ON p.scholar_id = s.id
+         WHERE p.id = ?1",
+        params![id],
+        map_paper_row,
+    )
+    .map_err(|e| anyhow!("Scholar paper not found ({id}): {e}"))
+}
+
+pub fn scholar_list_papers_inner(
+    conn: &Connection,
+    filter: Option<ScholarPaperFilter>,
+) -> Result<Vec<ScholarPaper>> {
+    let f = filter.unwrap_or_default();
+    let mut sql = String::from(
+        "SELECT p.id, p.scholar_id, s.name, p.topic_id, p.external_id, p.authors_json,
+                p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
+                p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
+                p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
+                p.source, p.created_at
+         FROM scholar_papers p
+         LEFT JOIN scholars s ON p.scholar_id = s.id
+         WHERE 1=1",
+    );
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(sid) = f.scholar_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sql.push_str(" AND p.scholar_id = ?");
+        values.push(rusqlite::types::Value::Text(sid.to_string()));
+    }
+    if let Some(topic) = f
+        .topic
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+    {
+        sql.push_str(" AND (p.topic_id = ? OR p.matched_topics_json LIKE ?)");
+        values.push(rusqlite::types::Value::Text(topic.to_string()));
+        values.push(rusqlite::types::Value::Text(format!("%{topic}%")));
+    }
+    if let Some(src) = f
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+    {
+        sql.push_str(" AND p.source = ?");
+        values.push(rusqlite::types::Value::Text(src.to_string()));
+    }
+    if f.unread_only.unwrap_or(false) {
+        sql.push_str(" AND p.is_read = 0");
+    }
+    if f.starred_only.unwrap_or(false) {
+        sql.push_str(" AND p.is_starred = 1");
+    }
+    if let Some(q) = f.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let like = format!("%{q}%");
+        sql.push_str(
+            " AND (p.title LIKE ? OR p.authors_json LIKE ? OR p.venue LIKE ? OR p.abstract_text LIKE ? OR p.abstract_zh LIKE ? OR p.ai_summary LIKE ? OR p.key_takeaway LIKE ? OR p.doi LIKE ?)",
+        );
+        for _ in 0..8 {
+            values.push(rusqlite::types::Value::Text(like.clone()));
+        }
+    }
+
+    let limit = f.limit.unwrap_or(100).clamp(1, 500) as i64;
+    sql.push_str(" ORDER BY p.published_date DESC, p.created_at DESC LIMIT ?");
+    values.push(rusqlite::types::Value::Integer(limit));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), map_paper_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn scholar_update_paper_flags_inner(
+    conn: &Connection,
+    id: &str,
+    is_read: Option<bool>,
+    is_starred: Option<bool>,
+    imported_to_zotero: Option<bool>,
+) -> Result<ScholarPaper> {
+    let existing = paper_get_by_id(conn, id)?;
+    let read_val = if is_read.unwrap_or(existing.is_read) { 1 } else { 0 };
+    let star_val = if is_starred.unwrap_or(existing.is_starred) { 1 } else { 0 };
+    let imp_val = if imported_to_zotero.unwrap_or(existing.imported_to_zotero) {
+        1
+    } else {
+        0
+    };
+    conn.execute(
+        "UPDATE scholar_papers SET is_read = ?1, is_starred = ?2, imported_to_zotero = ?3 WHERE id = ?4",
+        params![read_val, star_val, imp_val, id],
+    )?;
+    paper_get_by_id(conn, id)
+}
+
+pub fn scholar_save_abstract_zh_inner(
+    conn: &Connection,
+    paper_id: &str,
+    abstract_zh: &str,
+) -> Result<usize> {
+    let updated = conn.execute(
+        "UPDATE scholar_papers SET abstract_zh = ?1 WHERE id = ?2",
+        params![abstract_zh, paper_id],
+    )?;
+    Ok(updated)
+}
+
+fn load_scoring_context(
+    conn: &Connection,
+) -> Result<(Vec<(String, String, Vec<String>)>, Vec<String>)> {
+    let topics: Vec<(String, String, Vec<String>)> = topic_list_inner(conn)?
+        .into_iter()
+        .filter(|t| t.active)
+        .map(|t| (t.id, t.name, t.keywords))
+        .collect();
+    let settings = db::load_app_settings(conn)?;
+    Ok((topics, settings.research_topics_keywords))
+}
+
+pub fn insert_captured_paper_inner(
+    conn: &Connection,
+    payload: CapturePaperInput,
+    lookup: Option<OpenAlexWorkRecord>,
+) -> Result<ScholarPaper> {
+    let raw = payload.url_or_title.trim();
+    if raw.is_empty() {
+        return Err(anyhow!("urlOrTitle cannot be empty"));
+    }
+
+    let now = db::now_iso();
+    let why_read = payload.why_read.unwrap_or_default().trim().to_string();
+    let (topics, global_keywords) = load_scoring_context(conn)?;
+
+    let (external_id, title, authors, venue, year, published_date, doi, url, pdf_url, abstract_text) =
+        if let Some(rec) = lookup {
+            (
+                rec.external_id,
+                rec.title,
+                rec.authors,
+                rec.venue,
+                rec.year,
+                rec.published_date,
+                rec.doi,
+                rec.url,
+                rec.pdf_url,
+                rec.abstract_text,
+            )
+        } else {
+            let detected_pmid = pubmed::extract_pmid(raw);
+            let detected_doi = openalex::extract_doi(raw).unwrap_or_default();
+            let detected_arxiv = openalex::extract_arxiv_id(raw);
+            let is_url = raw.starts_with("http://") || raw.starts_with("https://");
+            let ext_id = if let Some(ref pmid) = detected_pmid {
+                format!("pmid:{pmid}")
+            } else if !detected_doi.is_empty() {
+                format!("doi:{}", detected_doi.to_lowercase())
+            } else if let Some(ref aid) = detected_arxiv {
+                format!("arxiv:{}", aid.to_lowercase())
+            } else {
+                format!("manual:{}", Uuid::new_v4())
+            };
+            let derived_url = if is_url {
+                raw.to_string()
+            } else if let Some(ref pmid) = detected_pmid {
+                format!("https://pubmed.ncbi.nlm.nih.gov/{pmid}/")
+            } else if !detected_doi.is_empty() {
+                format!("https://doi.org/{detected_doi}")
+            } else if let Some(ref aid) = detected_arxiv {
+                format!("https://arxiv.org/abs/{aid}")
+            } else {
+                String::new()
+            };
+            let derived_pdf = detected_arxiv
+                .as_ref()
+                .map(|aid| format!("https://arxiv.org/pdf/{aid}.pdf"))
+                .unwrap_or_default();
+            let derived_title = if !is_url {
+                raw.to_string()
+            } else if let Some(ref pmid) = detected_pmid {
+                format!("PMID:{pmid}")
+            } else if let Some(ref aid) = detected_arxiv {
+                format!("arXiv:{aid}")
+            } else if !detected_doi.is_empty() {
+                format!("DOI:{detected_doi}")
+            } else {
+                raw.to_string()
+            };
+            let today = Utc::now().format("%Y-%m-%d").to_string();
+            let current_year = Utc::now().format("%Y").to_string().parse::<i64>().ok();
+            (
+                ext_id,
+                derived_title,
+                Vec::new(),
+                if detected_arxiv.is_some() {
+                    "arXiv".to_string()
+                } else if detected_pmid.is_some() {
+                    "PubMed".to_string()
+                } else {
+                    String::new()
+                },
+                current_year,
+                today,
+                detected_doi,
+                derived_url,
+                derived_pdf,
+                String::new(),
+            )
+        };
+
+    let (relevance_score, matched_topics, auto_topic_id) =
+        openalex::score_relevance(&title, &abstract_text, &topics, &global_keywords);
+    let final_topic_id = payload
+        .topic_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or(auto_topic_id);
+    let final_scholar_id = payload
+        .scholar_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let existing_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM scholar_papers WHERE external_id = ?1",
+            params![&external_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    if let Some(eid) = existing_id {
+        if !why_read.is_empty() {
+            conn.execute(
+                "UPDATE scholar_papers SET key_takeaway = ?1 WHERE id = ?2",
+                params![why_read, &eid],
+            )?;
+        }
+        return paper_get_by_id(conn, &eid);
+    }
+
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO scholar_papers (
+            id, scholar_id, topic_id, external_id, title, authors_json, venue, year,
+            published_date, doi, url, pdf_url, abstract_text, ai_summary, key_takeaway,
+            relevance_score, matched_topics_json, source, is_read, is_starred,
+            imported_to_zotero, created_at
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+            ?9, ?10, ?11, ?12, ?13, '', ?14,
+            ?15, ?16, 'manual', 0, 0,
+            0, ?17
+         )",
+        params![
+            id,
+            final_scholar_id,
+            final_topic_id,
+            external_id,
+            title,
+            serde_json::to_string(&authors)?,
+            venue,
+            year,
+            published_date,
+            doi,
+            url,
+            pdf_url,
+            abstract_text,
+            why_read,
+            relevance_score,
+            serde_json::to_string(&matched_topics)?,
+            now
+        ],
+    )?;
+
+    paper_get_by_id(conn, &id)
+}
+
+// ============================================================
+// Synced Work Upsert Helper (OpenAlex + PubMed / Europe PMC)
+// ============================================================
+
+/// Inserts or updates a single work record in `scholar_papers`, deduplicating by BOTH `external_id`
+/// and case-insensitive `doi` so OpenAlex + PubMed / Europe PMC never create duplicate rows.
+fn upsert_synced_work(
+    conn: &Connection,
+    scholar_id: &str,
+    work: &OpenAlexWorkRecord,
+    source: &str,
+    topics: &[(String, String, Vec<String>)],
+    global_keywords: &[String],
+    now: &str,
+) -> bool {
+    let (score, matched, topic_id) =
+        openalex::score_relevance(&work.title, &work.abstract_text, topics, global_keywords);
+    let matched_json = serde_json::to_string(&matched).unwrap_or_else(|_| "[]".to_string());
+
+    let existing_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM scholar_papers WHERE external_id = ?1",
+            params![&work.external_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .or_else(|| {
+            let clean_doi = openalex::strip_doi_prefix(&work.doi).to_ascii_lowercase();
+            if clean_doi.is_empty() {
+                None
+            } else {
+                conn.query_row(
+                    "SELECT id FROM scholar_papers WHERE LOWER(doi) = ?1 LIMIT 1",
+                    params![clean_doi],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            }
+        });
+
+    if let Some(eid) = existing_id {
+        let _ = conn.execute(
+            "UPDATE scholar_papers
+             SET scholar_id = COALESCE(scholar_id, ?1),
+                 topic_id = COALESCE(topic_id, ?2),
+                 venue = CASE WHEN venue = '' THEN ?3 ELSE venue END,
+                 pdf_url = CASE WHEN pdf_url = '' THEN ?4 ELSE pdf_url END,
+                 abstract_text = CASE WHEN LENGTH(abstract_text) < LENGTH(?5) THEN ?5 ELSE abstract_text END,
+                 relevance_score = MAX(relevance_score, ?6),
+                 matched_topics_json = CASE WHEN matched_topics_json = '[]' THEN ?7 ELSE matched_topics_json END
+             WHERE id = ?8",
+            params![
+                scholar_id,
+                topic_id,
+                &work.venue,
+                &work.pdf_url,
+                &work.abstract_text,
+                score,
+                matched_json,
+                eid
+            ],
+        );
+        false
+    } else {
+        let res = conn.execute(
+            "INSERT INTO scholar_papers (
+                id, scholar_id, topic_id, external_id, title, authors_json, venue,
+                year, published_date, doi, url, pdf_url, abstract_text, ai_summary,
+                key_takeaway, relevance_score, matched_topics_json, source,
+                is_read, is_starred, imported_to_zotero, created_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, ?9, ?10, ?11, ?12, ?13, '',
+                '', ?14, ?15, ?16,
+                0, 0, 0, ?17
+             )",
+            params![
+                Uuid::new_v4().to_string(),
+                scholar_id,
+                topic_id,
+                &work.external_id,
+                &work.title,
+                serde_json::to_string(&work.authors).unwrap_or_else(|_| "[]".to_string()),
+                &work.venue,
+                work.year,
+                &work.published_date,
+                &work.doi,
+                &work.url,
+                &work.pdf_url,
+                &work.abstract_text,
+                score,
+                matched_json,
+                source,
+                now
+            ],
+        );
+        res.is_ok()
+    }
+}
+
+// ============================================================
+// Tauri Command Exports
+// ============================================================
+
+#[tauri::command]
+pub fn scholar_list(state: State<'_, AppState>) -> Result<Vec<Scholar>, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    scholar_list_inner(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scholar_upsert(
+    state: State<'_, AppState>,
+    payload: ScholarInput,
+) -> Result<Scholar, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    scholar_upsert_inner(&conn, payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scholar_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    scholar_delete_inner(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn scholar_search_openalex_authors(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<OpenAlexAuthorCandidate>, String> {
+    let email = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        db::get_setting(&conn, "openalex_email")
+            .map_err(|e| e.to_string())?
+            .filter(|s| !s.trim().is_empty())
+    };
+    openalex::search_authors(&query, email.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn scholar_search_authors(
+    state: State<'_, AppState>,
+    query: String,
+    sources: Option<Vec<String>>,
+    affiliation: Option<String>,
+) -> Result<Vec<ScholarSearchCandidate>, String> {
+    let trimmed = query.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (email, ncbi_key) = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        let email = db::get_setting(&conn, "openalex_email")
+            .map_err(|e| e.to_string())?
+            .filter(|s| !s.trim().is_empty());
+        let ncbi = db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
+        (email, ncbi)
+    };
+
+    let aff_clean = affiliation
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
+
+    pubmed::search_unified_scholars(
+        &trimmed,
+        sources.as_deref(),
+        aff_clean.as_deref(),
+        email.as_deref(),
+        &pm_opts,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn scholar_sync_openalex(
+    state: State<'_, AppState>,
+    scholar_ids: Option<Vec<String>>,
+    days_back: Option<u32>,
+) -> Result<PatrolRun, String> {
+    let window_days = days_back.unwrap_or(90).clamp(7, 3650) as i64;
+    let from_date = (Utc::now().date_naive() - Duration::days(window_days))
+        .format("%Y-%m-%d")
+        .to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let started_at = db::now_iso();
+
+    let (target_scholars, topics, global_keywords, email, ncbi_key) = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO patrol_runs (id, mode, status, scholars_checked, new_papers_count, summary_markdown, error_message, started_at, finished_at)
+             VALUES (?1, 'openalex', 'running', 0, 0, '', NULL, ?2, NULL)",
+            params![&run_id, &started_at],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let all = scholar_list_inner(&conn).map_err(|e| e.to_string())?;
+        let selected: Vec<Scholar> = match scholar_ids {
+            Some(ref ids) if !ids.is_empty() => {
+                all.into_iter().filter(|s| ids.contains(&s.id)).collect()
+            }
+            _ => all.into_iter().filter(|s| s.active).collect(),
+        };
+        let (topics, global_kw) = load_scoring_context(&conn).map_err(|e| e.to_string())?;
+        let mail = db::get_setting(&conn, "openalex_email")
+            .map_err(|e| e.to_string())?
+            .filter(|s| !s.trim().is_empty());
+        let ncbi = db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
+        (selected, topics, global_kw, mail, ncbi)
+    };
+
+    let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
+
+    let mut scholars_checked: i64 = 0;
+    let mut new_papers_count: i64 = 0;
+    let mut errors: Vec<String> = Vec::new();
+    let mut summary_lines: Vec<String> = Vec::new();
+
+    for scholar in target_scholars {
+        let aff_opt = (!scholar.affiliation.trim().is_empty()).then_some(scholar.affiliation.as_str());
+
+        // 1. Resolve OpenAlex ID (keep existing or attempt auto-match if no PubMed-only tracking)
+        let mut oa_id = openalex::short_openalex_id(&scholar.openalex_id);
+        if oa_id.is_empty() {
+            if let Ok(candidates) =
+                openalex::search_authors_with_affiliation(&scholar.name, aff_opt, email.as_deref())
+                    .await
+            {
+                if let Some(first) = candidates.first() {
+                    oa_id = first.openalex_id.clone();
+                    if let Ok(conn) = state.lock_db() {
+                        let _ = conn.execute(
+                            "UPDATE scholars SET openalex_id = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![&oa_id, db::now_iso(), &scholar.id],
+                        );
+                    }
+                }
+            }
+        }
+
+        let should_sync_pubmed = !scholar.pubmed_query.trim().is_empty()
+            || !scholar.orcid.trim().is_empty()
+            || oa_id.is_empty()
+            || !pubmed::contains_cjk(&scholar.name);
+
+        if oa_id.is_empty() && !should_sync_pubmed {
+            summary_lines.push(format!(
+                "- **{}**: 未配置 OpenAlex ID 或 PubMed 检索式，已跳过",
+                scholar.name
+            ));
+            continue;
+        }
+
+        scholars_checked += 1;
+        let mut added_oa = 0i64;
+        let mut added_pm = 0i64;
+        let mut synced_any = false;
+
+        // 2. OpenAlex metrics + works
+        if !oa_id.is_empty() {
+            if let Ok(metrics) = openalex::fetch_author_metrics(&oa_id, email.as_deref()).await {
+                if let Ok(conn) = state.lock_db() {
+                    let now = db::now_iso();
+                    let _ = conn.execute(
+                        "UPDATE scholars
+                         SET h_index = ?1, works_count = ?2, citations_count = ?3,
+                             affiliation = CASE WHEN affiliation = '' AND ?4 IS NOT NULL THEN ?4 ELSE affiliation END,
+                             orcid = CASE WHEN orcid = '' AND ?5 IS NOT NULL THEN ?5 ELSE orcid END,
+                             last_synced_at = ?6, updated_at = ?6
+                         WHERE id = ?7",
+                        params![
+                            metrics.h_index,
+                            metrics.works_count,
+                            metrics.citations_count,
+                            metrics.affiliation,
+                            metrics.orcid,
+                            now,
+                            &scholar.id
+                        ],
+                    );
+                }
+            }
+
+            match openalex::fetch_author_works(&oa_id, &from_date, email.as_deref()).await {
+                Ok(works) => {
+                    synced_any = true;
+                    if let Ok(conn) = state.lock_db() {
+                        let now = db::now_iso();
+                        for w in &works {
+                            if upsert_synced_work(
+                                &conn,
+                                &scholar.id,
+                                w,
+                                "openalex",
+                                &topics,
+                                &global_keywords,
+                                &now,
+                            ) {
+                                added_oa += 1;
+                                new_papers_count += 1;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    errors.push(format!("{} (OpenAlex): {}", scholar.name, e));
+                }
+            }
+        }
+
+        // 3. PubMed + Europe PMC works sync (medical & biomedical coverage)
+        if should_sync_pubmed {
+            let pm_query_opt = (!scholar.pubmed_query.trim().is_empty())
+                .then_some(scholar.pubmed_query.as_str());
+            let orcid_opt = (!scholar.orcid.trim().is_empty()).then_some(scholar.orcid.as_str());
+            let name_opt = (!scholar.name.trim().is_empty()).then_some(scholar.name.as_str());
+
+            match pubmed::fetch_scholar_works(
+                pm_query_opt,
+                orcid_opt,
+                name_opt,
+                aff_opt,
+                &from_date,
+                20,
+                &pm_opts,
+            )
+            .await
+            {
+                Ok(pm_works) => {
+                    synced_any = true;
+                    if let Ok(conn) = state.lock_db() {
+                        let now = db::now_iso();
+                        for pm_rec in pm_works {
+                            let src = pm_rec.source.clone();
+                            let w = pm_rec.into_work_record();
+                            if upsert_synced_work(
+                                &conn,
+                                &scholar.id,
+                                &w,
+                                &src,
+                                &topics,
+                                &global_keywords,
+                                &now,
+                            ) {
+                                added_pm += 1;
+                                new_papers_count += 1;
+                            }
+                        }
+                        let _ = conn.execute(
+                            "UPDATE scholars SET last_synced_at = ?1, updated_at = ?1 WHERE id = ?2",
+                            params![&now, &scholar.id],
+                        );
+                    }
+                }
+                Err(e) => {
+                    errors.push(format!("{} (PubMed): {}", scholar.name, e));
+                }
+            }
+        }
+
+        if synced_any {
+            summary_lines.push(format!(
+                "- **{}**: 新增 {} 篇（OpenAlex {} / PubMed+Europe PMC {}，窗口起始 {}）",
+                scholar.name,
+                added_oa + added_pm,
+                added_oa,
+                added_pm,
+                from_date
+            ));
+        } else {
+            summary_lines.push(format!("- **{}**: 同步失败，请稍后重试", scholar.name));
+        }
+    }
+
+    let finished_at = db::now_iso();
+    let status = if scholars_checked == 0 && !errors.is_empty() {
+        "failed"
+    } else {
+        "completed"
+    };
+    let summary_markdown = if summary_lines.is_empty() {
+        format!("本次 OpenAlex + PubMed 巡检共检查 {scholars_checked} 位学者，未发现可同步的活跃学者。")
+    } else {
+        format!(
+            "### OpenAlex + PubMed 快速巡检完成\n- 巡检窗口：近 {window_days} 天（自 {from_date} 起）\n- 检查学者：{scholars_checked} 位，新增论文：{new_papers_count} 篇\n\n{}",
+            summary_lines.join("\n")
+        )
+    };
+    let error_message = if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join("; "))
+    };
+
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE patrol_runs
+         SET status = ?1, scholars_checked = ?2, new_papers_count = ?3,
+             summary_markdown = ?4, error_message = ?5, finished_at = ?6
+         WHERE id = ?7",
+        params![
+            status,
+            scholars_checked,
+            new_papers_count,
+            summary_markdown,
+            error_message,
+            finished_at,
+            &run_id
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.query_row(
+        "SELECT id, mode, status, scholars_checked, new_papers_count, summary_markdown,
+                error_message, started_at, finished_at
+         FROM patrol_runs WHERE id = ?1",
+        params![&run_id],
+        map_patrol_run_row,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn scholar_capture_paper(
+    state: State<'_, AppState>,
+    payload: CapturePaperInput,
+) -> Result<ScholarPaper, String> {
+    let (email, ncbi_key) = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        let mail = db::get_setting(&conn, "openalex_email")
+            .map_err(|e| e.to_string())?
+            .filter(|s| !s.trim().is_empty());
+        let ncbi = db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
+        (mail, ncbi)
+    };
+    let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
+
+    let is_pubmed_ref = pubmed::extract_pmid(&payload.url_or_title).is_some()
+        || pubmed::extract_pmcid(&payload.url_or_title).is_some();
+
+    let lookup = if is_pubmed_ref {
+        match pubmed::lookup_paper_by_input(&payload.url_or_title, &pm_opts).await {
+            Some(rec) => Some(rec.into_work_record()),
+            None => openalex::lookup_paper_by_input(&payload.url_or_title, email.as_deref()).await,
+        }
+    } else {
+        match openalex::lookup_paper_by_input(&payload.url_or_title, email.as_deref()).await {
+            Some(rec) => Some(rec),
+            None => pubmed::lookup_paper_by_input(&payload.url_or_title, &pm_opts)
+                .await
+                .map(|rec| rec.into_work_record()),
+        }
+    };
+
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    insert_captured_paper_inner(&conn, payload, lookup).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scholar_list_papers(
+    state: State<'_, AppState>,
+    filter: Option<ScholarPaperFilter>,
+) -> Result<Vec<ScholarPaper>, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    scholar_list_papers_inner(&conn, filter).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scholar_update_paper_flags(
+    state: State<'_, AppState>,
+    id: String,
+    is_read: Option<bool>,
+    is_starred: Option<bool>,
+    imported_to_zotero: Option<bool>,
+) -> Result<ScholarPaper, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    scholar_update_paper_flags_inner(&conn, &id, is_read, is_starred, imported_to_zotero)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn topic_list(state: State<'_, AppState>) -> Result<Vec<ResearchTopic>, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    topic_list_inner(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn topic_upsert(
+    state: State<'_, AppState>,
+    payload: ResearchTopicInput,
+) -> Result<ResearchTopic, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    topic_upsert_inner(&conn, payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn topic_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    topic_delete_inner(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn patrol_list_runs(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<PatrolRun>, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    patrol_list_runs_inner(&conn, limit).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scholar_upsert_roundtrips_pubmed_query_and_dedupes_by_doi() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+        let saved = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                name: "David Hunter".into(),
+                affiliation: Some("University of Sydney".into()),
+                pubmed_query: Some("\"David Hunter\"[Author] AND \"Sydney\"[Affiliation]".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            saved.pubmed_query,
+            "\"David Hunter\"[Author] AND \"Sydney\"[Affiliation]"
+        );
+        let listed = scholar_list_inner(&conn).unwrap();
+        assert_eq!(listed[0].pubmed_query, saved.pubmed_query);
+
+        let now = db::now_iso();
+        let oa_work = OpenAlexWorkRecord {
+            external_id: "W123456789".into(),
+            title: "Knee OA Trial".into(),
+            authors: vec!["David Hunter".into()],
+            venue: "Lancet".into(),
+            year: Some(2025),
+            published_date: "2025-05-01".into(),
+            doi: "10.1016/S0140-6736(25)00001-1".into(),
+            url: "https://doi.org/10.1016/S0140-6736(25)00001-1".into(),
+            pdf_url: String::new(),
+            abstract_text: "Short abstract".into(),
+        };
+        let pm_work = OpenAlexWorkRecord {
+            external_id: "pmid:39999999".into(),
+            title: "Knee OA Trial".into(),
+            authors: vec!["David Hunter".into()],
+            venue: "Lancet".into(),
+            year: Some(2025),
+            published_date: "2025-05-01".into(),
+            doi: "10.1016/s0140-6736(25)00001-1".into(),
+            url: "https://pubmed.ncbi.nlm.nih.gov/39999999/".into(),
+            pdf_url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/pdf/".into(),
+            abstract_text: "Much longer detailed PubMed abstract text".into(),
+        };
+        assert!(upsert_synced_work(&conn, &saved.id, &oa_work, "openalex", &[], &[], &now));
+        // Same DOI from PubMed should enrich instead of duplicating
+        assert!(!upsert_synced_work(&conn, &saved.id, &pm_work, "pubmed", &[], &[], &now));
+        let papers = scholar_list_papers_inner(&conn, None).unwrap();
+        assert_eq!(papers.len(), 1);
+        assert!(papers[0].pdf_url.contains("PMC12345"));
+        assert!(papers[0].abstract_text.contains("Much longer"));
+        assert_eq!(papers[0].abstract_zh, "");
+
+        let updated_rows = scholar_save_abstract_zh_inner(
+            &conn,
+            &papers[0].id,
+            "本研究评估了膝骨关节炎的临床试验结果。",
+        )
+        .unwrap();
+        assert_eq!(updated_rows, 1);
+
+        let reloaded = scholar_list_papers_inner(&conn, None).unwrap();
+        assert_eq!(
+            reloaded[0].abstract_zh,
+            "本研究评估了膝骨关节炎的临床试验结果。"
+        );
+        let json_str = serde_json::to_string(&reloaded[0]).unwrap();
+        assert!(json_str.contains("\"abstractZh\":\"本研究评估了膝骨关节炎的临床试验结果。\""));
+    }
+}

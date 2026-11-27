@@ -1,0 +1,684 @@
+@import "tailwindcss";
+
+/* ============================================================
+   Orion Studio Design Tokens — Dual Theme (PhD Studio Dark + ScholarFlow Light)
+   ============================================================ */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0c0e12;
+  --bg-surface: #13161c;
+  --bg-elevated: #191d26;
+  --bg-hover: #202532;
+  --bg-active: #252b3b;
+  --bg-input: #0f1218;
+  --rail-bg: #0f1217;
+
+  --border-subtle: #222733;
+  --border-strong: #2f3646;
+
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted: #6e7681;
+
+  --accent: #2f81f7;
+  --accent-hover: #388bfd;
+  --accent-soft: rgba(47, 129, 247, 0.14);
+  --accent-border: rgba(47, 129, 247, 0.35);
+
+  --amber: #f0883e;
+  --amber-soft: rgba(240, 136, 62, 0.14);
+  --amber-border: rgba(240, 136, 62, 0.35);
+
+  --emerald: #2ea043;
+  --emerald-soft: rgba(46, 160, 67, 0.15);
+  --emerald-border: rgba(46, 160, 67, 0.35);
+
+  --danger: #f85149;
+  --danger-soft: rgba(248, 81, 73, 0.14);
+  --danger-border: rgba(248, 81, 73, 0.35);
+
+  --purple: #a371f7;
+  --purple-soft: rgba(163, 113, 247, 0.14);
+  --purple-border: rgba(163, 113, 247, 0.35);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 10px 26px -12px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.65);
+  --scrollbar-thumb: rgba(139, 148, 158, 0.24);
+  --scrollbar-thumb-hover: rgba(139, 148, 158, 0.42);
+
+  /* v1.3 Motion Tokens */
+  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 220ms;
+  --duration-slow: 360ms;
+  --ripple-primary: rgba(255, 255, 255, 0.34);
+  --ripple-neutral: rgba(139, 168, 214, 0.22);
+  --ripple-danger: rgba(248, 81, 73, 0.28);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #f5f7fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8fafc;
+  --bg-hover: #eef2f7;
+  --bg-active: #e6eef9;
+  --bg-input: #ffffff;
+  --rail-bg: #ffffff;
+
+  --border-subtle: #e5e9f0;
+  --border-strong: #d0d7e2;
+
+  --text-primary: #1a202c;
+  --text-secondary: #5a6577;
+  --text-muted: #8a94a6;
+
+  --accent: #1677ff;
+  --accent-hover: #0958d9;
+  --accent-soft: #e8f2ff;
+  --accent-border: #b6d4ff;
+
+  --amber: #d97706;
+  --amber-soft: #fef3c7;
+  --amber-border: #fcd34d;
+
+  --emerald: #16a34a;
+  --emerald-soft: #dcfce7;
+  --emerald-border: #86efac;
+
+  --danger: #dc2626;
+  --danger-soft: #fee2e2;
+  --danger-border: #fca5a5;
+
+  --purple: #7c3aed;
+  --purple-soft: #f3e8ff;
+  --purple-border: #d8b4fe;
+
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-card-hover: 0 10px 24px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb: rgba(100, 116, 139, 0.26);
+  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.45);
+  --ripple-primary: rgba(255, 255, 255, 0.38);
+  --ripple-neutral: rgba(22, 119, 255, 0.16);
+  --ripple-danger: rgba(220, 38, 38, 0.2);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas) !important;
+    color: var(--text-primary) !important;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+  }
+}
+
+/* ============================================================
+   Shared Semantic Surface & Control Utilities
+   ============================================================ */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.orion-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.orion-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+}
+
+.orion-card-hover {
+  transition:
+    border-color var(--duration-fast) var(--ease-out-expo),
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-normal) var(--ease-out-expo),
+    transform var(--duration-normal) var(--ease-out-expo);
+}
+
+.orion-card-hover:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1.5px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.orion-card-hover:active {
+  transform: translateY(0) scale(0.992);
+}
+
+.orion-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.orion-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 8px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.orion-input::placeholder {
+  color: var(--text-muted);
+}
+
+.orion-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.orion-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  background-color: var(--accent);
+  color: #ffffff;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) var(--ease-out-expo),
+    opacity var(--duration-fast) ease,
+    transform 110ms var(--ease-spring);
+}
+
+.orion-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  box-shadow: 0 4px 14px -4px rgba(47, 129, 247, 0.45);
+}
+
+.orion-btn-primary:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.orion-btn-primary:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.orion-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    transform 110ms var(--ease-spring);
+}
+
+.orion-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.orion-btn-secondary:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.orion-btn-secondary:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.orion-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  background-color: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    transform 110ms var(--ease-spring);
+}
+
+.orion-btn-ghost:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.orion-btn-ghost:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.orion-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  background-color: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease,
+    transform 110ms var(--ease-spring);
+}
+
+.orion-btn-danger:hover:not(:disabled) {
+  background-color: var(--danger);
+  color: #ffffff;
+}
+
+.orion-btn-danger:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+[data-ripple]:active:not(:disabled),
+[data-orion-nav]:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.orion-segment {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+}
+
+.orion-segment-item {
+  padding: 5px 11px;
+  font-size: 12.5px;
+  line-height: 1.25;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+  white-space: nowrap;
+}
+
+.orion-segment-item:hover {
+  color: var(--text-primary);
+}
+
+.orion-segment-item[data-active="true"] {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* ============================================================
+   Markdown Content Rendering (.orion-markdown)
+   ============================================================ */
+.orion-markdown {
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.orion-markdown > *:first-child {
+  margin-top: 0;
+}
+
+.orion-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.orion-markdown h1,
+.orion-markdown h2,
+.orion-markdown h3,
+.orion-markdown h4 {
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+  line-height: 1.35;
+}
+
+.orion-markdown h1 {
+  font-size: 1.22em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.orion-markdown h2 {
+  font-size: 1.1em;
+}
+
+.orion-markdown h3 {
+  font-size: 1.02em;
+}
+
+.orion-markdown p {
+  margin: 0.55em 0;
+}
+
+.orion-markdown ul,
+.orion-markdown ol {
+  margin: 0.5em 0;
+  padding-left: 1.45em;
+}
+
+.orion-markdown ul {
+  list-style-type: disc;
+}
+
+.orion-markdown ol {
+  list-style-type: decimal;
+}
+
+.orion-markdown li {
+  margin: 0.25em 0;
+}
+
+.orion-markdown blockquote {
+  margin: 0.7em 0;
+  padding: 0.45em 0.9em;
+  border-left: 3px solid var(--accent);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-radius: 0 6px 6px 0;
+}
+
+.orion-markdown code {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.12em 0.38em;
+  border-radius: 5px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.orion-markdown pre {
+  margin: 0.75em 0;
+  padding: 0.85em 1em;
+  border-radius: 8px;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+
+.orion-markdown pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.orion-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.orion-markdown a:hover {
+  color: var(--accent-hover);
+}
+
+.orion-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 12.5px;
+}
+
+.orion-markdown th,
+.orion-markdown td {
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.orion-markdown th {
+  background-color: var(--bg-elevated);
+  font-weight: 600;
+}
+
+.orion-markdown hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1em 0;
+}
+
+/* ============================================================
+   Crisp Custom Scrollbars
+   ============================================================ */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* Subtle toast & panel entrance */
+@keyframes orion-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-orion-in {
+  animation: orion-slide-up 180ms var(--ease-out-expo);
+}
+
+/* ============================================================
+   v1.3 GPU-Composited Global Click Ripple & Skeleton Shimmer
+   ============================================================ */
+.orion-ripple-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.orion-ripple-clip {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  contain: layout style paint;
+}
+
+.orion-ripple-wave {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  transform: scale(0);
+  opacity: 0.9;
+  will-change: transform, opacity;
+  animation: orion-ripple 480ms var(--ease-out-expo) forwards;
+}
+
+.orion-ripple-wave[data-tone="primary"] {
+  background: radial-gradient(circle, var(--ripple-primary) 0%, rgba(255, 255, 255, 0.08) 65%, transparent 100%);
+}
+
+.orion-ripple-wave[data-tone="danger"] {
+  background: radial-gradient(circle, var(--ripple-danger) 0%, rgba(248, 81, 73, 0.06) 65%, transparent 100%);
+}
+
+.orion-ripple-wave[data-tone="neutral"] {
+  background: radial-gradient(circle, var(--ripple-neutral) 0%, rgba(47, 129, 247, 0.04) 68%, transparent 100%);
+}
+
+@keyframes orion-ripple {
+  0% {
+    transform: scale(0);
+    opacity: 0.95;
+  }
+  60% {
+    opacity: 0.42;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes orion-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.orion-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    var(--bg-hover) 50%,
+    var(--bg-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: orion-shimmer 1.5s linear infinite;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .orion-card-hover:hover,
+  .orion-card-hover:active,
+  .orion-btn-primary:active,
+  .orion-btn-secondary:active,
+  .orion-btn-danger:active,
+  .orion-btn-ghost:active,
+  [data-ripple]:active,
+  [data-orion-nav]:active {
+    transform: none !important;
+  }
+
+  .orion-ripple-layer {
+    display: none !important;
+  }
+}
+
+/* ============================================================
+   Print Styles (Clean Lab SOP PDF Export via window.print())
+   ============================================================ */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm 14mm;
+  }
+
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="light"] {
+    --bg-canvas: #ffffff !important;
+    --bg-surface: #ffffff !important;
+    --bg-elevated: #f8fafc !important;
+    --bg-input: #ffffff !important;
+    --border-subtle: #d1d5db !important;
+    --border-strong: #9ca3af !important;
+    --text-primary: #111827 !important;
+    --text-secondary: #374151 !important;
+    --text-muted: #6b7280 !important;
+    --accent: #1677ff !important;
+    --accent-soft: #e8f2ff !important;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  aside,
+  nav,
+  .no-print,
+  [data-no-print="true"] {
+    display: none !important;
+  }
+
+  main {
+    overflow: visible !important;
+    height: auto !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  main,
+  main * {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .orion-card {
+    box-shadow: none !important;
+    border-color: #d1d5db !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

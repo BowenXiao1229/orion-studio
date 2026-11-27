@@ -1,0 +1,128 @@
+pub mod academic_search;
+pub mod ai_provider;
+pub mod citation_export;
+pub mod codex_commands;
+pub mod codex_service;
+pub mod core_commands;
+pub mod core_models;
+pub mod custom_api;
+pub mod db;
+pub mod lab_seed_sops;
+pub mod oa_pdf;
+pub mod openalex;
+pub mod patrol_engine;
+pub mod pubmed;
+pub mod state;
+pub mod tray;
+pub mod zotero_commands;
+pub mod zotero_models;
+pub mod zotero_service;
+pub mod zotero_writeback;
+
+use serde_json::{json, Value};
+
+#[tauri::command]
+fn health_check() -> Value {
+    json!({
+        "status": "ok",
+        "app": "Orion Studio",
+        "version": env!("CARGO_PKG_VERSION")
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app_state = state::AppState::init().expect("failed to initialize Orion Studio app state");
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_fs::init())
+        .setup(|app| {
+            tray::setup_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(tray::handle_window_event)
+        .invoke_handler(tauri::generate_handler![
+            health_check,
+            tray::app_quit,
+            // Dashboard & Settings (3)
+            core_commands::dashboard::dashboard_get_overview,
+            core_commands::settings::settings_get_all,
+            core_commands::settings::settings_update,
+            // Scholars, Topics & OpenAlex/PubMed Patrol (13)
+            core_commands::scholars::scholar_list,
+            core_commands::scholars::scholar_upsert,
+            core_commands::scholars::scholar_delete,
+            core_commands::scholars::scholar_search_openalex_authors,
+            core_commands::scholars::scholar_search_authors,
+            core_commands::scholars::scholar_sync_openalex,
+            core_commands::scholars::scholar_list_papers,
+            core_commands::scholars::scholar_capture_paper,
+            core_commands::scholars::scholar_update_paper_flags,
+            core_commands::scholars::topic_list,
+            core_commands::scholars::topic_upsert,
+            core_commands::scholars::topic_delete,
+            core_commands::scholars::patrol_list_runs,
+            // Idea Vault (4)
+            core_commands::ideas::idea_list,
+            core_commands::ideas::idea_create,
+            core_commands::ideas::idea_update,
+            core_commands::ideas::idea_delete,
+            // Timeline & Submissions (3)
+            core_commands::timeline::timeline_list,
+            core_commands::timeline::timeline_upsert,
+            core_commands::timeline::timeline_delete,
+            // Lab SOPs & Experiment Logs (8)
+            core_commands::lab::lab_sop_list,
+            core_commands::lab::lab_sop_upsert,
+            core_commands::lab::lab_sop_delete,
+            core_commands::lab::lab_sop_sync_builtin,
+            core_commands::lab::lab_sop_import_markdown,
+            core_commands::lab::lab_log_list,
+            core_commands::lab::lab_log_upsert,
+            core_commands::lab::lab_log_delete,
+            // Zotero 7 Reader & Safe Write-Back (11)
+            zotero_commands::zotero_get_status,
+            zotero_commands::zotero_list_collections,
+            zotero_commands::zotero_list_items,
+            zotero_commands::zotero_get_item_detail,
+            zotero_commands::zotero_read_pdf_base64,
+            zotero_commands::zotero_create_annotation,
+            zotero_commands::zotero_update_annotation,
+            zotero_commands::zotero_delete_pending_write,
+            zotero_commands::zotero_create_note,
+            zotero_commands::zotero_list_pending_writes,
+            zotero_commands::zotero_flush_pending_writes,
+            // Dual AI Provider, In-App Codex Login/Logout & Model Discovery (9)
+            codex_commands::codex_get_status,
+            codex_commands::codex_login_start,
+            codex_commands::codex_login_cancel,
+            codex_commands::codex_login_with_api_key,
+            codex_commands::codex_logout,
+            codex_commands::ai_get_status,
+            codex_commands::ai_list_models,
+            codex_commands::codex_list_models,
+            codex_commands::ai_test_custom_api,
+            // Native Login-Free Academic Search, MeSH, IDs, OA PDF & Citation Export (7)
+            codex_commands::academic_search_papers,
+            codex_commands::academic_lookup_mesh,
+            codex_commands::academic_get_paper_by_id,
+            codex_commands::academic_convert_ids,
+            codex_commands::academic_resolve_oa_pdf,
+            codex_commands::academic_download_oa_pdf,
+            codex_commands::academic_export_citation,
+            // Unified AI Workflows (Codex CLI + Custom OpenAI-Compatible API) (8)
+            codex_commands::codex_get_paper_session,
+            codex_commands::codex_reset_paper_session,
+            codex_commands::codex_send_paper_message,
+            codex_commands::codex_quick_prompt,
+            codex_commands::codex_cancel,
+            codex_commands::scholar_run_codex_patrol,
+            codex_commands::scholar_translate_abstract,
+            codex_commands::idea_ai_organize,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Orion Studio");
+}

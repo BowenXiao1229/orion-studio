@@ -1,0 +1,683 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openShell } from "@tauri-apps/plugin-shell";
+import type {
+  AcademicSearchInput,
+  AcademicSearchResponse,
+  AiModelsResponse,
+  AiProviderMode,
+  AiProviderStatus,
+  AppSettings,
+  CapturePaperInput,
+  CitationExportInput,
+  CitationExportResponse,
+  CodexAuthDonePayload,
+  CodexAuthEvent,
+  CodexDonePayload,
+  CodexErrorPayload,
+  CodexLoginHandle,
+  CodexLoginMode,
+  CodexQuickPromptInput,
+  CodexRunHandle,
+  CodexStatus,
+  CodexStreamEvent,
+  ConvertedArticleId,
+  CreateAnnotationInput,
+  CreateNoteInput,
+  CustomApiTestInput,
+  CustomApiTestResponse,
+  DashboardOverview,
+  DownloadOaPdfInput,
+  Idea,
+  IdeaInput,
+  IdeaPatch,
+  IdeaStatus,
+  LabCategory,
+  LabLog,
+  LabLogInput,
+  LabLogStatus,
+  LabSop,
+  LabSopInput,
+  MeshTermEntry,
+  OaPdfDownloadResult,
+  OaPdfResolveResult,
+  OpenAlexAuthorCandidate,
+  PaperChatInput,
+  PaperLookupResult,
+  PatrolRun,
+  ResearchTopic,
+  ResearchTopicInput,
+  ResolveOaPdfInput,
+  Scholar,
+  ScholarInput,
+  ScholarPaper,
+  ScholarPaperFilter,
+  ScholarSearchCandidate,
+  TimelineEvent,
+  TimelineEventInput,
+  TimelineEventType,
+  TranslateAbstractInput,
+  TranslateAbstractResponse,
+  UpdateAnnotationInput,
+  ZoteroAnnotation,
+  ZoteroCollection,
+  ZoteroFlushResult,
+  ZoteroItemDetail,
+  ZoteroItemFilter,
+  ZoteroItemSummary,
+  ZoteroNote,
+  ZoteroPendingWrite,
+  ZoteroSessionDetail,
+  ZoteroStatus,
+} from "../types/orion";
+
+// ============================================================
+// Runtime Detection & Platform Helpers
+// ============================================================
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function assertTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) {
+    return Promise.reject(
+      new Error(`Tauri runtime unavailable (command "${cmd}" requires Orion Studio desktop app).`),
+    );
+  }
+  return invoke<T>(cmd, args);
+}
+
+export function convertAssetUrl(filePath: string): string {
+  if (!isTauriRuntime()) return filePath;
+  return convertFileSrc(filePath);
+}
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!trimmed) return;
+  if (isTauriRuntime()) {
+    try {
+      await openShell(trimmed);
+      return;
+    } catch {
+      // Fallback to browser window.open if shell plugin rejects
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+  }
+}
+
+export async function pickDirectory(defaultPath?: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: true,
+    multiple: false,
+    defaultPath: defaultPath || undefined,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickFile(options?: {
+  defaultPath?: string;
+  filters?: Array<{ name: string; extensions: string[] }>;
+}): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: false,
+    multiple: false,
+    defaultPath: options?.defaultPath,
+    filters: options?.filters,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+// ============================================================
+// Tauri Event Subscriptions (AI Stream, Codex Auth & Tray Nav)
+// ============================================================
+const noopUnlisten: UnlistenFn = () => {};
+
+export async function listenCodexEvent(
+  handler: (payload: CodexStreamEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<CodexStreamEvent>("codex:event", (event) => handler(event.payload));
+}
+
+export async function listenCodexDone(
+  handler: (payload: CodexDonePayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<CodexDonePayload>("codex:done", (event) => handler(event.payload));
+}
+
+export async function listenCodexError(
+  handler: (payload: CodexErrorPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<CodexErrorPayload>("codex:error", (event) => handler(event.payload));
+}
+
+export async function listenCodexAuthEvent(
+  handler: (payload: CodexAuthEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<CodexAuthEvent>("codex:auth-event", (event) => handler(event.payload));
+}
+
+export async function listenCodexAuthDone(
+  handler: (payload: CodexAuthDonePayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<CodexAuthDonePayload>("codex:auth-done", (event) => handler(event.payload));
+}
+
+export async function listenOrionNavigate(
+  handler: (tab: string) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<string>("orion:navigate", (event) => handler(event.payload));
+}
+
+// ============================================================
+// Desktop App & Tray
+// ============================================================
+export function appQuit(): Promise<void> {
+  return assertTauri<void>("app_quit");
+}
+
+// ============================================================
+// Dashboard & Settings
+// ============================================================
+export function dashboardGetOverview(): Promise<DashboardOverview> {
+  return assertTauri<DashboardOverview>("dashboard_get_overview");
+}
+
+export function settingsGetAll(): Promise<AppSettings> {
+  return assertTauri<AppSettings>("settings_get_all");
+}
+
+export function settingsUpdate(updates: Record<string, string>): Promise<AppSettings> {
+  return assertTauri<AppSettings>("settings_update", { updates });
+}
+
+// ============================================================
+// Module 1: Scholars, Topics & Native Multi-Source Patrol
+// ============================================================
+export function scholarList(): Promise<Scholar[]> {
+  return assertTauri<Scholar[]>("scholar_list");
+}
+
+export function scholarUpsert(payload: ScholarInput): Promise<Scholar> {
+  return assertTauri<Scholar>("scholar_upsert", { payload });
+}
+
+export function scholarDelete(id: string): Promise<void> {
+  return assertTauri<void>("scholar_delete", { id });
+}
+
+export function scholarSearchOpenAlexAuthors(query: string): Promise<OpenAlexAuthorCandidate[]> {
+  return assertTauri<OpenAlexAuthorCandidate[]>("scholar_search_openalex_authors", { query });
+}
+
+export function scholarSearchAuthors(params: {
+  query: string;
+  sources?: string[];
+  affiliation?: string | null;
+}): Promise<ScholarSearchCandidate[]> {
+  return assertTauri<ScholarSearchCandidate[]>("scholar_search_authors", {
+    query: params.query,
+    sources: params.sources,
+    affiliation: params.affiliation?.trim() || undefined,
+  });
+}
+
+export function scholarSyncOpenAlex(options?: {
+  scholarIds?: string[];
+  daysBack?: number;
+}): Promise<PatrolRun> {
+  return assertTauri<PatrolRun>("scholar_sync_openalex", {
+    scholarIds: options?.scholarIds,
+    daysBack: options?.daysBack,
+  });
+}
+
+export function scholarListPapers(filter?: ScholarPaperFilter): Promise<ScholarPaper[]> {
+  return assertTauri<ScholarPaper[]>("scholar_list_papers", { filter });
+}
+
+export function scholarCapturePaper(payload: CapturePaperInput): Promise<ScholarPaper> {
+  return assertTauri<ScholarPaper>("scholar_capture_paper", { payload });
+}
+
+export function scholarUpdatePaperFlags(params: {
+  id: string;
+  isRead?: boolean;
+  isStarred?: boolean;
+  importedToZotero?: boolean;
+}): Promise<ScholarPaper> {
+  return assertTauri<ScholarPaper>("scholar_update_paper_flags", {
+    id: params.id,
+    isRead: params.isRead,
+    isStarred: params.isStarred,
+    importedToZotero: params.importedToZotero,
+  });
+}
+
+export function topicList(): Promise<ResearchTopic[]> {
+  return assertTauri<ResearchTopic[]>("topic_list");
+}
+
+export function topicUpsert(payload: ResearchTopicInput): Promise<ResearchTopic> {
+  return assertTauri<ResearchTopic>("topic_upsert", { payload });
+}
+
+export function topicDelete(id: string): Promise<void> {
+  return assertTauri<void>("topic_delete", { id });
+}
+
+export function patrolListRuns(limit?: number): Promise<PatrolRun[]> {
+  return assertTauri<PatrolRun[]>("patrol_list_runs", { limit });
+}
+
+export function scholarRunCodexPatrol(options?: {
+  daysBack?: number;
+  useMcp?: boolean;
+  topicIds?: string[];
+  model?: string | null;
+  provider?: AiProviderMode | string | null;
+}): Promise<CodexRunHandle> {
+  return assertTauri<CodexRunHandle>("scholar_run_codex_patrol", {
+    daysBack: options?.daysBack,
+    useMcp: options?.useMcp,
+    topicIds: options?.topicIds,
+    model: options?.model || undefined,
+    provider: options?.provider || undefined,
+  });
+}
+
+export function scholarTranslateAbstract(
+  payload: TranslateAbstractInput,
+): Promise<TranslateAbstractResponse> {
+  return assertTauri<TranslateAbstractResponse>("scholar_translate_abstract", { payload });
+}
+
+// ============================================================
+// Built-in Login-Free Academic Search, MeSH, IDs, OA PDF & Citations
+// ============================================================
+export function academicSearchPapers(
+  payload: AcademicSearchInput,
+): Promise<AcademicSearchResponse> {
+  return assertTauri<AcademicSearchResponse>("academic_search_papers", { payload });
+}
+
+export function academicLookupMesh(term: string, limit?: number): Promise<MeshTermEntry[]> {
+  return assertTauri<MeshTermEntry[]>("academic_lookup_mesh", {
+    term,
+    limit: limit ?? undefined,
+  });
+}
+
+export function academicGetPaperById(
+  identifier: string,
+  expectedTitle?: string,
+): Promise<PaperLookupResult> {
+  return assertTauri<PaperLookupResult>("academic_get_paper_by_id", {
+    identifier,
+    expectedTitle: expectedTitle?.trim() || undefined,
+  });
+}
+
+export function academicConvertIds(ids: string[]): Promise<ConvertedArticleId[]> {
+  return assertTauri<ConvertedArticleId[]>("academic_convert_ids", { ids });
+}
+
+export function academicResolveOaPdf(payload: ResolveOaPdfInput): Promise<OaPdfResolveResult> {
+  return assertTauri<OaPdfResolveResult>("academic_resolve_oa_pdf", { payload });
+}
+
+export function academicDownloadOaPdf(payload: DownloadOaPdfInput): Promise<OaPdfDownloadResult> {
+  return assertTauri<OaPdfDownloadResult>("academic_download_oa_pdf", { payload });
+}
+
+export function academicExportCitation(
+  payload: CitationExportInput,
+): Promise<CitationExportResponse> {
+  return assertTauri<CitationExportResponse>("academic_export_citation", { payload });
+}
+
+// ============================================================
+// Module 2: Idea Vault
+// ============================================================
+export function ideaList(params?: {
+  status?: IdeaStatus | string;
+  search?: string;
+  researchLine?: string;
+}): Promise<Idea[]> {
+  return assertTauri<Idea[]>("idea_list", {
+    status: params?.status,
+    search: params?.search,
+    researchLine: params?.researchLine,
+  });
+}
+
+export function ideaCreate(payload: IdeaInput): Promise<Idea> {
+  return assertTauri<Idea>("idea_create", { payload });
+}
+
+export function ideaUpdate(id: string, payload: IdeaPatch): Promise<Idea> {
+  return assertTauri<Idea>("idea_update", { id, payload });
+}
+
+export function ideaDelete(id: string): Promise<void> {
+  return assertTauri<void>("idea_delete", { id });
+}
+
+export function ideaAiOrganize(
+  ideaId: string,
+  instruction?: string,
+  model?: string | null,
+  provider?: AiProviderMode | string | null,
+): Promise<CodexRunHandle> {
+  return assertTauri<CodexRunHandle>("idea_ai_organize", {
+    ideaId,
+    instruction,
+    model: model || undefined,
+    provider: provider || undefined,
+  });
+}
+
+// ============================================================
+// Module 3: Research Timeline & Submissions
+// ============================================================
+export function timelineList(params?: {
+  eventType?: TimelineEventType | string;
+  researchLine?: string;
+}): Promise<TimelineEvent[]> {
+  return assertTauri<TimelineEvent[]>("timeline_list", {
+    eventType: params?.eventType,
+    researchLine: params?.researchLine,
+  });
+}
+
+export function timelineUpsert(payload: TimelineEventInput): Promise<TimelineEvent> {
+  return assertTauri<TimelineEvent>("timeline_upsert", { payload });
+}
+
+export function timelineDelete(id: string): Promise<void> {
+  return assertTauri<void>("timeline_delete", { id });
+}
+
+// ============================================================
+// Module 5: Lab SOPs & Experiment Logs
+// ============================================================
+export function labSopList(params?: {
+  category?: LabCategory | string;
+  search?: string;
+}): Promise<LabSop[]> {
+  return assertTauri<LabSop[]>("lab_sop_list", {
+    category: params?.category,
+    search: params?.search,
+  });
+}
+
+export function labSopUpsert(payload: LabSopInput): Promise<LabSop> {
+  return assertTauri<LabSop>("lab_sop_upsert", { payload });
+}
+
+export function labSopDelete(id: string): Promise<void> {
+  return assertTauri<void>("lab_sop_delete", { id });
+}
+
+export function labLogList(params?: {
+  sopId?: string;
+  status?: LabLogStatus | string;
+}): Promise<LabLog[]> {
+  return assertTauri<LabLog[]>("lab_log_list", {
+    sopId: params?.sopId,
+    status: params?.status,
+  });
+}
+
+export function labLogUpsert(payload: LabLogInput): Promise<LabLog> {
+  return assertTauri<LabLog>("lab_log_upsert", { payload });
+}
+
+export function labLogDelete(id: string): Promise<void> {
+  return assertTauri<void>("lab_log_delete", { id });
+}
+
+// ============================================================
+// Module 4: Zotero 7 Reader & Safe Write-Back
+// ============================================================
+export function zoteroGetStatus(): Promise<ZoteroStatus> {
+  return assertTauri<ZoteroStatus>("zotero_get_status");
+}
+
+export function zoteroListCollections(): Promise<ZoteroCollection[]> {
+  return assertTauri<ZoteroCollection[]>("zotero_list_collections");
+}
+
+export function zoteroListItems(filter?: ZoteroItemFilter): Promise<ZoteroItemSummary[]> {
+  return assertTauri<ZoteroItemSummary[]>("zotero_list_items", { filter });
+}
+
+export function zoteroGetItemDetail(itemKey: string): Promise<ZoteroItemDetail> {
+  return assertTauri<ZoteroItemDetail>("zotero_get_item_detail", { itemKey });
+}
+
+export function zoteroReadPdfBase64(attachmentKey: string): Promise<string> {
+  return assertTauri<string>("zotero_read_pdf_base64", { attachmentKey });
+}
+
+export function zoteroCreateAnnotation(payload: CreateAnnotationInput): Promise<ZoteroAnnotation> {
+  return assertTauri<ZoteroAnnotation>("zotero_create_annotation", { payload });
+}
+
+export function zoteroUpdateAnnotation(payload: UpdateAnnotationInput): Promise<ZoteroAnnotation> {
+  return assertTauri<ZoteroAnnotation>("zotero_update_annotation", { payload });
+}
+
+export function zoteroDeletePendingWrite(pendingWriteId: string): Promise<void> {
+  return assertTauri<void>("zotero_delete_pending_write", { pendingWriteId });
+}
+
+export function zoteroCreateNote(payload: CreateNoteInput): Promise<ZoteroNote> {
+  return assertTauri<ZoteroNote>("zotero_create_note", { payload });
+}
+
+export function zoteroListPendingWrites(itemKey?: string): Promise<ZoteroPendingWrite[]> {
+  return assertTauri<ZoteroPendingWrite[]>("zotero_list_pending_writes", { itemKey });
+}
+
+export function zoteroFlushPendingWrites(): Promise<ZoteroFlushResult> {
+  return assertTauri<ZoteroFlushResult>("zotero_flush_pending_writes");
+}
+
+// ============================================================
+// Dual AI Provider, In-App Codex Auth & Paper Chat
+// ============================================================
+export function codexGetStatus(): Promise<CodexStatus> {
+  return assertTauri<CodexStatus>("codex_get_status");
+}
+
+export function codexLoginStart(mode?: CodexLoginMode): Promise<CodexLoginHandle> {
+  return assertTauri<CodexLoginHandle>("codex_login_start", {
+    mode: mode ?? undefined,
+  });
+}
+
+export function codexLoginCancel(): Promise<void> {
+  return assertTauri<void>("codex_login_cancel");
+}
+
+export function codexLoginWithApiKey(apiKey: string): Promise<CodexStatus> {
+  return assertTauri<CodexStatus>("codex_login_with_api_key", { apiKey });
+}
+
+export function codexLogout(): Promise<CodexStatus> {
+  return assertTauri<CodexStatus>("codex_logout");
+}
+
+export function aiGetStatus(): Promise<AiProviderStatus> {
+  return assertTauri<AiProviderStatus>("ai_get_status");
+}
+
+export async function aiListModels(options?: {
+  provider?: AiProviderMode | string;
+  baseUrl?: string;
+  apiKey?: string;
+}): Promise<AiModelsResponse> {
+  const args: Record<string, unknown> = {};
+  if (options?.provider) args.provider = options.provider;
+  if (options?.baseUrl?.trim()) args.baseUrl = options.baseUrl.trim();
+  if (options?.apiKey?.trim()) args.apiKey = options.apiKey.trim();
+
+  try {
+    return await assertTauri<AiModelsResponse>("ai_list_models", args);
+  } catch (firstErr) {
+    if (!options?.provider || options.provider === "codex_cli") {
+      try {
+        return await assertTauri<AiModelsResponse>("codex_list_models");
+      } catch {
+        throw firstErr;
+      }
+    }
+    throw firstErr;
+  }
+}
+
+export function aiTestCustomApi(payload?: CustomApiTestInput): Promise<CustomApiTestResponse> {
+  return assertTauri<CustomApiTestResponse>("ai_test_custom_api", {
+    payload: payload ?? undefined,
+  });
+}
+
+export function codexGetPaperSession(zoteroItemKey: string): Promise<ZoteroSessionDetail> {
+  return assertTauri<ZoteroSessionDetail>("codex_get_paper_session", { zoteroItemKey });
+}
+
+export function codexResetPaperSession(zoteroItemKey: string): Promise<void> {
+  return assertTauri<void>("codex_reset_paper_session", { zoteroItemKey });
+}
+
+export function codexSendPaperMessage(payload: PaperChatInput): Promise<CodexRunHandle> {
+  return assertTauri<CodexRunHandle>("codex_send_paper_message", { payload });
+}
+
+export function codexQuickPrompt(payload: CodexQuickPromptInput): Promise<CodexRunHandle> {
+  return assertTauri<CodexRunHandle>("codex_quick_prompt", { payload });
+}
+
+export function codexCancel(runId: string): Promise<void> {
+  return assertTauri<void>("codex_cancel", { runId });
+}
+
+// ============================================================
+// Grouped Namespace Convenience Export
+// ============================================================
+export const orionApi = {
+  app: {
+    quit: appQuit,
+    listenNavigate: listenOrionNavigate,
+  },
+  dashboard: {
+    getOverview: dashboardGetOverview,
+  },
+  settings: {
+    getAll: settingsGetAll,
+    update: settingsUpdate,
+  },
+  scholars: {
+    list: scholarList,
+    upsert: scholarUpsert,
+    delete: scholarDelete,
+    searchOpenAlexAuthors: scholarSearchOpenAlexAuthors,
+    searchAuthors: scholarSearchAuthors,
+    syncOpenAlex: scholarSyncOpenAlex,
+    listPapers: scholarListPapers,
+    capturePaper: scholarCapturePaper,
+    updatePaperFlags: scholarUpdatePaperFlags,
+    listTopics: topicList,
+    upsertTopic: topicUpsert,
+    deleteTopic: topicDelete,
+    listPatrolRuns: patrolListRuns,
+    runCodexPatrol: scholarRunCodexPatrol,
+    translateAbstract: scholarTranslateAbstract,
+  },
+  academic: {
+    searchPapers: academicSearchPapers,
+    lookupMesh: academicLookupMesh,
+    getPaperById: academicGetPaperById,
+    convertIds: academicConvertIds,
+    resolveOaPdf: academicResolveOaPdf,
+    downloadOaPdf: academicDownloadOaPdf,
+    exportCitation: academicExportCitation,
+  },
+  ideas: {
+    list: ideaList,
+    create: ideaCreate,
+    update: ideaUpdate,
+    delete: ideaDelete,
+    aiOrganize: ideaAiOrganize,
+  },
+  timeline: {
+    list: timelineList,
+    upsert: timelineUpsert,
+    delete: timelineDelete,
+  },
+  lab: {
+    listSops: labSopList,
+    upsertSop: labSopUpsert,
+    deleteSop: labSopDelete,
+    listLogs: labLogList,
+    upsertLog: labLogUpsert,
+    deleteLog: labLogDelete,
+  },
+  zotero: {
+    getStatus: zoteroGetStatus,
+    listCollections: zoteroListCollections,
+    listItems: zoteroListItems,
+    getItemDetail: zoteroGetItemDetail,
+    readPdfBase64: zoteroReadPdfBase64,
+    createAnnotation: zoteroCreateAnnotation,
+    updateAnnotation: zoteroUpdateAnnotation,
+    deletePendingWrite: zoteroDeletePendingWrite,
+    createNote: zoteroCreateNote,
+    listPendingWrites: zoteroListPendingWrites,
+    flushPendingWrites: zoteroFlushPendingWrites,
+  },
+  ai: {
+    getStatus: aiGetStatus,
+    listModels: aiListModels,
+    testCustomApi: aiTestCustomApi,
+  },
+  codex: {
+    getStatus: codexGetStatus,
+    loginStart: codexLoginStart,
+    loginCancel: codexLoginCancel,
+    loginWithApiKey: codexLoginWithApiKey,
+    logout: codexLogout,
+    listModels: aiListModels,
+    getPaperSession: codexGetPaperSession,
+    resetPaperSession: codexResetPaperSession,
+    sendPaperMessage: codexSendPaperMessage,
+    quickPrompt: codexQuickPrompt,
+    cancel: codexCancel,
+    listenEvent: listenCodexEvent,
+    listenDone: listenCodexDone,
+    listenError: listenCodexError,
+    listenAuthEvent: listenCodexAuthEvent,
+    listenAuthDone: listenCodexAuthDone,
+  },
+} as const;

@@ -1,0 +1,757 @@
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Cpu,
+  Globe,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Terminal,
+  X,
+} from "lucide-react";
+import type { AiModelOption, AiProviderMode } from "../types/orion";
+import {
+  aiGetStatus,
+  aiListModels,
+  codexGetStatus,
+  isTauriRuntime,
+  settingsGetAll,
+  settingsUpdate,
+} from "../lib/tauri";
+import { MotionCollapse, MotionPopover, ORION_SPRING_PILL } from "./Motion";
+import { cn } from "./SharedUi";
+
+export interface AiModelSelectorProps {
+  /** Currently selected model slug */
+  value: string;
+  /** Called when user picks or enters a model slug */
+  onChange: (modelId: string) => void;
+  /** Optional explicit provider lock; if omitted, follows global activeProvider and allows quick switch */
+  provider?: AiProviderMode;
+  /** Allow switching global AI provider right inside the dropdown (default true when provider prop is omitted) */
+  allowProviderSwitch?: boolean;
+  /** Compact inline pill vs full-width form field */
+  variant?: "inline" | "field";
+  /** Popover horizontal alignment */
+  align?: "left" | "right";
+  disabled?: boolean;
+  /** Automatically save newly typed custom model slugs to app_settings (default true) */
+  persistManualModel?: boolean;
+  /** Persist selected model globally as default model when changed (default false) */
+  persistSelection?: boolean;
+  placeholder?: string;
+  className?: string;
+  /** Optional shortcut to jump to Settings */
+  onOpenSettings?: () => void;
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  cache: "本地",
+  discovered: "已识别",
+  config: "默认",
+  manual: "手动",
+  preset: "推荐",
+};
+
+const FALLBACK_GPT_MODELS: AiModelOption[] = [
+  {
+    id: "gpt-5.4",
+    label: "GPT-5.4",
+    provider: "codex_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "gpt-5.3-codex",
+    label: "GPT-5.3 Codex",
+    provider: "codex_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "gpt-5.2-codex",
+    label: "GPT-5.2 Codex",
+    provider: "codex_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gpt-5-mini",
+    label: "GPT-5 Mini",
+    provider: "codex_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "o3",
+    label: "o3",
+    provider: "codex_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+];
+
+export function AiModelSelector({
+  value,
+  onChange,
+  provider: lockedProvider,
+  allowProviderSwitch,
+  variant = "inline",
+  align = "left",
+  disabled = false,
+  persistManualModel = true,
+  persistSelection = false,
+  placeholder = "选择 AI 模型...",
+  className,
+  onOpenSettings,
+}: AiModelSelectorProps) {
+  const selectorUid = useId();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [open, setOpen] = useState(false);
+  const [detectedProvider, setDetectedProvider] = useState<AiProviderMode>(
+    lockedProvider ?? "codex_cli",
+  );
+  const activeProvider: AiProviderMode = lockedProvider ?? detectedProvider;
+  const canSwitchProvider = allowProviderSwitch ?? !lockedProvider;
+
+  const [fetchedModels, setFetchedModels] = useState<AiModelOption[]>(() =>
+    isTauriRuntime() ? [] : FALLBACK_GPT_MODELS,
+  );
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [switchingProvider, setSwitchingProvider] = useState(false);
+  const [discoveryFailed, setDiscoveryFailed] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualDraft, setManualDraft] = useState("");
+  const [savingManual, setSavingManual] = useState(false);
+
+  const fetchModelsFor = useCallback(
+    async (overrideProvider?: AiProviderMode) => {
+      if (!isTauriRuntime()) {
+        setFetchedModels(FALLBACK_GPT_MODELS);
+        setDiscoveryFailed(false);
+        return;
+      }
+
+      setLoadingModels(true);
+      setDiscoveryError(null);
+      try {
+        let targetProvider: AiProviderMode = overrideProvider ?? lockedProvider ?? "codex_cli";
+        if (!overrideProvider && !lockedProvider) {
+          try {
+            const st = await aiGetStatus();
+            targetProvider = st.activeProvider === "custom_api" ? "custom_api" : "codex_cli";
+            setDetectedProvider(targetProvider);
+          } catch {
+            // fallback to settings
+            try {
+              const s = await settingsGetAll();
+              targetProvider = s.aiProviderMode === "custom_api" ? "custom_api" : "codex_cli";
+              setDetectedProvider(targetProvider);
+            } catch {
+              targetProvider = "codex_cli";
+            }
+          }
+        }
+
+        const res = await aiListModels({ provider: targetProvider });
+        const list = res?.models ?? [];
+
+        if (targetProvider === "custom_api") {
+          setFetchedModels(list);
+          const failed = !res?.discoveryOk || list.length === 0;
+          setDiscoveryFailed(failed);
+          setDiscoveryError(res?.error || null);
+          if (failed) {
+            setManualOpen(true);
+          }
+        } else {
+          setDiscoveryFailed(false);
+          if (list.length > 0) {
+            setFetchedModels(list);
+          } else {
+            setFetchedModels(FALLBACK_GPT_MODELS);
+          }
+        }
+      } catch (err) {
+        if ((overrideProvider ?? lockedProvider ?? detectedProvider) === "custom_api") {
+          setFetchedModels([]);
+          setDiscoveryFailed(true);
+          setDiscoveryError(err instanceof Error ? err.message : String(err));
+          setManualOpen(true);
+        } else {
+          try {
+            const st = await codexGetStatus();
+            const list = [...FALLBACK_GPT_MODELS];
+            if (st.configuredModel && !list.some((m) => m.id === st.configuredModel)) {
+              list.unshift({
+                id: st.configuredModel,
+                label: st.configuredModel,
+                provider: "codex_cli",
+                source: "config",
+                supportedEfforts: ["low", "medium", "high", "xhigh"],
+              });
+            }
+            setFetchedModels(list);
+          } catch {
+            setFetchedModels(FALLBACK_GPT_MODELS);
+          }
+        }
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [lockedProvider, detectedProvider],
+  );
+
+  useEffect(() => {
+    void fetchModelsFor(lockedProvider);
+    const onUpdated = () => void fetchModelsFor(lockedProvider);
+    window.addEventListener("orion:ai-updated", onUpdated);
+    window.addEventListener("orion:settings-updated", onUpdated);
+    return () => {
+      window.removeEventListener("orion:ai-updated", onUpdated);
+      window.removeEventListener("orion:settings-updated", onUpdated);
+    };
+  }, [fetchModelsFor, lockedProvider]);
+
+  // Close popover on outside click / Escape
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open && manualOpen) {
+      const id = window.setTimeout(() => manualInputRef.current?.focus(), 40);
+      return () => window.clearTimeout(id);
+    }
+  }, [open, manualOpen]);
+
+  const mergedModels = useMemo(() => {
+    const map = new Map<string, AiModelOption>();
+    for (const m of fetchedModels) {
+      const id = m.id.trim();
+      if (!id) continue;
+      if (!map.has(id)) {
+        map.set(id, { ...m, id, label: m.label || id });
+      }
+    }
+    const active = value.trim();
+    if (active && !map.has(active)) {
+      map.set(active, {
+        id: active,
+        label: active,
+        provider: activeProvider,
+        source: "manual",
+        supportedEfforts: [],
+      });
+    }
+    return Array.from(map.values());
+  }, [fetchedModels, value, activeProvider]);
+
+  const filteredModels = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return mergedModels;
+    return mergedModels.filter(
+      (m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q),
+    );
+  }, [mergedModels, searchQuery]);
+
+  const handleSwitchProvider = async (nextProvider: AiProviderMode) => {
+    if (nextProvider === activeProvider || !canSwitchProvider || switchingProvider) return;
+    setSwitchingProvider(true);
+    setDetectedProvider(nextProvider);
+    setSearchQuery("");
+    try {
+      if (isTauriRuntime()) {
+        const updated = await settingsUpdate({ ai_provider_mode: nextProvider });
+        const nextModel =
+          nextProvider === "custom_api"
+            ? updated.customApiModel || updated.customApiSavedModels?.[0] || ""
+            : updated.codexModel || "gpt-5.4";
+        onChange(nextModel);
+        window.dispatchEvent(new Event("orion:ai-updated"));
+      }
+      await fetchModelsFor(nextProvider);
+    } catch {
+      // ignore
+    } finally {
+      setSwitchingProvider(false);
+    }
+  };
+
+  const handleSelectModel = async (modelId: string) => {
+    const clean = modelId.trim();
+    if (!clean) return;
+    onChange(clean);
+    setOpen(false);
+    setSearchQuery("");
+
+    if (persistSelection && isTauriRuntime()) {
+      try {
+        const key = activeProvider === "custom_api" ? "custom_api_model" : "codex_model";
+        await settingsUpdate({ [key]: clean });
+        window.dispatchEvent(new Event("orion:ai-updated"));
+      } catch {
+        // Non-fatal
+      }
+    }
+  };
+
+  const handleSaveManualModel = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = manualDraft.trim();
+    if (!trimmed) return;
+
+    setSavingManual(true);
+    try {
+      if (persistManualModel && isTauriRuntime()) {
+        const currentSettings = await settingsGetAll();
+        if (activeProvider === "custom_api") {
+          const existingList = currentSettings.customApiSavedModels ?? [];
+          const nextList = Array.from(new Set([trimmed, ...existingList]));
+          const updates: Record<string, string> = {
+            custom_api_saved_models_json: JSON.stringify(nextList),
+          };
+          if (persistSelection) {
+            updates.custom_api_model = trimmed;
+          }
+          await settingsUpdate(updates);
+        } else {
+          const existingList = currentSettings.codexSavedModels ?? [];
+          const nextList = Array.from(new Set([trimmed, ...existingList]));
+          const updates: Record<string, string> = {
+            codex_saved_models_json: JSON.stringify(nextList),
+          };
+          if (persistSelection) {
+            updates.codex_model = trimmed;
+          }
+          await settingsUpdate(updates);
+        }
+        window.dispatchEvent(new Event("orion:ai-updated"));
+      }
+
+      setFetchedModels((prev) => {
+        if (prev.some((m) => m.id === trimmed)) return prev;
+        return [
+          {
+            id: trimmed,
+            label: trimmed,
+            provider: activeProvider,
+            source: "manual",
+            supportedEfforts: [],
+          },
+          ...prev,
+        ];
+      });
+      onChange(trimmed);
+      setManualDraft("");
+      setManualOpen(false);
+      setOpen(false);
+    } catch {
+      onChange(trimmed);
+      setManualDraft("");
+      setOpen(false);
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
+  const handleRemoveManualModel = async (e: React.MouseEvent, modelId: string) => {
+    e.stopPropagation();
+    setFetchedModels((prev) => prev.filter((m) => !(m.id === modelId && m.source === "manual")));
+    if (!isTauriRuntime()) return;
+    try {
+      const currentSettings = await settingsGetAll();
+      if (activeProvider === "custom_api") {
+        const nextList = (currentSettings.customApiSavedModels ?? []).filter(
+          (item) => item !== modelId,
+        );
+        await settingsUpdate({ custom_api_saved_models_json: JSON.stringify(nextList) });
+      } else {
+        const nextList = (currentSettings.codexSavedModels ?? []).filter(
+          (item) => item !== modelId,
+        );
+        await settingsUpdate({ codex_saved_models_json: JSON.stringify(nextList) });
+      }
+      window.dispatchEvent(new Event("orion:ai-updated"));
+    } catch {
+      // ignore
+    }
+  };
+
+  const isCustomApi = activeProvider === "custom_api";
+  const displayValue = value.trim() || placeholder;
+  const isField = variant === "field";
+
+  return (
+    <div ref={containerRef} className={cn("relative inline-block", isField && "w-full", className)}>
+      {/* Trigger Button */}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        title={`当前${isCustomApi ? "自定义 API" : "Codex GPT"}模型：${value || "默认"}（点击快速切换）`}
+        className={cn(
+          "flex items-center justify-between gap-1.5 border transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50",
+          isField
+            ? "h-9 w-full rounded-lg px-2.5 text-[12.5px]"
+            : "h-7 max-w-[215px] rounded-lg px-2 text-[11px]",
+        )}
+        style={{
+          backgroundColor: isField ? "var(--bg-input)" : "var(--bg-canvas)",
+          borderColor: open ? "var(--accent)" : "var(--border-subtle)",
+          color: "var(--text-primary)",
+        }}
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 font-medium leading-none",
+              isField ? "text-[10.5px]" : "text-[9.5px]",
+            )}
+            style={{
+              backgroundColor: isCustomApi ? "var(--purple-soft)" : "var(--accent-soft)",
+              color: isCustomApi ? "var(--purple)" : "var(--accent)",
+            }}
+          >
+            {isCustomApi ? <Globe className="h-2.5 w-2.5" /> : <Terminal className="h-2.5 w-2.5" />}
+            {isCustomApi ? "API" : "GPT"}
+          </span>
+          <span className={cn("truncate font-mono", !value.trim() && "font-sans opacity-60")}>
+            {displayValue}
+          </span>
+        </span>
+        <ChevronDown
+          className={cn("h-3.5 w-3.5 shrink-0 transition-transform", open && "rotate-180")}
+          style={{ color: "var(--text-muted)" }}
+        />
+      </button>
+
+      {/* Dropdown Popover */}
+      <MotionPopover
+        open={open}
+        className={cn(
+          "absolute z-50 mt-1.5 overflow-hidden rounded-xl border shadow-2xl",
+          isField ? "w-full min-w-[280px]" : "w-[292px]",
+          align === "right" ? "right-0" : "left-0",
+        )}
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-strong)",
+          boxShadow: "var(--shadow-modal)",
+        }}
+      >
+        {/* Optional Compact Provider Switcher Bar */}
+        {canSwitchProvider && (
+          <div
+            className="flex items-center justify-between gap-2 px-2.5 py-2"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderBottom: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg border p-0.5" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)" }}>
+              <button
+                type="button"
+                data-ripple="true"
+                disabled={switchingProvider}
+                onClick={() => void handleSwitchProvider("codex_cli")}
+                className="relative inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors"
+                style={{
+                  color: !isCustomApi ? "var(--accent)" : "var(--text-muted)",
+                }}
+              >
+                {!isCustomApi && (
+                  <motion.span
+                    layoutId={`ai-selector-provider-${selectorUid}`}
+                    transition={ORION_SPRING_PILL}
+                    className="pointer-events-none absolute inset-0 rounded-md"
+                    style={{ backgroundColor: "var(--accent-soft)" }}
+                  />
+                )}
+                <Terminal className="relative z-10 h-3 w-3" />
+                <span className="relative z-10">GPT / Codex</span>
+              </button>
+              <button
+                type="button"
+                data-ripple="true"
+                disabled={switchingProvider}
+                onClick={() => void handleSwitchProvider("custom_api")}
+                className="relative inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors"
+                style={{
+                  color: isCustomApi ? "var(--purple)" : "var(--text-muted)",
+                }}
+              >
+                {isCustomApi && (
+                  <motion.span
+                    layoutId={`ai-selector-provider-${selectorUid}`}
+                    transition={ORION_SPRING_PILL}
+                    className="pointer-events-none absolute inset-0 rounded-md"
+                    style={{ backgroundColor: "var(--purple-soft)" }}
+                  />
+                )}
+                <Globe className="relative z-10 h-3 w-3" />
+                <span className="relative z-10">自定义 API</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+          {/* Header Bar */}
+          <div
+            className="flex items-center justify-between gap-2 px-2.5 py-2"
+            style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          >
+            {mergedModels.length > 5 ? (
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2"
+                  style={{ color: "var(--text-muted)" }}
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={isCustomApi ? "筛选 API 模型..." : "筛选 GPT 模型..."}
+                  className="h-6 w-full rounded-md border bg-transparent pr-2 pl-6 text-[11.5px] outline-none"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </div>
+            ) : (
+              <span
+                className="flex items-center gap-1.5 text-[11px] font-medium"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Cpu
+                  className="h-3 w-3"
+                  style={{ color: isCustomApi ? "var(--purple)" : "var(--accent)" }}
+                />
+                {isCustomApi ? "切换自定义 API 模型" : "切换 Codex GPT 模型"}
+              </span>
+            )}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void fetchModelsFor(activeProvider)}
+                disabled={loadingModels}
+                title={isCustomApi ? "重新自动识别 API 模型列表" : "从本机 Codex 缓存刷新模型列表"}
+                className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <RefreshCw className={cn("h-3 w-3", loadingModels && "animate-spin")} />
+              </button>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenSettings();
+                  }}
+                  title="打开 AI 引擎设置"
+                  className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <Settings className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Custom API discovery fallback notice */}
+          <MotionCollapse open={isCustomApi && discoveryFailed}>
+            <div
+              className="flex items-start gap-1.5 px-2.5 py-2 text-[11px]"
+              style={{
+                backgroundColor: "var(--amber-soft)",
+                borderBottom: "1px solid var(--amber-border)",
+                color: "var(--amber)",
+              }}
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                未能自动识别模型列表，请在下方手动填写模型名称
+                {discoveryError ? `（${discoveryError.slice(0, 60)}）` : ""}
+              </span>
+            </div>
+          </MotionCollapse>
+
+          {/* Model Options List */}
+          <div className="max-h-52 overflow-y-auto p-1">
+            {loadingModels && mergedModels.length === 0 ? (
+              <div
+                className="flex items-center justify-center gap-1.5 py-5 text-[11.5px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+                {isCustomApi ? "正在自动识别模型列表..." : "正在读取本机 Codex 模型..."}
+              </div>
+            ) : filteredModels.length === 0 ? (
+              <div
+                className="px-3 py-4 text-center text-[11.5px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {searchQuery.trim()
+                  ? `未匹配到 “${searchQuery.trim()}”`
+                  : "暂无候选模型，请在下方手动输入模型 ID"}
+              </div>
+            ) : (
+              filteredModels.map((m) => {
+                const selected = m.id === value;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => void handleSelectModel(m.id)}
+                    className="group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors"
+                    style={{
+                      backgroundColor: selected ? "var(--accent-soft)" : "transparent",
+                      color: selected ? "var(--accent)" : "var(--text-primary)",
+                    }}
+                    onMouseEnter={(e) => {
+                      if (!selected) e.currentTarget.style.backgroundColor = "var(--bg-hover)";
+                    }}
+                    onMouseLeave={(e) => {
+                      if (!selected) e.currentTarget.style.backgroundColor = "transparent";
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                        {selected && <Check className="h-3.5 w-3.5" />}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[11.5px]">{m.id}</div>
+                        {m.label && m.label !== m.id && (
+                          <div
+                            className="truncate text-[10px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {m.label}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <span
+                        className="rounded px-1 py-0.5 text-[9.5px]"
+                        style={{
+                          backgroundColor: "var(--bg-elevated)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {SOURCE_LABELS[m.source] ?? m.source}
+                      </span>
+                      {m.source === "manual" && (
+                        <span
+                          role="button"
+                          tabIndex={-1}
+                          onClick={(e) => void handleRemoveManualModel(e, m.id)}
+                          title="移除常用模型"
+                          className="rounded p-0.5 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-red-500/15 hover:text-[var(--danger)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {/* Inline Manual Model Entry Footer (always available, auto-expanded on custom_api fallback) */}
+          <div
+            className="p-2"
+            style={{
+              borderTop: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+            }}
+          >
+            {manualOpen || isCustomApi ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    {isCustomApi ? "手动填写模型名称" : "输入自定义 GPT 模型 ID"}
+                  </span>
+                  {!isCustomApi && (
+                    <button
+                      type="button"
+                      onClick={() => setManualOpen(false)}
+                      className="text-[10.5px] hover:underline"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      收起
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    ref={manualInputRef}
+                    type="text"
+                    value={manualDraft}
+                    onChange={(e) => setManualDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSaveManualModel();
+                      }
+                    }}
+                    placeholder={isCustomApi ? "如 gpt-4o / deepseek-chat" : "例如 gpt-5.4 / o3"}
+                    className="orion-input h-7 flex-1 px-2 font-mono text-[11.5px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingManual || !manualDraft.trim()}
+                    onClick={() => void handleSaveManualModel()}
+                    className="orion-btn-primary h-7 shrink-0 px-2.5 text-[11px]"
+                  >
+                    {savingManual ? <Loader2 className="h-3 w-3 animate-spin" /> : "使用"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setManualOpen(true)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg py-1 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: "var(--accent)" }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                手动输入模型 ID...
+              </button>
+            )}
+          </div>
+      </MotionPopover>
+    </div>
+  );
+}

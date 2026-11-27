@@ -1,0 +1,29 @@
+/* Multi-page print-friendly SOP rules for window.print() PDF export */
+@media print {
+  .orion-lab-root {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+  .orion-lab-printable {
+    position: static !important;
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+  }
+  .orion-lab-printable,
+  .orion-lab-printable * {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+  .orion-lab-no-print {
+    display: none !important;
+  }
+}
