@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { AnimatePresence, MotionConfig } from "motion/react";
 import type { AiProviderStatus, AppSettings, NavTab } from "./types/orion";
 import {
   aiGetStatus,
   isTauriRuntime,
   listenOrionNavigate,
   settingsGetAll,
+  topicList,
   zoteroGetStatus,
 } from "./lib/tauri";
 import { ThemeProvider } from "./components/ThemeContext";
 import { ToastProvider } from "./components/ToastContext";
 import { Layout } from "./components/Layout";
-import { GlobalClickRipple, PageTransition } from "./components/Motion";
-import { QuickIdeaModal } from "./components/QuickIdeaModal";
+import { GlobalClickRipple, MotionConfig, PageTransition } from "./components/Motion";
+import { QuickIdeaModal, type QuickIdeaDraft } from "./components/QuickIdeaModal";
+import { ResearchLinesDrawer } from "./components/ResearchLinesDrawer";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import type { PageNavContext } from "./components/SharedUi";
 import DashboardPage from "./pages/DashboardPage";
@@ -37,7 +38,11 @@ function OrionAppShell() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [navContext, setNavContext] = useState<PageNavContext | undefined>(undefined);
   const [quickIdeaOpen, setQuickIdeaOpen] = useState(false);
+  const [quickIdeaDraft, setQuickIdeaDraft] = useState<QuickIdeaDraft | null>(null);
+  const [researchLinesOpen, setResearchLinesOpen] = useState(false);
+  const [researchLineCount, setResearchLineCount] = useState(0);
   const [pendingWritesCount, setPendingWritesCount] = useState(0);
+  const [zoteroTotalItems, setZoteroTotalItems] = useState<number | undefined>(undefined);
 
   // Global User Profile, Dual AI Status & First-Run Onboarding
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -52,10 +57,18 @@ function OrionAppShell() {
   const refreshPendingWrites = useCallback(() => {
     if (!isTauriRuntime()) return;
     zoteroGetStatus()
-      .then((st) => setPendingWritesCount(st.pendingWritesCount))
-      .catch(() => {
-        // Ignore transient status lookup failures
-      });
+      .then((st) => {
+        setPendingWritesCount(st.pendingWritesCount);
+        setZoteroTotalItems(st.dbExists ? st.totalItems : undefined);
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshResearchLineCount = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    topicList()
+      .then((list) => setResearchLineCount(list.filter((t) => t.active).length))
+      .catch(() => {});
   }, []);
 
   const refreshProfileAndAi = useCallback((checkOnboarding = false) => {
@@ -76,6 +89,7 @@ function OrionAppShell() {
 
   useEffect(() => {
     refreshPendingWrites();
+    refreshResearchLineCount();
     refreshProfileAndAi(true);
 
     const onZoteroChanged = () => refreshPendingWrites();
@@ -93,20 +107,32 @@ function OrionAppShell() {
       refreshProfileAndAi(false);
       setOnboardingOpen(true);
     };
+    const onOpenResearchLines = () => setResearchLinesOpen(true);
+    const onResearchLinesUpdated = () => refreshResearchLineCount();
+    const onOpenQuickIdea = (e: Event) => {
+      const customEv = e as CustomEvent<QuickIdeaDraft | undefined>;
+      setQuickIdeaDraft(customEv.detail ?? null);
+      setQuickIdeaOpen(true);
+    };
 
     window.addEventListener("orion:zotero-updated", onZoteroChanged);
     window.addEventListener("orion:settings-updated", onSettingsChanged);
     window.addEventListener("orion:ai-updated", onAiChanged);
     window.addEventListener("orion:open-onboarding", onOpenOnboarding);
+    window.addEventListener("orion:open-research-lines", onOpenResearchLines);
+    window.addEventListener("orion:research-lines-updated", onResearchLinesUpdated);
+    window.addEventListener("orion:open-quick-idea", onOpenQuickIdea);
     return () => {
       window.removeEventListener("orion:zotero-updated", onZoteroChanged);
       window.removeEventListener("orion:settings-updated", onSettingsChanged);
       window.removeEventListener("orion:ai-updated", onAiChanged);
       window.removeEventListener("orion:open-onboarding", onOpenOnboarding);
+      window.removeEventListener("orion:open-research-lines", onOpenResearchLines);
+      window.removeEventListener("orion:research-lines-updated", onResearchLinesUpdated);
+      window.removeEventListener("orion:open-quick-idea", onOpenQuickIdea);
     };
-  }, [refreshPendingWrites, refreshProfileAndAi]);
+  }, [refreshPendingWrites, refreshResearchLineCount, refreshProfileAndAi]);
 
-  // Listen for system tray navigation event ("orion:navigate", e.g., tray "设置" -> "settings")
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -124,11 +150,11 @@ function OrionAppShell() {
     };
   }, [handleNavigate]);
 
-  // Global Ctrl+I / Cmd+I shortcut to capture an Idea from any page
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "i") {
         e.preventDefault();
+        setQuickIdeaDraft(null);
         setQuickIdeaOpen(true);
       }
     };
@@ -136,17 +162,25 @@ function OrionAppShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Refresh pending writes badge when navigating between tabs
   useEffect(() => {
     refreshPendingWrites();
   }, [activeTab, refreshPendingWrites]);
+
+  const isFullHeightView =
+    activeTab === "zotero" || activeTab === "lab" || activeTab === "scholars";
 
   return (
     <Layout
       activeTab={activeTab}
       onSelectTab={(tab) => handleNavigate(tab, undefined)}
-      onOpenQuickIdea={() => setQuickIdeaOpen(true)}
+      onOpenQuickIdea={() => {
+        setQuickIdeaDraft(null);
+        setQuickIdeaOpen(true);
+      }}
+      onOpenResearchLines={() => setResearchLinesOpen(true)}
+      researchLineCount={researchLineCount}
       pendingWritesCount={pendingWritesCount}
+      zoteroTotalItems={zoteroTotalItems}
       userName={settings?.userName}
       aiStatus={aiStatus}
       activeModel={
@@ -155,37 +189,48 @@ function OrionAppShell() {
           ? settings?.customApiModel
           : settings?.codexModel)
       }
+      savedNavOrder={settings?.navOrder}
     >
-      <AnimatePresence mode="wait" initial={false}>
-        <PageTransition
-          key={activeTab}
-          fullHeight={activeTab === "zotero" || activeTab === "lab" || activeTab === "scholars"}
-        >
-          {activeTab === "dashboard" && (
-            <DashboardPage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-          {activeTab === "scholars" && (
-            <ScholarsPage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-          {activeTab === "ideas" && (
-            <IdeasPage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-          {activeTab === "timeline" && (
-            <TimelinePage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-          {activeTab === "zotero" && (
-            <ZoteroReaderPage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-          {activeTab === "lab" && (
-            <LabCenterPage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-          {activeTab === "settings" && (
-            <SettingsPage onNavigate={handleNavigate} navContext={navContext} />
-          )}
-        </PageTransition>
-      </AnimatePresence>
+      <PageTransition
+        pageKey={activeTab}
+        className={isFullHeightView ? "h-full w-full" : "w-full"}
+      >
+        {activeTab === "dashboard" && (
+          <DashboardPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "scholars" && (
+          <ScholarsPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "ideas" && (
+          <IdeasPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "timeline" && (
+          <TimelinePage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "zotero" && (
+          <ZoteroReaderPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "lab" && (
+          <LabCenterPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "settings" && (
+          <SettingsPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+      </PageTransition>
 
-      <QuickIdeaModal open={quickIdeaOpen} onClose={() => setQuickIdeaOpen(false)} />
+      <QuickIdeaModal
+        open={quickIdeaOpen}
+        initialDraft={quickIdeaDraft}
+        onClose={() => {
+          setQuickIdeaOpen(false);
+          setQuickIdeaDraft(null);
+        }}
+      />
+
+      <ResearchLinesDrawer
+        open={researchLinesOpen}
+        onClose={() => setResearchLinesOpen(false)}
+      />
 
       <OnboardingWizard
         open={onboardingOpen}

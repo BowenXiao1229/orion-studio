@@ -72,7 +72,7 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
     let mut recent_logs = lab::lab_log_list_inner(conn, None, None)?;
     recent_logs.truncate(6);
 
-    // Aggregate per-research-line counts across ideas, timeline_events, and lab_logs
+    // Aggregate per-research-line counts across ideas, timeline_events, lab_logs, and lab_daily_notes
     let mut line_map: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
 
     {
@@ -102,6 +102,18 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
     {
         let mut stmt = conn.prepare(
             "SELECT TRIM(research_line), COUNT(*) FROM lab_logs
+             WHERE TRIM(research_line) != ''
+             GROUP BY TRIM(research_line)",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for item in rows {
+            let (name, cnt) = item?;
+            line_map.entry(name).or_insert((0, 0, 0)).2 += cnt;
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT TRIM(research_line), COUNT(*) FROM lab_daily_notes
              WHERE TRIM(research_line) != ''
              GROUP BY TRIM(research_line)",
         )?;

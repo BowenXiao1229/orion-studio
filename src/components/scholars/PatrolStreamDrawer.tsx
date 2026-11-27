@@ -207,11 +207,8 @@ export function PatrolStreamDrawer({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                AI 深度学术巡检 (Native RAG)
+                深度学术巡检
               </h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                两阶段原生多源检索 + 零幻觉真值核对与 WHY / HOW / WHAT 结构化综述
-              </p>
             </div>
           </div>
           <button
@@ -288,16 +285,16 @@ export function PatrolStreamDrawer({
                 borderColor: "var(--emerald-border)",
                 color: "var(--emerald)",
               }}
-              title="内置零登录并行多源检索 + OA PDF 解析，无需外部技能或 MCP"
+              title="PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv"
             >
               <Database className="h-3 w-3 shrink-0" />
-              <span>Native RAG · PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv</span>
+              <span>Native RAG · 6 源</span>
             </span>
           </div>
 
           {topics.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-[var(--text-muted)]">聚焦主题（留空则巡检全部）:</span>
+              <span className="text-[11px] text-[var(--text-muted)]">聚焦主题:</span>
               {topics.map((t) => {
                 const active = selectedTopicIds.includes(t.id);
                 return (
@@ -357,12 +354,12 @@ export function PatrolStreamDrawer({
               {running ? (
                 <>
                   <Loader2 className="mb-2 h-6 w-6 animate-spin text-[var(--accent)]" />
-                  正在执行原生多源检索并调用 {selectedModel || "AI 模型"} 汇总前沿论文...
+                  巡检中 ({selectedModel || "AI"})...
                 </>
               ) : (
                 <>
                   <Radar className="mb-2 h-7 w-7 opacity-40" />
-                  选择时间窗口与 AI 模型后点击「立即开始巡检」，引擎将并行抓取多源文献并由 AI 自动去重、评分、翻译与综述入库。
+                  选择时间窗口与模型后开始巡检
                 </>
               )}
             </div>

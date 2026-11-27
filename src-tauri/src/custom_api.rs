@@ -637,10 +637,50 @@ pub fn parse_non_streaming_chat_json(raw: &str) -> Result<(String, Option<String
     Ok((content, reasoning, usage))
 }
 
-fn build_chat_payload(req: &CustomApiChatRequest, include_stream_options: bool) -> Value {
+pub fn build_chat_payload_with_images(
+    req: &CustomApiChatRequest,
+    include_stream_options: bool,
+    last_user_image_data_urls: &[String],
+) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("model".to_string(), json!(req.model.trim()));
-    obj.insert("messages".to_string(), json!(req.messages));
+
+    if last_user_image_data_urls.is_empty() {
+        obj.insert("messages".to_string(), json!(req.messages));
+    } else {
+        let last_user_idx = req.messages.iter().rposition(|m| m.role == "user");
+        let serialized_msgs: Vec<Value> = req
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(idx, msg)| {
+                if Some(idx) == last_user_idx {
+                    let mut parts: Vec<Value> = Vec::with_capacity(1 + last_user_image_data_urls.len());
+                    parts.push(json!({
+                        "type": "text",
+                        "text": msg.content,
+                    }));
+                    for url in last_user_image_data_urls {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": url,
+                                "detail": "high"
+                            }
+                        }));
+                    }
+                    json!({
+                        "role": msg.role,
+                        "content": parts,
+                    })
+                } else {
+                    json!(msg)
+                }
+            })
+            .collect();
+        obj.insert("messages".to_string(), Value::Array(serialized_msgs));
+    }
+
     obj.insert("stream".to_string(), json!(true));
     if include_stream_options {
         obj.insert("stream_options".to_string(), json!({"include_usage": true}));
@@ -663,6 +703,15 @@ pub async fn execute_custom_api_streaming(
     app: &AppHandle,
     active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
     req: CustomApiChatRequest,
+) -> std::result::Result<CodexRunOutcome, CodexRunError> {
+    execute_custom_api_streaming_with_images(app, active_runs, req, Vec::new()).await
+}
+
+pub async fn execute_custom_api_streaming_with_images(
+    app: &AppHandle,
+    active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
+    req: CustomApiChatRequest,
+    last_user_image_data_urls: Vec<String>,
 ) -> std::result::Result<CodexRunOutcome, CodexRunError> {
     let started = Instant::now();
 
@@ -700,7 +749,7 @@ pub async fn execute_custom_api_streaming(
 
     let chat_url = format!("{normalized}/chat/completions");
     let send_req = |include_stream_opts: bool| {
-        let payload = build_chat_payload(&req, include_stream_opts);
+        let payload = build_chat_payload_with_images(&req, include_stream_opts, &last_user_image_data_urls);
         let mut builder = client
             .post(&chat_url)
             .header("Accept", "text/event-stream, application/json")
@@ -738,12 +787,29 @@ pub async fn execute_custom_api_streaming(
     if response.status().as_u16() == 400 {
         let err_text = response.text().await.unwrap_or_default();
         let lower = err_text.to_ascii_lowercase();
+        if !last_user_image_data_urls.is_empty()
+            && (lower.contains("image_url")
+                || lower.contains("vision")
+                || lower.contains("multimodal")
+                || lower.contains("does not support image")
+                || lower.contains("content must be a string"))
+        {
+            active_runs.lock().await.remove(&req.run_id);
+            return Err(CodexRunError::TurnFailed {
+                message: format!(
+                    "模型 `{}` 不支持图像输入，请切换至支持视觉的多模态模型（如 gpt-4o / claude / gemini / qwen-vl）后重试。",
+                    req.model.trim()
+                ),
+                stderr: err_text,
+            });
+        }
         if lower.contains("stream_options") || lower.contains("response_format") {
             let mut retry_req = req.clone();
             if lower.contains("response_format") {
                 retry_req.json_mode = false;
             }
-            let payload = build_chat_payload(&retry_req, false);
+            let payload =
+                build_chat_payload_with_images(&retry_req, false, &last_user_image_data_urls);
             let mut builder = client
                 .post(&chat_url)
                 .header("Accept", "text/event-stream, application/json")
@@ -1165,5 +1231,44 @@ mod tests {
 
         let done = parse_sse_data_line("data: [DONE]").unwrap();
         assert!(done.done);
+    }
+
+    #[test]
+    fn test_build_chat_payload_with_images_multimodal_vs_text() {
+        let req = CustomApiChatRequest {
+            run_id: "r1".into(),
+            session_key: "zotero:P1".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: None,
+            model: "gpt-4o".into(),
+            messages: vec![
+                ChatMessage {
+                    role: "system".into(),
+                    content: "sys".into(),
+                },
+                ChatMessage {
+                    role: "user".into(),
+                    content: "解释图1".into(),
+                },
+            ],
+            temperature: None,
+            json_mode: false,
+            timeout_secs: 60,
+        };
+
+        let text_payload = build_chat_payload_with_images(&req, false, &[]);
+        assert_eq!(text_payload["messages"][1]["content"], "解释图1");
+
+        let img_payload = build_chat_payload_with_images(
+            &req,
+            false,
+            &["data:image/png;base64,AAA".to_string()],
+        );
+        let parts = img_payload["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "解释图1");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAA");
     }
 }

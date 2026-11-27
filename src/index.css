@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ============================================================
-   Orion Studio Design Tokens — Dual Theme (PhD Studio Dark + ScholarFlow Light)
+   Orion Studio v1.5 Design Tokens — Dual Theme (Dark + Light)
    ============================================================ */
 :root,
 :root[data-theme="dark"] {
@@ -44,20 +44,23 @@
   --purple-border: rgba(163, 113, 247, 0.35);
 
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-card-hover: 0 10px 26px -12px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-card-hover: 0 10px 26px -10px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.65);
+  --shadow-popover: 0 12px 32px -6px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+  --glass-bg: rgba(22, 26, 35, 0.88);
   --scrollbar-thumb: rgba(139, 148, 158, 0.24);
   --scrollbar-thumb-hover: rgba(139, 148, 158, 0.42);
 
-  /* v1.3 Motion Tokens */
-  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+  /* v1.5 Motion & Micro-Interaction Tokens */
+  --ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --duration-fast: 140ms;
   --duration-normal: 220ms;
   --duration-slow: 360ms;
-  --ripple-primary: rgba(255, 255, 255, 0.34);
-  --ripple-neutral: rgba(139, 168, 214, 0.22);
+  --ripple-primary: rgba(255, 255, 255, 0.32);
+  --ripple-neutral: rgba(139, 168, 214, 0.2);
   --ripple-danger: rgba(248, 81, 73, 0.28);
+  --specular-border: rgba(255, 255, 255, 0.12);
 }
 
 :root[data-theme="light"] {
@@ -102,11 +105,15 @@
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
   --shadow-card-hover: 0 10px 24px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.16);
+  --shadow-popover: 0 12px 30px -6px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(255, 255, 255, 0.7) inset;
+  --glass-bg: rgba(255, 255, 255, 0.9);
   --scrollbar-thumb: rgba(100, 116, 139, 0.26);
   --scrollbar-thumb-hover: rgba(100, 116, 139, 0.45);
-  --ripple-primary: rgba(255, 255, 255, 0.38);
-  --ripple-neutral: rgba(22, 119, 255, 0.16);
+
+  --ripple-primary: rgba(255, 255, 255, 0.36);
+  --ripple-neutral: rgba(22, 119, 255, 0.15);
   --ripple-danger: rgba(220, 38, 38, 0.2);
+  --specular-border: rgba(22, 119, 255, 0.2);
 }
 
 @layer base {
@@ -148,21 +155,25 @@
   box-shadow: var(--shadow-card);
 }
 
-.orion-card-hover {
+.orion-card-hover,
+.orion-card-interactive {
   transition:
     border-color var(--duration-fast) var(--ease-out-expo),
-    background-color var(--duration-fast) ease,
+    background-color var(--duration-fast) var(--ease-out-expo),
     box-shadow var(--duration-normal) var(--ease-out-expo),
-    transform var(--duration-normal) var(--ease-out-expo);
+    transform var(--duration-normal) var(--ease-spring);
+  will-change: transform;
 }
 
-.orion-card-hover:hover {
+.orion-card-hover:hover,
+.orion-card-interactive:hover {
   border-color: var(--border-strong);
-  transform: translateY(-1.5px);
   box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
 }
 
-.orion-card-hover:active {
+.orion-card-hover:active,
+.orion-card-interactive:active {
   transform: translateY(0) scale(0.992);
 }
 
@@ -170,6 +181,56 @@
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
+}
+
+.orion-glass-popover {
+  background-color: var(--glass-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+}
+
+.orion-mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    transform 120ms var(--ease-spring);
+}
+
+.orion-mention-chip:hover {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  transform: translateY(-0.5px);
+}
+
+.orion-mention-chip:active {
+  transform: scale(0.96);
+}
+
+.orion-mention-chip--sop {
+  background-color: var(--purple-soft);
+  color: var(--purple);
+  border-color: var(--purple-border);
+}
+
+.orion-mention-chip--sop:hover {
+  background-color: var(--purple);
+  border-color: var(--purple);
+  color: #ffffff;
 }
 
 .orion-input {
@@ -191,6 +252,7 @@
 }
 
 .orion-btn-primary {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -202,15 +264,16 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color var(--duration-fast) ease,
-    box-shadow var(--duration-fast) var(--ease-out-expo),
-    opacity var(--duration-fast) ease,
-    transform 110ms var(--ease-spring);
+    background-color 160ms var(--ease-out-expo),
+    box-shadow 180ms var(--ease-out-expo),
+    opacity 150ms ease,
+    transform 120ms var(--ease-spring);
 }
 
 .orion-btn-primary:hover:not(:disabled) {
   background-color: var(--accent-hover);
-  box-shadow: 0 4px 14px -4px rgba(47, 129, 247, 0.45);
+  box-shadow: 0 4px 14px -2px var(--accent-soft);
+  transform: translateY(-0.5px);
 }
 
 .orion-btn-primary:active:not(:disabled) {
@@ -223,6 +286,7 @@
 }
 
 .orion-btn-secondary {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -234,15 +298,18 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color var(--duration-fast) ease,
-    border-color var(--duration-fast) ease,
-    color var(--duration-fast) ease,
-    transform 110ms var(--ease-spring);
+    background-color 160ms var(--ease-out-expo),
+    border-color 160ms var(--ease-out-expo),
+    color 160ms ease,
+    box-shadow 180ms var(--ease-out-expo),
+    transform 120ms var(--ease-spring);
 }
 
 .orion-btn-secondary:hover:not(:disabled) {
   background-color: var(--bg-hover);
   border-color: var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  transform: translateY(-0.5px);
 }
 
 .orion-btn-secondary:active:not(:disabled) {
@@ -255,6 +322,7 @@
 }
 
 .orion-btn-ghost {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -266,9 +334,9 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease,
-    transform 110ms var(--ease-spring);
+    background-color 150ms var(--ease-out-expo),
+    color 150ms ease,
+    transform 120ms var(--ease-spring);
 }
 
 .orion-btn-ghost:hover:not(:disabled) {
@@ -281,6 +349,7 @@
 }
 
 .orion-btn-danger {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -292,10 +361,10 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease,
-    opacity var(--duration-fast) ease,
-    transform 110ms var(--ease-spring);
+    background-color 160ms var(--ease-out-expo),
+    color 160ms ease,
+    opacity 150ms ease,
+    transform 120ms var(--ease-spring);
 }
 
 .orion-btn-danger:hover:not(:disabled) {
@@ -307,9 +376,35 @@
   transform: scale(0.965);
 }
 
-[data-ripple]:active:not(:disabled),
-[data-orion-nav]:active:not(:disabled) {
+.orion-nav-item,
+[data-orion-nav] {
+  position: relative;
+  cursor: pointer;
+  transition:
+    color 160ms var(--ease-out-expo),
+    background-color 160ms var(--ease-out-expo),
+    transform 120ms var(--ease-spring);
+}
+
+.orion-nav-item:active:not(:disabled),
+[data-orion-nav]:active:not(:disabled),
+[data-ripple]:active:not(:disabled) {
   transform: scale(0.965);
+}
+
+/* Smooth hover tooltip reveal on collapsed rail */
+.orion-rail-tooltip {
+  opacity: 0;
+  transform: translateX(-4px) scale(0.96);
+  pointer-events: none;
+  transition:
+    opacity 150ms var(--ease-out-expo),
+    transform 160ms var(--ease-out-expo);
+}
+
+.group:hover > .orion-rail-tooltip {
+  opacity: 1;
+  transform: translateX(0) scale(1);
 }
 
 .orion-segment {
@@ -323,13 +418,17 @@
 }
 
 .orion-segment-item {
+  position: relative;
   padding: 5px 11px;
   font-size: 12.5px;
   line-height: 1.25;
   border-radius: 6px;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 110ms var(--ease-spring);
   white-space: nowrap;
 }
 
@@ -337,11 +436,20 @@
   color: var(--text-primary);
 }
 
+.orion-segment-item:active {
+  transform: scale(0.965);
+}
+
 .orion-segment-item[data-active="true"] {
   background-color: var(--bg-elevated);
   color: var(--text-primary);
   font-weight: 500;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.orion-segment-item[data-motion-pill="true"][data-active="true"] {
+  background-color: transparent;
+  box-shadow: none;
 }
 
 /* ============================================================
@@ -501,7 +609,7 @@
   background: var(--scrollbar-thumb-hover);
 }
 
-/* Subtle toast & panel entrance */
+/* Subtle panel entrance */
 @keyframes orion-slide-up {
   from {
     opacity: 0;
@@ -518,7 +626,7 @@
 }
 
 /* ============================================================
-   v1.3 GPU-Composited Global Click Ripple & Skeleton Shimmer
+   v1.5 GPU-Composited Ripple, Shimmer, Pulse & Jump Flash
    ============================================================ */
 .orion-ripple-layer {
   position: fixed;
@@ -560,9 +668,9 @@
 @keyframes orion-ripple {
   0% {
     transform: scale(0);
-    opacity: 0.95;
+    opacity: 0.92;
   }
-  60% {
+  62% {
     opacity: 0.42;
   }
   100% {
@@ -588,10 +696,63 @@
     var(--bg-elevated) 75%
   );
   background-size: 200% 100%;
-  animation: orion-shimmer 1.5s linear infinite;
+  animation: orion-shimmer 1.45s linear infinite;
   border-radius: 8px;
 }
 
+@keyframes orion-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.orion-toast-bar {
+  transform-origin: left center;
+  animation-name: orion-toast-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes orion-pulse-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+.orion-pulse-ring {
+  animation: orion-pulse-ring 1.8s var(--ease-out-expo) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes orion-highlight-flash {
+  0% {
+    box-shadow: 0 0 0 0 var(--accent);
+  }
+  35% {
+    box-shadow: 0 0 0 4px var(--accent-soft), 0 0 0 2px var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.orion-highlight-flash {
+  animation: orion-highlight-flash 1.5s var(--ease-out-expo);
+}
+
+/* Respect OS / User Reduced Motion Preference */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -603,17 +764,24 @@
   }
 
   .orion-card-hover:hover,
+  .orion-card-interactive:hover,
   .orion-card-hover:active,
-  .orion-btn-primary:active,
-  .orion-btn-secondary:active,
-  .orion-btn-danger:active,
-  .orion-btn-ghost:active,
+  .orion-card-interactive:active,
+  .orion-btn-primary:hover:not(:disabled),
+  .orion-btn-secondary:hover:not(:disabled),
+  .orion-btn-primary:active:not(:disabled),
+  .orion-btn-secondary:active:not(:disabled),
+  .orion-btn-ghost:active:not(:disabled),
+  .orion-btn-danger:active:not(:disabled),
+  .orion-nav-item:active,
+  [data-orion-nav]:active,
   [data-ripple]:active,
-  [data-orion-nav]:active {
+  .orion-segment-item:active {
     transform: none !important;
   }
 
-  .orion-ripple-layer {
+  .orion-ripple-layer,
+  .orion-pulse-ring {
     display: none !important;
   }
 }

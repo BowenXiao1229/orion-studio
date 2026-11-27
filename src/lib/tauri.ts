@@ -28,17 +28,22 @@ import type {
   CustomApiTestInput,
   CustomApiTestResponse,
   DashboardOverview,
+  DeleteAnnotationInput,
+  DeleteAnnotationResult,
   DownloadOaPdfInput,
   Idea,
   IdeaInput,
   IdeaPatch,
   IdeaStatus,
   LabCategory,
+  LabDailyNote,
+  LabDailyNoteInput,
   LabLog,
   LabLogInput,
   LabLogStatus,
   LabSop,
   LabSopInput,
+  LabSopSeedReport,
   MeshTermEntry,
   OaPdfDownloadResult,
   OaPdfResolveResult,
@@ -49,7 +54,13 @@ import type {
   ResearchTopic,
   ResearchTopicInput,
   ResolveOaPdfInput,
+  SaveClipImageInput,
+  SaveClipImageResult,
   Scholar,
+  ScholarAiSearchInput,
+  ScholarAiSearchResponse,
+  ScholarAvatarResolveInput,
+  ScholarAvatarResolveResult,
   ScholarInput,
   ScholarPaper,
   ScholarPaperFilter,
@@ -57,6 +68,7 @@ import type {
   TimelineEvent,
   TimelineEventInput,
   TimelineEventType,
+  TopicRenameResult,
   TranslateAbstractInput,
   TranslateAbstractResponse,
   UpdateAnnotationInput,
@@ -274,6 +286,38 @@ export function scholarUpdatePaperFlags(params: {
   });
 }
 
+export function scholarBatchUpdatePaperFlags(params: {
+  ids: string[];
+  isRead?: boolean;
+  isStarred?: boolean;
+}): Promise<number> {
+  return assertTauri<number>("scholar_batch_update_paper_flags", {
+    ids: params.ids,
+    isRead: params.isRead,
+    isStarred: params.isStarred,
+  });
+}
+
+export function scholarAiSearch(payload: ScholarAiSearchInput): Promise<ScholarAiSearchResponse> {
+  return assertTauri<ScholarAiSearchResponse>("scholar_ai_search", { payload });
+}
+
+export function scholarResolveAvatar(
+  payload: ScholarAvatarResolveInput,
+): Promise<ScholarAvatarResolveResult> {
+  return assertTauri<ScholarAvatarResolveResult>("scholar_resolve_avatar", { payload });
+}
+
+export function scholarSetAvatar(params: {
+  scholarId: string;
+  avatarSource: string;
+}): Promise<Scholar> {
+  return assertTauri<Scholar>("scholar_set_avatar", {
+    scholarId: params.scholarId,
+    avatarSource: params.avatarSource,
+  });
+}
+
 export function topicList(): Promise<ResearchTopic[]> {
   return assertTauri<ResearchTopic[]>("topic_list");
 }
@@ -284,6 +328,13 @@ export function topicUpsert(payload: ResearchTopicInput): Promise<ResearchTopic>
 
 export function topicDelete(id: string): Promise<void> {
   return assertTauri<void>("topic_delete", { id });
+}
+
+export function topicRenameReferences(
+  oldName: string,
+  newName: string,
+): Promise<TopicRenameResult> {
+  return assertTauri<TopicRenameResult>("topic_rename_references", { oldName, newName });
 }
 
 export function patrolListRuns(limit?: number): Promise<PatrolRun[]> {
@@ -439,13 +490,19 @@ export function labSopDelete(id: string): Promise<void> {
   return assertTauri<void>("lab_sop_delete", { id });
 }
 
+export function labSopSyncBuiltin(): Promise<LabSopSeedReport> {
+  return assertTauri<LabSopSeedReport>("lab_sop_sync_builtin");
+}
+
 export function labLogList(params?: {
   sopId?: string;
   status?: LabLogStatus | string;
+  date?: string;
 }): Promise<LabLog[]> {
   return assertTauri<LabLog[]>("lab_log_list", {
     sopId: params?.sopId,
     status: params?.status,
+    date: params?.date,
   });
 }
 
@@ -455,6 +512,24 @@ export function labLogUpsert(payload: LabLogInput): Promise<LabLog> {
 
 export function labLogDelete(id: string): Promise<void> {
   return assertTauri<void>("lab_log_delete", { id });
+}
+
+export function labDailyNoteList(params?: {
+  date?: string;
+  limit?: number;
+}): Promise<LabDailyNote[]> {
+  return assertTauri<LabDailyNote[]>("lab_daily_note_list", {
+    date: params?.date,
+    limit: params?.limit,
+  });
+}
+
+export function labDailyNoteUpsert(payload: LabDailyNoteInput): Promise<LabDailyNote> {
+  return assertTauri<LabDailyNote>("lab_daily_note_upsert", { payload });
+}
+
+export function labDailyNoteDelete(id: string): Promise<void> {
+  return assertTauri<void>("lab_daily_note_delete", { id });
 }
 
 // ============================================================
@@ -486,6 +561,16 @@ export function zoteroCreateAnnotation(payload: CreateAnnotationInput): Promise<
 
 export function zoteroUpdateAnnotation(payload: UpdateAnnotationInput): Promise<ZoteroAnnotation> {
   return assertTauri<ZoteroAnnotation>("zotero_update_annotation", { payload });
+}
+
+export function zoteroDeleteAnnotation(
+  payload: DeleteAnnotationInput,
+): Promise<DeleteAnnotationResult> {
+  return assertTauri<DeleteAnnotationResult>("zotero_delete_annotation", { payload });
+}
+
+export function zoteroSaveClipImage(payload: SaveClipImageInput): Promise<SaveClipImageResult> {
+  return assertTauri<SaveClipImageResult>("zotero_save_clip_image", { payload });
 }
 
 export function zoteroDeletePendingWrite(pendingWriteId: string): Promise<void> {
@@ -604,13 +689,18 @@ export const orionApi = {
     delete: scholarDelete,
     searchOpenAlexAuthors: scholarSearchOpenAlexAuthors,
     searchAuthors: scholarSearchAuthors,
+    aiSearch: scholarAiSearch,
+    resolveAvatar: scholarResolveAvatar,
+    setAvatar: scholarSetAvatar,
     syncOpenAlex: scholarSyncOpenAlex,
     listPapers: scholarListPapers,
     capturePaper: scholarCapturePaper,
     updatePaperFlags: scholarUpdatePaperFlags,
+    batchUpdatePaperFlags: scholarBatchUpdatePaperFlags,
     listTopics: topicList,
     upsertTopic: topicUpsert,
     deleteTopic: topicDelete,
+    renameTopicReferences: topicRenameReferences,
     listPatrolRuns: patrolListRuns,
     runCodexPatrol: scholarRunCodexPatrol,
     translateAbstract: scholarTranslateAbstract,
@@ -640,9 +730,13 @@ export const orionApi = {
     listSops: labSopList,
     upsertSop: labSopUpsert,
     deleteSop: labSopDelete,
+    syncBuiltinSops: labSopSyncBuiltin,
     listLogs: labLogList,
     upsertLog: labLogUpsert,
     deleteLog: labLogDelete,
+    listDailyNotes: labDailyNoteList,
+    upsertDailyNote: labDailyNoteUpsert,
+    deleteDailyNote: labDailyNoteDelete,
   },
   zotero: {
     getStatus: zoteroGetStatus,
@@ -652,6 +746,8 @@ export const orionApi = {
     readPdfBase64: zoteroReadPdfBase64,
     createAnnotation: zoteroCreateAnnotation,
     updateAnnotation: zoteroUpdateAnnotation,
+    deleteAnnotation: zoteroDeleteAnnotation,
+    saveClipImage: zoteroSaveClipImage,
     deletePendingWrite: zoteroDeletePendingWrite,
     createNote: zoteroCreateNote,
     listPendingWrites: zoteroListPendingWrites,

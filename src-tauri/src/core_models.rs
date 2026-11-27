@@ -24,6 +24,15 @@ pub struct ResearchLineStat {
     pub logs: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicRenameResult {
+    pub ideas_updated: usize,
+    pub events_updated: usize,
+    pub logs_updated: usize,
+    pub daily_notes_updated: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardOverview {
@@ -55,6 +64,8 @@ pub struct Scholar {
     pub google_scholar_id: String,
     #[serde(default)]
     pub pubmed_query: String,
+    #[serde(default)]
+    pub avatar_url: String,
     pub h_index: i64,
     pub works_count: i64,
     pub citations_count: i64,
@@ -85,6 +96,8 @@ pub struct ScholarInput {
     pub google_scholar_id: Option<String>,
     #[serde(default)]
     pub pubmed_query: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     #[serde(default)]
     pub h_index: Option<i64>,
     #[serde(default)]
@@ -125,6 +138,113 @@ pub struct ScholarSearchCandidate {
     pub topics: Vec<String>,
     pub recent_journals: Vec<String>,
     pub sample_papers: Vec<String>,
+    #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
+    pub match_reason: String,
+    #[serde(default)]
+    pub chinese_name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarAiSearchInput {
+    pub query: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarAiQueryPlan {
+    #[serde(default)]
+    pub intent: String, // "specific_person" | "topic_experts"
+    #[serde(default)]
+    pub person_name_zh: String,
+    #[serde(default)]
+    pub person_name_en_variants: Vec<String>,
+    #[serde(default)]
+    pub institution_zh: String,
+    #[serde(default)]
+    pub institution_en_variants: Vec<String>,
+    #[serde(default)]
+    pub department_or_field_zh: String,
+    #[serde(default)]
+    pub department_or_field_en: Vec<String>,
+    #[serde(default)]
+    pub pubmed_queries: Vec<String>,
+    #[serde(default)]
+    pub openalex_name: String,
+    #[serde(default)]
+    pub openalex_institution: String,
+    #[serde(default)]
+    pub portrait_queries: Vec<String>,
+    #[serde(default)]
+    pub explanation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarAiSearchResponse {
+    pub original_query: String,
+    pub plan: ScholarAiQueryPlan,
+    pub candidates: Vec<ScholarSearchCandidate>,
+    pub sources_queried: Vec<String>,
+    pub warnings: Vec<String>,
+    pub model: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarAvatarResolveInput {
+    #[serde(default)]
+    pub scholar_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub chinese_name: Option<String>,
+    #[serde(default)]
+    pub affiliation: Option<String>,
+    #[serde(default)]
+    pub research_focus: Option<String>,
+    #[serde(default)]
+    pub orcid: Option<String>,
+    #[serde(default)]
+    pub openalex_id: Option<String>,
+    #[serde(default)]
+    pub homepage_url: Option<String>,
+    #[serde(default)]
+    pub use_ai_verify: Option<bool>,
+    #[serde(default)]
+    pub force_refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarAvatarCandidate {
+    pub image_url: String,
+    #[serde(default)]
+    pub thumbnail_url: String,
+    #[serde(default)]
+    pub page_url: String,
+    #[serde(default)]
+    pub title: String,
+    pub source: String, // "orcid_homepage" | "wikidata" | "baidu_baike" | "bing" | "cache"
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarAvatarResolveResult {
+    pub resolved: bool,
+    pub avatar_path: Option<String>,
+    pub source: String,
+    pub candidates: Vec<ScholarAvatarCandidate>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +367,8 @@ pub struct Idea {
     pub linked_zotero_key: Option<String>,
     pub linked_lab_id: Option<String>,
     pub organized_markdown: String,
+    #[serde(default)]
+    pub image_path: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -271,6 +393,8 @@ pub struct IdeaInput {
     pub linked_zotero_key: Option<String>,
     #[serde(default)]
     pub linked_lab_id: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -296,6 +420,8 @@ pub struct IdeaPatch {
     pub linked_lab_id: Option<Option<String>>,
     #[serde(default)]
     pub organized_markdown: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
 }
 
 // ============================================================
@@ -359,7 +485,7 @@ pub struct TimelineEventInput {
 }
 
 // ============================================================
-// Module 5: Lab SOPs & Experiment Logs
+// Module 5: Lab SOPs, Experiment Logs & Daily Notes
 // ============================================================
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,4 +602,40 @@ pub struct LabLogInput {
     pub next_actions: Option<String>,
     #[serde(default)]
     pub linked_timeline_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabMentionRef {
+    pub kind: String, // "log" | "sop"
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabDailyNote {
+    pub id: String,
+    pub date: String, // YYYY-MM-DD
+    pub content: String,
+    pub mentions: Vec<LabMentionRef>,
+    pub research_line: String,
+    pub mood_tag: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabDailyNoteInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub date: String, // YYYY-MM-DD
+    pub content: String,
+    #[serde(default)]
+    pub mentions: Option<Vec<LabMentionRef>>,
+    #[serde(default)]
+    pub research_line: Option<String>,
+    #[serde(default)]
+    pub mood_tag: Option<String>,
 }

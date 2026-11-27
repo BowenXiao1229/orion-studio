@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { LabCategory, LabSop, LabSopInput, LabSopStep } from "../../types/orion";
+import { MotionCollapse } from "../Motion";
 
 interface SopEditorViewProps {
   initialSop: LabSop | null;
@@ -563,11 +564,11 @@ export function SopEditorView({
         </div>
 
         {/* Collapsible Markdown Import Helper */}
-        {mdDrawerOpen && (
+        <MotionCollapse open={mdDrawerOpen}>
           <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-canvas)] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-[var(--text-primary)]">
-                支持导入 Orion Studio 导出的 SOP Markdown 或个人实验笔记（自动解析标题、试剂与步骤）
+                导入 Markdown 解析为 SOP
               </span>
               <button
                 type="button"
@@ -575,14 +576,14 @@ export function SopEditorView({
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-90"
               >
                 <Upload className="h-3.5 w-3.5" />
-                选择本地 .md 文件
+                选择 .md 文件
               </button>
             </div>
             <textarea
               rows={4}
               value={mdPasteDraft}
               onChange={(e) => setMdPasteDraft(e.target.value)}
-              placeholder="或直接粘贴 Markdown 实验笔记内容..."
+              placeholder="粘贴 Markdown 内容..."
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
             <div className="flex justify-end gap-2">
@@ -599,11 +600,11 @@ export function SopEditorView({
                 onClick={handleParsePastedMarkdown}
                 className="rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-white disabled:opacity-40"
               >
-                解析并填充表单
+                解析填充
               </button>
             </div>
           </div>
-        )}
+        </MotionCollapse>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
           <div className="md:col-span-5">
@@ -769,14 +770,9 @@ export function SopEditorView({
       {/* Dynamic Step List Editor */}
       <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              标准实验流程 ({steps.length} 步)
-            </h3>
-            <p className="text-xs text-[var(--text-muted)]">
-              支持上下调整步骤顺序；新建实验记录时将自动转化为可勾选执行清单
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            标准实验流程 ({steps.length} 步)
+          </h3>
           <button
             type="button"
             onClick={addStep}

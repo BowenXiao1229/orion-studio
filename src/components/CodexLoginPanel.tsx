@@ -389,9 +389,9 @@ export function CodexLoginPanel({
           <div className="flex items-start gap-2 text-[12px]" style={{ color: "var(--amber)" }}>
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              <div className="font-semibold">尚未检测到本机 OpenAI Codex CLI</div>
+              <div className="font-semibold">未检测到本机 Codex CLI</div>
               <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                如需直接登录 ChatGPT 账号使用 GPT 模型，请先安装官方 Codex CLI（需 Node.js 18+），或一键切换为「自定义 API」直连 OpenAI / DeepSeek / Ollama 等模型服务。
+                安装 Codex CLI（需 Node.js 18+）或切换为「自定义 API」。
               </p>
             </div>
           </div>
@@ -629,7 +629,7 @@ export function CodexLoginPanel({
               }}
             >
               <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                使用 OpenAI API Key 通过标准输入 (`codex login --with-api-key`) 认证本机 Codex CLI，密钥由 Codex 官方凭据库托管，不会写入 Orion 数据库或日志。
+                通过 `codex login --with-api-key` 认证，密钥由 Codex 本地托管。
               </div>
               <div className="flex gap-2">
                 <input

@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   FolderOpen,
+  GitBranch,
   Globe,
   KeyRound,
   Loader2,
@@ -14,6 +15,7 @@ import {
   Plus,
   Power,
   RefreshCw,
+  RotateCcw,
   Save,
   Sparkles,
   Sun,
@@ -59,6 +61,7 @@ import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
 import { CustomApiConfigPanel } from "../components/CustomApiConfigPanel";
 import {
+  ActivePill,
   AnimatedNumber,
   MotionCollapse,
   ORION_EASE_OUT_EXPO,
@@ -500,17 +503,12 @@ export default function SettingsPage(_props: PageProps) {
   return (
     <div className="mx-auto max-w-[980px] px-6 py-6">
       <div className="flex items-center justify-between">
-        <div>
-          <h1
-            className="text-[24px] font-semibold tracking-tight"
-            style={{ color: "var(--text-primary)" }}
-          >
-            设置中心
-          </h1>
-          <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-            管理个人科研署名、双模 AI 推理引擎（ChatGPT/Codex 登录与自定义 API）、Zotero 本地回写与零登录多源学术搜索
-          </p>
-        </div>
+        <h1
+          className="text-[24px] font-semibold tracking-tight"
+          style={{ color: "var(--text-primary)" }}
+        >
+          设置中心
+        </h1>
 
         <button
           type="button"
@@ -541,14 +539,6 @@ export default function SettingsPage(_props: PageProps) {
               重新打开首次引导
             </button>
           </div>
-          <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-            自定义您的用户名，将在总看板顶部直接显示（预览：
-            <strong style={{ color: "var(--text-primary)" }}>
-              {userName.trim() || "Orion Studio"}
-            </strong>
-            ）
-          </p>
-
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label
@@ -629,10 +619,6 @@ export default function SettingsPage(_props: PageProps) {
               健康检查
             </button>
           </div>
-
-          <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-            支持两种原生推理模式自由切换：直接通过 ChatGPT / Codex 账号登录，或接入任意 OpenAI 兼容 API（含 DeepSeek、OpenRouter、SiliconFlow、Ollama 本地模型与中转站）。
-          </p>
 
           {/* Segmented Provider Switcher */}
           <div
@@ -730,7 +716,7 @@ export default function SettingsPage(_props: PageProps) {
                     className="mb-1.5 block text-[12px] font-medium"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    默认 GPT 模型（自动读取本机 Codex 模型列表，支持手动输入）
+                    默认 GPT 模型
                   </label>
                   <AiModelSelector
                     variant="field"
@@ -756,16 +742,24 @@ export default function SettingsPage(_props: PageProps) {
                         <button
                           key={opt.value}
                           type="button"
+                          data-ripple="true"
                           onClick={() => setCodexEffort(opt.value)}
                           title={opt.desc}
-                          className="rounded-lg border px-2 py-2 text-center text-[12px] font-medium transition-colors"
+                          className="relative rounded-lg border px-2 py-2 text-center text-[12px] font-medium transition-colors"
                           style={{
-                            backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
+                            backgroundColor: active ? "transparent" : "var(--bg-elevated)",
                             borderColor: active ? "var(--accent)" : "var(--border-subtle)",
                             color: active ? "var(--accent)" : "var(--text-secondary)",
                           }}
                         >
-                          {opt.value}
+                          {active && (
+                            <ActivePill
+                              layoutId="settings-effort-pill"
+                              className="pointer-events-none absolute inset-0 rounded-[7px]"
+                              style={{ backgroundColor: "var(--accent-soft)" }}
+                            />
+                          )}
+                          <span className="relative z-10">{opt.value}</span>
                         </button>
                       );
                     })}
@@ -805,10 +799,10 @@ export default function SettingsPage(_props: PageProps) {
               >
                 <div>
                   <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-                    允许文献伴读启用用户自配 Codex MCP 工具（可选）
+                    允许启用用户自配 Codex MCP 工具（可选）
                   </div>
                   <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    默认关闭（Fast Mode 秒级启动）。学术检索、OA PDF 与引用导出已全部内置原生引擎，无需额外配置外部技能或 MCP 服务器。
+                    学术搜索与引用导出已内置，默认关闭即可
                   </p>
                 </div>
                 <label className="relative inline-flex cursor-pointer items-center">
@@ -892,10 +886,10 @@ export default function SettingsPage(_props: PageProps) {
           >
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                关闭窗口时自动退居系统托盘（不彻底退出）
+                关闭窗口时最小化到系统托盘
               </div>
               <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                开启后点击右上角「×」会将 Orion Studio 隐藏至任务栏托盘，后台持续保留状态；左键单击或双击托盘图标即可恢复。
+                关闭按钮隐藏窗口至托盘，点击托盘图标恢复
               </p>
             </div>
             <label className="relative inline-flex cursor-pointer items-center">
@@ -921,10 +915,7 @@ export default function SettingsPage(_props: PageProps) {
             </label>
           </div>
 
-          <div className="mt-3.5 flex items-center justify-between gap-3">
-            <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-              如需完全终止后台进程，可右键系统托盘选择「彻底退出」或点击右侧按钮
-            </span>
+          <div className="mt-3.5 flex items-center justify-end">
             <button
               type="button"
               onClick={() => void handleQuitApp()}
@@ -936,17 +927,14 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 4. Appearance / Theme */}
+        {/* 4. Appearance / Theme & Navigation */}
         <section className="orion-card p-5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4" style={{ color: "var(--accent)" }} />
             <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              外观主题
+              外观与导航
             </h2>
           </div>
-          <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-            支持深色科研驾驶舱（PhD Studio 风格）与清爽浅色实验笔记（ScholarFlow 风格）一键实时切换
-          </p>
 
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
             {(
@@ -1025,6 +1013,31 @@ export default function SettingsPage(_props: PageProps) {
                 </button>
               );
             })}
+          </div>
+
+          <div
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div>
+              <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
+                左侧导航排序
+              </div>
+              <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                在左侧导航栏直接上下拖动调整模块顺序
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new Event("orion:nav-order-reset"));
+                toast.success("已恢复默认导航顺序");
+              }}
+              className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              恢复默认顺序
+            </button>
           </div>
         </section>
 
@@ -1155,7 +1168,7 @@ export default function SettingsPage(_props: PageProps) {
                   </Badge>
                 </div>
                 <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  当 Zotero Desktop 打开时，批注与笔记会安全暂存本地队列；关闭 Zotero 后一键原子写回（写前自动备份）。
+                  Zotero 运行时变更暂存于此，关闭 Zotero 后同步写回（写前自动备份）
                 </p>
               </div>
               <button
@@ -1201,8 +1214,21 @@ export default function SettingsPage(_props: PageProps) {
                     className="flex items-center justify-between gap-2 py-2 text-[12px]"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <Badge variant={item.writeType === "annotation" ? "amber" : "accent"} size="xs">
-                        {item.writeType === "annotation" ? "PDF 批注" : "文献笔记"}
+                      <Badge
+                        variant={
+                          item.writeType === "delete_annotation"
+                            ? "danger"
+                            : item.writeType === "annotation"
+                              ? "amber"
+                              : "accent"
+                        }
+                        size="xs"
+                      >
+                        {item.writeType === "delete_annotation"
+                          ? "删除高亮"
+                          : item.writeType === "annotation"
+                            ? "PDF 批注"
+                            : "文献笔记"}
                       </Badge>
                       <span
                         className="font-mono text-[11.5px]"
@@ -1237,10 +1263,10 @@ export default function SettingsPage(_props: PageProps) {
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Zotero Web API v3（可选实时回写）
+                  Zotero Web API v3（可选）
                 </div>
                 <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                  开启后即使 Zotero Desktop 保持打开，新批注与 AI 笔记也可经官方云端 API 实时同步
+                  开启后经官方 API 实时同步批注与笔记
                 </p>
               </div>
               <label className="relative inline-flex cursor-pointer items-center">
@@ -1342,17 +1368,24 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 6. Built-in Zero-Login Academic Search & Public API Rate-Limit Keys */}
+        {/* 6. Research Lines, Keywords & Academic Search */}
         <section className="orion-card p-5">
-          <div className="flex items-center gap-2">
-            <Tag className="h-4 w-4" style={{ color: "var(--accent)" }} />
-            <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              内置零登录多源学术搜索与课题关键词
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Tag className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                研究线与学术检索配置
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+              className="orion-btn-secondary px-3 py-1 text-[12px]"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              管理研究线
+            </button>
           </div>
-          <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-            开箱即用原生接入 PubMed、Europe PMC、OpenAlex、CrossRef、arXiv、bioRxiv / medRxiv 与 Unpaywall OA PDF 瀑布流（零登录、零外部技能依赖）。以下密钥均完全可选，仅用于提升公开接口速率上限。
-          </p>
 
           <div className="mt-4 space-y-4">
             <div>
@@ -1360,7 +1393,7 @@ export default function SettingsPage(_props: PageProps) {
                 className="mb-1.5 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                全局研究主题关键词（用于自动计算新论文相关度与高亮「触及我的课题」）
+                研究主题关键词 (<AnimatedNumber value={keywords.length} />)
               </label>
               <div className="mb-2.5 flex flex-wrap gap-1.5">
                 {keywords.map((kw) => (

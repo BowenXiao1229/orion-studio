@@ -159,11 +159,61 @@ pub struct CreateNoteInput {
     pub tags: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoteroPendingWriteType {
+    Annotation,
+    Note,
+    DeleteAnnotation,
+}
+
+impl ZoteroPendingWriteType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Annotation => "annotation",
+            Self::Note => "note",
+            Self::DeleteAnnotation => "delete_annotation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAnnotationInput {
+    pub key: String,
+    pub parent_item_key: String,
+    #[serde(default)]
+    pub pending_write_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAnnotationResult {
+    pub deleted_key: String,
+    pub mode: String, // "cancelled_pending" | "web_api" | "direct_sqlite" | "queued"
+    #[serde(default)]
+    pub pending_write_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveClipImageInput {
+    pub image_base64: String,
+    #[serde(default)]
+    pub prefix: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveClipImageResult {
+    pub file_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoteroPendingWrite {
     pub id: String,
-    pub write_type: String, // "annotation" | "note"
+    pub write_type: String, // "annotation" | "note" | "delete_annotation"
     pub target_item_key: String,
     pub target_attachment_key: Option<String>,
     pub payload_json: String,
@@ -212,6 +262,13 @@ pub struct PendingNotePayload {
     pub title: String,
     pub note_html: String,
     pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDeleteAnnotationPayload {
+    pub key: String,
+    pub parent_item_key: String,
 }
 
 // ============================================================
@@ -366,6 +423,8 @@ pub struct ZoteroMessage {
     pub content: String,
     pub quoted_text: Option<String>,
     pub quoted_page: Option<i64>,
+    #[serde(default)]
+    pub quoted_image_path: Option<String>,
     pub usage: Option<CodexUsage>,
     pub created_at: String,
 }
@@ -393,6 +452,8 @@ pub struct PaperChatInput {
     pub quoted_text: Option<String>,
     #[serde(default)]
     pub quoted_page: Option<i64>,
+    #[serde(default)]
+    pub quoted_image_base64: Option<String>,
     #[serde(default)]
     pub use_mcp: Option<bool>,
     #[serde(default)]

@@ -1,5 +1,5 @@
 // ============================================================
-// Orion Studio v1.3 — Authoritative Frontend TypeScript Contract
+// Orion Studio v1.5 — Authoritative Frontend TypeScript Contract
 // Open-Source Edition: Dual AI Provider (Codex CLI + Custom OpenAI-Compatible API)
 // + Built-in Zero-Login Multi-Source Academic Search, OA PDF & Citation Engine
 // ============================================================
@@ -345,6 +345,7 @@ export interface AppSettings {
   customApiKeySet: boolean;
   customApiModel: string;
   customApiSavedModels: string[];
+  navOrder?: string[];
 }
 
 export interface ResearchLineStat {
@@ -352,6 +353,13 @@ export interface ResearchLineStat {
   ideas: number;
   events: number;
   logs: number;
+}
+
+export interface TopicRenameResult {
+  ideasUpdated: number;
+  eventsUpdated: number;
+  logsUpdated: number;
+  dailyNotesUpdated: number;
 }
 
 export interface DashboardOverview {
@@ -380,6 +388,7 @@ export interface Scholar {
   openalexId: string;
   pubmedQuery: string;
   googleScholarId: string;
+  avatarUrl: string;
   hIndex: number;
   worksCount: number;
   citationsCount: number;
@@ -400,6 +409,7 @@ export interface ScholarInput {
   openalexId?: string;
   pubmedQuery?: string;
   googleScholarId?: string;
+  avatarUrl?: string;
   hIndex?: number;
   worksCount?: number;
   citationsCount?: number;
@@ -433,6 +443,71 @@ export interface ScholarSearchCandidate {
   topics: string[];
   recentJournals: string[];
   samplePapers: string[];
+  avatarUrl?: string;
+  matchReason?: string;
+  chineseName?: string;
+}
+
+export interface ScholarAiSearchInput {
+  query: string;
+  model?: string | null;
+  provider?: AiProviderMode | string | null;
+  limit?: number;
+}
+
+export interface ScholarAiQueryPlan {
+  intent: "specific_person" | "topic_experts" | string;
+  personNameZh: string;
+  personNameEnVariants: string[];
+  institutionZh: string;
+  institutionEnVariants: string[];
+  departmentOrFieldZh: string;
+  departmentOrFieldEn: string[];
+  pubmedQueries: string[];
+  openalexName: string;
+  openalexInstitution: string;
+  portraitQueries: string[];
+  explanation: string;
+}
+
+export interface ScholarAiSearchResponse {
+  originalQuery: string;
+  plan: ScholarAiQueryPlan;
+  candidates: ScholarSearchCandidate[];
+  sourcesQueried: string[];
+  warnings: string[];
+  model: string;
+  durationMs: number;
+}
+
+export interface ScholarAvatarResolveInput {
+  scholarId?: string | null;
+  name: string;
+  chineseName?: string | null;
+  affiliation?: string | null;
+  researchFocus?: string | null;
+  orcid?: string | null;
+  openalexId?: string | null;
+  homepageUrl?: string | null;
+  useAiVerify?: boolean;
+  forceRefresh?: boolean;
+}
+
+export interface ScholarAvatarCandidate {
+  imageUrl: string;
+  thumbnailUrl: string;
+  pageUrl: string;
+  title: string;
+  source: "orcid_homepage" | "wikidata" | "baidu_baike" | "bing" | "cache" | string;
+  confidence: number;
+}
+
+export interface ScholarAvatarResolveResult {
+  resolved: boolean;
+  avatarPath: string | null;
+  source: string;
+  candidates: ScholarAvatarCandidate[];
+  message: string;
 }
 
 export interface ResearchTopic {
@@ -558,6 +633,7 @@ export interface Idea {
   linkedZoteroKey: string | null;
   linkedLabId: string | null;
   organizedMarkdown: string;
+  imagePath?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -572,6 +648,7 @@ export interface IdeaInput {
   priority?: IdeaPriority;
   linkedZoteroKey?: string | null;
   linkedLabId?: string | null;
+  imagePath?: string;
 }
 
 export interface IdeaPatch {
@@ -585,6 +662,7 @@ export interface IdeaPatch {
   linkedZoteroKey?: string | null;
   linkedLabId?: string | null;
   organizedMarkdown?: string;
+  imagePath?: string;
 }
 
 // ============================================================
@@ -784,7 +862,28 @@ export interface CreateNoteInput {
   tags?: string[];
 }
 
-export type ZoteroPendingWriteType = "annotation" | "note";
+export interface DeleteAnnotationInput {
+  key: string;
+  parentItemKey: string;
+  pendingWriteId?: string | null;
+}
+
+export interface DeleteAnnotationResult {
+  deletedKey: string;
+  mode: "cancelled_pending" | "web_api" | "direct_sqlite" | "queued" | string;
+  pendingWriteId?: string | null;
+}
+
+export interface SaveClipImageInput {
+  imageBase64: string;
+  prefix?: string | null;
+}
+
+export interface SaveClipImageResult {
+  filePath: string;
+}
+
+export type ZoteroPendingWriteType = "annotation" | "note" | "delete_annotation";
 export type ZoteroPendingWriteStatus = "pending" | "synced" | "failed" | "cancelled";
 
 export interface ZoteroPendingWrite {
@@ -837,6 +936,7 @@ export interface ZoteroMessage {
   content: string;
   quotedText: string | null;
   quotedPage: number | null;
+  quotedImagePath?: string | null;
   usage: CodexUsage | null;
   createdAt: string;
 }
@@ -857,6 +957,7 @@ export interface PaperChatInput {
   message: string;
   quotedText?: string | null;
   quotedPage?: number | null;
+  quotedImageBase64?: string | null;
   useMcp?: boolean;
   model?: string | null;
   provider?: AiProviderMode | string | null;
@@ -874,9 +975,16 @@ export interface CodexQuickPromptInput {
 }
 
 // ============================================================
-// Module 5: Lab SOPs & Experiment Logs
+// Module 5: Lab SOPs, Experiment Logs & Daily Notes
 // ============================================================
 export type LabCategory = "wet" | "dry";
+
+export interface LabSopSeedReport {
+  inserted: number;
+  skipped: number;
+  total: number;
+  insertedTitles: string[];
+}
 
 export interface LabSopStep {
   step: number;
@@ -957,4 +1065,32 @@ export interface LabLogInput {
   conclusions?: string;
   nextActions?: string;
   linkedTimelineId?: string | null;
+}
+
+export type LabMentionKind = "log" | "sop";
+
+export interface LabMentionRef {
+  kind: LabMentionKind | string;
+  id: string;
+  title: string;
+}
+
+export interface LabDailyNote {
+  id: string;
+  date: string; // YYYY-MM-DD
+  content: string;
+  mentions: LabMentionRef[];
+  researchLine: string;
+  moodTag: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LabDailyNoteInput {
+  id?: string | null;
+  date: string; // YYYY-MM-DD
+  content: string;
+  mentions?: LabMentionRef[];
+  researchLine?: string;
+  moodTag?: string;
 }

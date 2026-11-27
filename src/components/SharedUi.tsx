@@ -15,6 +15,9 @@ export interface PageNavContext {
   zoteroItemKey?: string;
   ideaId?: string;
   sopId?: string;
+  labTab?: "daily" | "library";
+  labDate?: string;
+  logId?: string;
 }
 
 export interface PageProps {

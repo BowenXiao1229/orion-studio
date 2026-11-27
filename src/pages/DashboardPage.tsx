@@ -10,6 +10,7 @@ import {
   Copy,
   Edit3,
   FlaskConical,
+  GitBranch,
   Globe,
   Lightbulb,
   Loader2,
@@ -29,6 +30,7 @@ import type {
   CodexUsage,
   DashboardOverview,
   LabLogStatus,
+  ResearchTopic,
   TimelineEventType,
   ZoteroStatus,
 } from "../types/orion";
@@ -44,6 +46,7 @@ import {
   listenCodexEvent,
   settingsGetAll,
   settingsUpdate,
+  topicList,
   zoteroGetStatus,
 } from "../lib/tauri";
 import {
@@ -60,7 +63,14 @@ import {
 } from "../components/SharedUi";
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
-import { AnimatedNumber, StaggerGrid, StaggerItem } from "../components/Motion";
+import {
+  AnimatedNumber,
+  AnimatedProgressBar,
+  PulseDot,
+  RevealBox,
+  StaggerGrid,
+  StaggerItem,
+} from "../components/Motion";
 import { useToast } from "../components/ToastContext";
 
 function formatTodayCn(): string {
@@ -99,6 +109,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
 
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
+  const [topics, setTopics] = useState<ResearchTopic[]>([]);
   const [zoteroStatus, setZoteroStatus] = useState<ZoteroStatus | null>(null);
   const [aiStatus, setAiStatus] = useState<AiProviderStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -138,11 +149,12 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     }
     if (!silent) setLoading(true);
     setLoadError(null);
-    const [ovRes, zotRes, aiRes, setRes] = await Promise.allSettled([
+    const [ovRes, zotRes, aiRes, setRes, topRes] = await Promise.allSettled([
       dashboardGetOverview(),
       zoteroGetStatus(),
       aiGetStatus(),
       settingsGetAll(),
+      topicList(),
     ]);
     if (ovRes.status === "fulfilled") {
       setOverview(ovRes.value);
@@ -166,6 +178,9 @@ export default function DashboardPage({ onNavigate }: PageProps) {
         setActiveModel(fallbackModel || "");
       }
     }
+    if (topRes.status === "fulfilled") {
+      setTopics(topRes.value);
+    }
     setLoading(false);
   }, []);
 
@@ -175,10 +190,12 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     window.addEventListener("orion:idea-created", onRefresh);
     window.addEventListener("orion:settings-updated", onRefresh);
     window.addEventListener("orion:ai-updated", onRefresh);
+    window.addEventListener("orion:research-lines-updated", onRefresh);
     return () => {
       window.removeEventListener("orion:idea-created", onRefresh);
       window.removeEventListener("orion:settings-updated", onRefresh);
       window.removeEventListener("orion:ai-updated", onRefresh);
+      window.removeEventListener("orion:research-lines-updated", onRefresh);
     };
   }, [loadAll]);
 
@@ -202,7 +219,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
           setBriefStatusText(ev.status);
         } else if (ev.kind === "thinking") {
           setBriefStatusText(
-            ev.text ? `思考：${ev.text.slice(0, 60)}` : "Codex 正在分析科研进展...",
+            ev.text ? `思考：${ev.text.slice(0, 60)}` : "AI 正在分析进展...",
           );
         } else if (ev.kind === "tool_start") {
           setBriefStatusText(`调用工具：${ev.toolName || "检索"}...`);
@@ -237,7 +254,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
         if (payload.cancelled) {
           setBriefStatusText("已停止生成");
         } else {
-          setBriefError(payload.message || "Codex 简报生成失败");
+          setBriefError(payload.message || "简报生成失败");
           setBriefStatusText("");
         }
       }),
@@ -316,7 +333,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
 
   const handleGenerateBrief = async () => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以调用本地 Codex CLI");
+      toast.warning("请在桌面端运行以调用 AI 引擎");
       return;
     }
     const sessionKey = `dashboard:brief:${Date.now()}`;
@@ -326,7 +343,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     setBriefError(null);
     setBriefUsage(null);
     setBriefStatusText(
-      activeModel ? `正在调用 ${activeModel} 生成科研简报...` : "正在启动本地 Codex CLI...",
+      activeModel ? `正在调用 ${activeModel} 生成简报...` : "正在启动 AI 引擎...",
     );
     setBriefRunning(true);
 
@@ -388,7 +405,7 @@ ${logsSummary}`;
       });
       setBriefRunId(handle.runId);
       briefRunIdRef.current = handle.runId;
-      setBriefStatusText("Codex 正在研判科研态势...");
+      setBriefStatusText("正在生成简报...");
     } catch (err) {
       setBriefRunning(false);
       setBriefError(getErrorMessage(err));
@@ -667,6 +684,16 @@ ${logsSummary}`;
               </Badge>
             )}
 
+            <Badge
+              variant="accent"
+              size="sm"
+              onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+              title="管理研究线与课题关键词"
+            >
+              <GitBranch className="h-3 w-3" />
+              研究线 <AnimatedNumber value={topics.length} /> 条
+            </Badge>
+
             <AiModelSelector
               variant="inline"
               value={activeModel || aiStatus?.activeModel || ""}
@@ -709,7 +736,7 @@ ${logsSummary}`;
             ) : (
               <Sparkles className="h-3.5 w-3.5" />
             )}
-            Codex 科研简报
+            科研简报
           </button>
           <button
             type="button"
@@ -938,7 +965,6 @@ ${logsSummary}`;
                 compact
                 icon={<Radar className="h-5 w-5" />}
                 title="暂无近期学者文献"
-                description="前往「学者追踪」添加关注学者并执行 PubMed / OpenAlex 或 Codex 巡检，系统将自动匹配您的课题关键词。"
                 action={
                   <button
                     type="button"
@@ -1041,7 +1067,6 @@ ${logsSummary}`;
                 compact
                 icon={<CalendarClock className="h-5 w-5" />}
                 title="未来 30 天暂无待办节点"
-                description="在「时间轴」添加实验冻结、投稿目标或组会汇报节点，保持清晰节奏。"
                 action={
                   <button
                     type="button"
@@ -1088,18 +1113,11 @@ ${logsSummary}`;
 
                       <div className="flex shrink-0 items-center gap-3">
                         <div className="hidden w-20 items-center gap-1.5 sm:flex">
-                          <div
-                            className="h-1.5 flex-1 overflow-hidden rounded-full"
-                            style={{ backgroundColor: "var(--bg-hover)" }}
-                          >
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `${Math.min(100, Math.max(0, ev.progress))}%`,
-                                backgroundColor: EVENT_TYPE_COLOR[ev.eventType],
-                              }}
-                            />
-                          </div>
+                          <AnimatedProgressBar
+                            value={ev.progress}
+                            className="h-1.5 flex-1 rounded-full"
+                            barStyle={{ backgroundColor: EVENT_TYPE_COLOR[ev.eventType] }}
+                          />
                           <span
                             className="tabular-nums text-[11px]"
                             style={{ color: "var(--text-muted)" }}
@@ -1130,20 +1148,40 @@ ${logsSummary}`;
 
           {/* Research Line Distribution Overview */}
           <section className="orion-card p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                研究线分布概览
-              </h2>
-              <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                按课题统计 Idea / 时间轴 / 实验记录
-              </span>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  研究线分布
+                </h2>
+                <Badge variant="muted" size="xs">
+                  <AnimatedNumber value={topics.length} /> 条
+                </Badge>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+                className="inline-flex items-center gap-1 text-[12px] font-medium transition-opacity hover:opacity-80"
+                style={{ color: "var(--accent)" }}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                管理研究线
+              </button>
             </div>
 
             {!overview || overview.researchLineStats.length === 0 ? (
               <EmptyState
                 compact
-                title="暂无研究线统计数据"
-                description="当您为 Idea、时间节点或实验记录填写「研究线」后，这里会自动呈现各课题投入分布。"
+                icon={<GitBranch className="h-5 w-5" />}
+                title="暂无研究线统计"
+                action={
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+                    className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
+                  >
+                    配置研究线
+                  </button>
+                }
               />
             ) : (
               <div>
@@ -1198,18 +1236,24 @@ ${logsSummary}`;
               <div className="flex items-center gap-2">
                 <input
                   type="text"
+                  list="dashboard-research-lines"
                   value={quickLine}
                   onChange={(e) => setQuickLine(e.target.value)}
                   placeholder="研究线（可选）"
                   className="orion-input w-44 px-2.5 py-1 text-[12px]"
                 />
+                <datalist id="dashboard-research-lines">
+                  {topics.map((t) => (
+                    <option key={t.id} value={t.name} />
+                  ))}
+                </datalist>
                 <button
                   type="button"
                   onClick={() => onNavigate("ideas")}
                   className="ml-auto inline-flex items-center gap-1 text-[12px] hover:underline"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  进入 Idea 灵感库
+                  进入 Idea 库
                   <ArrowRight className="h-3 w-3" />
                 </button>
               </div>
@@ -1242,15 +1286,14 @@ ${logsSummary}`;
               <EmptyState
                 compact
                 icon={<FlaskConical className="h-5 w-5" />}
-                title="暂无实验执行记录"
-                description="在「实验中心」基于湿/干实验 SOP 启动一条实验记录，实时勾选步骤并沉淀结论。"
+                title="暂无近期实验记录"
                 action={
                   <button
                     type="button"
-                    onClick={() => onNavigate("lab")}
+                    onClick={() => onNavigate("lab", { labTab: "daily" })}
                     className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
                   >
-                    打开实验中心
+                    记录今日实验
                   </button>
                 }
               />
@@ -1266,7 +1309,13 @@ ${logsSummary}`;
                     <button
                       key={log.id}
                       type="button"
-                      onClick={() => onNavigate("lab", { sopId: log.sopId ?? undefined })}
+                      onClick={() =>
+                        onNavigate("lab", {
+                          labTab: "daily",
+                          labDate: log.date,
+                          logId: log.id,
+                        })
+                      }
                       className="orion-elevated orion-card-hover flex w-full flex-col gap-1 p-3 text-left"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1314,8 +1363,9 @@ ${logsSummary}`;
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4" style={{ color: "var(--accent)" }} />
                 <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Codex 科研简报
+                  科研简报
                 </h2>
+                {briefRunning && <PulseDot color="var(--accent)" size={6} />}
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -1394,7 +1444,7 @@ ${logsSummary}`;
               </div>
             )}
 
-            {briefMarkdown ? (
+            <RevealBox show={Boolean(briefMarkdown)}>
               <div
                 className="max-h-[340px] overflow-y-auto rounded-lg p-3"
                 style={{
@@ -1404,7 +1454,8 @@ ${logsSummary}`;
               >
                 <MarkdownView content={briefMarkdown} />
               </div>
-            ) : (
+            </RevealBox>
+            {!briefMarkdown && (
               <div
                 className="rounded-lg px-3.5 py-5 text-center"
                 style={{
@@ -1412,8 +1463,8 @@ ${logsSummary}`;
                   border: "1px dashed var(--border-strong)",
                 }}
               >
-                <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                  一键调用当前 AI 引擎（{activeModel || aiStatus?.activeModel || "GPT / API"}），综合当前 30 天节点、未读高相关文献与待处理 Idea，生成今日科研推进建议。
+                <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  点击「生成简报」，汇总近期节点、文献与实验动态。
                 </p>
                 {briefSessionKey && briefRunning && (
                   <p className="mt-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -1432,7 +1483,6 @@ ${logsSummary}`;
         onClose={() => setQuickLoginOpen(false)}
         size="md"
         title="登录 GPT / Codex 引擎"
-        subtitle="应用内直接完成 ChatGPT OAuth / 设备码登录，或一键切换至自定义 OpenAI 兼容 API"
       >
         <CodexLoginPanel
           compact

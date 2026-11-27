@@ -545,7 +545,7 @@ export function CustomApiConfigPanel({
             手动填写模型名称 (Model ID) *
           </label>
           <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            支持任意接口模型名，无需依赖 /models 列表
+            支持任意模型名
           </span>
         </div>
 

@@ -12,6 +12,8 @@ pub mod oa_pdf;
 pub mod openalex;
 pub mod patrol_engine;
 pub mod pubmed;
+pub mod scholar_ai;
+pub mod scholar_avatar;
 pub mod state;
 pub mod tray;
 pub mod zotero_commands;
@@ -47,11 +49,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             health_check,
             tray::app_quit,
-            // Dashboard & Settings (3)
+            // Dashboard & Settings (4)
             core_commands::dashboard::dashboard_get_overview,
             core_commands::settings::settings_get_all,
             core_commands::settings::settings_update,
-            // Scholars, Topics & OpenAlex/PubMed Patrol (13)
+            core_commands::settings::topic_rename_references,
+            // Scholars, Topics, AI Search, Avatars & Patrol (17)
             core_commands::scholars::scholar_list,
             core_commands::scholars::scholar_upsert,
             core_commands::scholars::scholar_delete,
@@ -61,10 +64,14 @@ pub fn run() {
             core_commands::scholars::scholar_list_papers,
             core_commands::scholars::scholar_capture_paper,
             core_commands::scholars::scholar_update_paper_flags,
+            core_commands::scholars::scholar_batch_update_paper_flags,
             core_commands::scholars::topic_list,
             core_commands::scholars::topic_upsert,
             core_commands::scholars::topic_delete,
             core_commands::scholars::patrol_list_runs,
+            scholar_ai::scholar_ai_search,
+            scholar_avatar::scholar_resolve_avatar,
+            scholar_avatar::scholar_set_avatar,
             // Idea Vault (4)
             core_commands::ideas::idea_list,
             core_commands::ideas::idea_create,
@@ -74,7 +81,7 @@ pub fn run() {
             core_commands::timeline::timeline_list,
             core_commands::timeline::timeline_upsert,
             core_commands::timeline::timeline_delete,
-            // Lab SOPs & Experiment Logs (8)
+            // Lab SOPs, Experiment Logs & Daily Notes (11)
             core_commands::lab::lab_sop_list,
             core_commands::lab::lab_sop_upsert,
             core_commands::lab::lab_sop_delete,
@@ -83,7 +90,10 @@ pub fn run() {
             core_commands::lab::lab_log_list,
             core_commands::lab::lab_log_upsert,
             core_commands::lab::lab_log_delete,
-            // Zotero 7 Reader & Safe Write-Back (11)
+            core_commands::lab::lab_daily_note_list,
+            core_commands::lab::lab_daily_note_upsert,
+            core_commands::lab::lab_daily_note_delete,
+            // Zotero 7 Reader & Safe Write-Back (13)
             zotero_commands::zotero_get_status,
             zotero_commands::zotero_list_collections,
             zotero_commands::zotero_list_items,
@@ -91,6 +101,8 @@ pub fn run() {
             zotero_commands::zotero_read_pdf_base64,
             zotero_commands::zotero_create_annotation,
             zotero_commands::zotero_update_annotation,
+            zotero_commands::zotero_delete_annotation,
+            zotero_commands::zotero_save_clip_image,
             zotero_commands::zotero_delete_pending_write,
             zotero_commands::zotero_create_note,
             zotero_commands::zotero_list_pending_writes,

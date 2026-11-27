@@ -6,13 +6,15 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use rusqlite::{params, Connection, OpenFlags};
+use uuid::Uuid;
 
 use crate::db;
 use crate::state::AppState;
 use crate::zotero_models::{
-    PendingAnnotationPayload, PendingNotePayload, ZoteroAnnotation, ZoteroAnnotationPosition,
+    PendingAnnotationPayload, PendingDeleteAnnotationPayload, PendingNotePayload,
+    SaveClipImageInput, SaveClipImageResult, ZoteroAnnotation, ZoteroAnnotationPosition,
     ZoteroAttachment, ZoteroCollection, ZoteroItemDetail, ZoteroItemFilter, ZoteroItemSummary,
-    ZoteroNote, ZoteroPendingWrite, ZoteroStatus,
+    ZoteroNote, ZoteroPendingWrite, ZoteroPendingWriteType, ZoteroStatus,
 };
 
 #[cfg(windows)]
@@ -538,9 +540,11 @@ pub async fn list_items(
         let mut map: HashMap<String, (i64, i64, i64)> = HashMap::new();
         for pw in pending {
             let entry = map.entry(pw.target_item_key).or_insert((0, 0, 0));
-            if pw.write_type == "annotation" {
+            if pw.write_type == ZoteroPendingWriteType::Annotation.as_str() {
                 entry.0 += 1;
-            } else if pw.write_type == "note" {
+            } else if pw.write_type == ZoteroPendingWriteType::DeleteAnnotation.as_str() {
+                entry.0 -= 1;
+            } else if pw.write_type == ZoteroPendingWriteType::Note.as_str() {
                 entry.1 += 1;
             }
             entry.2 += 1;
@@ -801,8 +805,8 @@ pub async fn list_items(
             date_modified,
             primary_pdf_key,
             primary_pdf_file_path,
-            annotation_count: annotation_count + p_ann,
-            note_count: note_count + p_note,
+            annotation_count: (annotation_count + p_ann).max(0),
+            note_count: (note_count + p_note).max(0),
             pending_writes_count: p_total,
         });
     }
@@ -955,6 +959,13 @@ pub async fn get_item_detail(state: &AppState, item_key: &str) -> Result<ZoteroI
     }
 
     // 3. Load all annotations across all PDF attachments of this paper
+    let pending_deleted_keys: HashSet<String> = pending_writes
+        .iter()
+        .filter(|pw| pw.write_type == ZoteroPendingWriteType::DeleteAnnotation.as_str())
+        .filter_map(|pw| serde_json::from_str::<PendingDeleteAnnotationPayload>(&pw.payload_json).ok())
+        .map(|p| p.key)
+        .collect();
+
     let mut annotations = Vec::new();
     {
         let mut stmt = conn.prepare(
@@ -1015,7 +1026,10 @@ pub async fn get_item_detail(state: &AppState, item_key: &str) -> Result<ZoteroI
             })
         })?;
         for r in rows {
-            annotations.push(r?);
+            let ann = r?;
+            if !pending_deleted_keys.contains(&ann.key) {
+                annotations.push(ann);
+            }
         }
     }
 
@@ -1185,6 +1199,100 @@ pub async fn load_paper_fulltext_for_codex(
     read_fulltext_cache(&zotero_dir, attachment_key, max_chars)
 }
 
+/// Decodes a base64 or `data:image/...;base64,...` image string and validates magic bytes.
+pub fn decode_clip_image_base64(raw: &str) -> Result<(Vec<u8>, &'static str, &'static str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("图像数据不能为空"));
+    }
+
+    let (hint_mime, b64_part) = if let Some(rest) = trimmed.strip_prefix("data:") {
+        let Some((header, data)) = rest.split_once(',') else {
+            return Err(anyhow!("无效的 data URL 格式"));
+        };
+        let mime = header.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        (Some(mime), data.trim())
+    } else {
+        (None, trimmed)
+    };
+
+    let cleaned: String = b64_part.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&cleaned)
+        .context("解码框选截图 Base64 失败")?;
+
+    if bytes.len() < 16 {
+        return Err(anyhow!("截图数据过小，无法保存"));
+    }
+    if bytes.len() > 15 * 1024 * 1024 {
+        return Err(anyhow!("截图体积超过 15MB 限制"));
+    }
+
+    let (ext, mime) = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        ("png", "image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        ("jpg", "image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        ("webp", "image/webp")
+    } else {
+        match hint_mime.as_deref() {
+            Some("image/jpeg") | Some("image/jpg") => ("jpg", "image/jpeg"),
+            Some("image/webp") => ("webp", "image/webp"),
+            Some("image/png") => ("png", "image/png"),
+            _ => return Err(anyhow!("不支持的图像格式，仅支持 PNG/JPEG/WebP")),
+        }
+    };
+
+    Ok((bytes, ext, mime))
+}
+
+pub fn save_clip_image_to_dir(
+    clips_dir: &Path,
+    image_base64: &str,
+    prefix: Option<&str>,
+) -> Result<(PathBuf, &'static str)> {
+    let (bytes, ext, mime) = decode_clip_image_base64(image_base64)?;
+    fs::create_dir_all(clips_dir)
+        .with_context(|| format!("创建截图目录失败: {}", clips_dir.display()))?;
+
+    let safe_prefix: String = prefix
+        .unwrap_or("clip")
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(24)
+        .collect();
+    let final_prefix = if safe_prefix.is_empty() {
+        "clip".to_string()
+    } else {
+        safe_prefix
+    };
+
+    let filename = format!("{}_{}.{}", final_prefix, Uuid::new_v4(), ext);
+    let file_path = clips_dir.join(filename);
+    fs::write(&file_path, &bytes)
+        .with_context(|| format!("写入框选截图失败: {}", file_path.display()))?;
+    Ok((file_path, mime))
+}
+
+pub fn resolve_media_clips_dir(state: &AppState) -> PathBuf {
+    state
+        .db_path
+        .parent()
+        .map(|p| p.join("media").join("clips"))
+        .unwrap_or_else(|| state.cache_dir.join("clips"))
+}
+
+/// Persists a cropped PDF region PNG/JPEG into persistent `<data_dir>/media/clips/`.
+pub fn save_clip_image(state: &AppState, input: SaveClipImageInput) -> Result<SaveClipImageResult> {
+    let clips_dir = resolve_media_clips_dir(state);
+    let (file_path, _) =
+        save_clip_image_to_dir(&clips_dir, &input.image_base64, input.prefix.as_deref())?;
+    Ok(SaveClipImageResult {
+        file_path: file_path.to_string_lossy().into_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,5 +1314,24 @@ mod tests {
         assert_eq!(annotation_type_str_to_int("highlight"), 1);
         assert_eq!(annotation_type_str_to_int("underline"), 5);
         assert_eq!(annotation_type_str_to_int("note"), 2);
+    }
+
+    #[test]
+    fn test_save_clip_image_valid_and_invalid() {
+        // Minimal valid 1x1 transparent PNG
+        let png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let dir = std::env::temp_dir().join(format!("orion_clip_test_{}", Uuid::new_v4()));
+        let (path, mime) = save_clip_image_to_dir(&dir, png_b64, Some("pdf_p1")).unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(path.exists());
+        assert!(path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap()
+            .starts_with("pdf_p1_"));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(decode_clip_image_base64("").is_err());
+        assert!(decode_clip_image_base64("not-base64!!!").is_err());
     }
 }

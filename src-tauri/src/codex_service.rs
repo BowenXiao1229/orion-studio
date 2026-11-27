@@ -139,7 +139,11 @@ impl CodexRunError {
 // ============================================================
 
 pub fn build_codex_args(req: &CodexExecRequest) -> Vec<String> {
-    let mut args = Vec::with_capacity(28);
+    build_codex_args_with_images(req, &[])
+}
+
+pub fn build_codex_args_with_images(req: &CodexExecRequest, image_paths: &[PathBuf]) -> Vec<String> {
+    let mut args = Vec::with_capacity(28 + image_paths.len() * 2);
 
     // Mandatory global flags MUST precede `exec`
     args.push("-a".to_string());
@@ -176,6 +180,11 @@ pub fn build_codex_args(req: &CodexExecRequest) -> Vec<String> {
         if !req.model.trim().is_empty() {
             args.push("-m".to_string());
             args.push(req.model.trim().to_string());
+        }
+
+        for img_path in image_paths {
+            args.push("-i".to_string());
+            args.push(img_path.to_string_lossy().into_owned());
         }
 
         args.push("--skip-git-repo-check".to_string());
@@ -218,6 +227,11 @@ pub fn build_codex_args(req: &CodexExecRequest) -> Vec<String> {
         if let Some(ref schema_path) = req.output_schema_path {
             args.push("--output-schema".to_string());
             args.push(schema_path.to_string_lossy().into_owned());
+        }
+
+        for img_path in image_paths {
+            args.push("-i".to_string());
+            args.push(img_path.to_string_lossy().into_owned());
         }
 
         args.push("--json".to_string());
@@ -1145,8 +1159,17 @@ pub async fn execute_codex_streaming(
     active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
     req: CodexExecRequest,
 ) -> std::result::Result<CodexRunOutcome, CodexRunError> {
+    execute_codex_streaming_with_images(app, active_runs, req, Vec::new()).await
+}
+
+pub async fn execute_codex_streaming_with_images(
+    app: &AppHandle,
+    active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
+    req: CodexExecRequest,
+    image_paths: Vec<PathBuf>,
+) -> std::result::Result<CodexRunOutcome, CodexRunError> {
     let started = Instant::now();
-    let args = build_codex_args(&req);
+    let args = build_codex_args_with_images(&req, &image_paths);
 
     let mut cmd = Command::new(&req.binary_path);
     cmd.args(&args)

@@ -124,6 +124,7 @@ fn build_turn1_paper_prompt(
     user_message: &str,
     quoted_text: Option<&str>,
     quoted_page: Option<i64>,
+    has_quoted_image: bool,
 ) -> String {
     let mut p = build_paper_system_context(detail, fulltext);
     if !recent_history.is_empty() {
@@ -139,6 +140,7 @@ fn build_turn1_paper_prompt(
         user_message,
         quoted_text,
         quoted_page,
+        has_quoted_image,
     ));
     p
 }
@@ -147,14 +149,28 @@ fn build_followup_paper_prompt(
     user_message: &str,
     quoted_text: Option<&str>,
     quoted_page: Option<i64>,
+    has_quoted_image: bool,
 ) -> String {
     let mut p = String::new();
-    if let Some(qt) = quoted_text.filter(|s| !s.trim().is_empty()) {
+    if has_quoted_image {
         if let Some(pg) = quoted_page {
+            p.push_str(&format!(
+                "[附图：PDF 第 {pg} 页鼠标框选区域图像（已通过图片附件提供，请仔细查看附图并结合论文上下文回答）]\n"
+            ));
+        } else {
+            p.push_str("[附图：PDF 鼠标框选区域图像（已通过图片附件提供，请仔细查看附图并结合论文上下文回答）]\n");
+        }
+    }
+    if let Some(qt) = quoted_text.filter(|s| !s.trim().is_empty()) {
+        if has_quoted_image {
+            p.push_str(&format!("[框选区域提取文字参考]:\n\"{}\"\n\n", qt.trim()));
+        } else if let Some(pg) = quoted_page {
             p.push_str(&format!("[引用 PDF 第 {pg} 页原文]:\n\"{}\"\n\n", qt.trim()));
         } else {
             p.push_str(&format!("[引用原文]:\n\"{}\"\n\n", qt.trim()));
         }
+    } else if has_quoted_image {
+        p.push('\n');
     }
     p.push_str(user_message.trim());
     p
@@ -169,6 +185,7 @@ fn build_paper_chat_messages(
     user_message: &str,
     quoted_text: Option<&str>,
     quoted_page: Option<i64>,
+    has_quoted_image: bool,
 ) -> Vec<ChatMessage> {
     let mut msgs = Vec::with_capacity(prior_messages.len() + 2);
     let system_text = match detail {
@@ -196,7 +213,12 @@ fn build_paper_chat_messages(
 
     msgs.push(ChatMessage {
         role: "user".to_string(),
-        content: build_followup_paper_prompt(user_message, quoted_text, quoted_page),
+        content: build_followup_paper_prompt(
+            user_message,
+            quoted_text,
+            quoted_page,
+            has_quoted_image,
+        ),
     });
     msgs
 }
@@ -581,7 +603,7 @@ pub fn codex_get_paper_session(
 
     let mut stmt = conn
         .prepare(
-            "SELECT id, session_id, role, content, quoted_text, quoted_page, usage_json, created_at
+            "SELECT id, session_id, role, content, quoted_text, quoted_page, quoted_image_path, usage_json, created_at
              FROM zotero_messages
              WHERE session_id = ?1
              ORDER BY created_at ASC",
@@ -590,7 +612,7 @@ pub fn codex_get_paper_session(
 
     let rows = stmt
         .query_map(params![&session_id], |r| {
-            let usage_raw: Option<String> = r.get(6)?;
+            let usage_raw: Option<String> = r.get(7)?;
             let usage: Option<CodexUsage> = usage_raw
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok());
@@ -601,8 +623,9 @@ pub fn codex_get_paper_session(
                 content: r.get(3)?,
                 quoted_text: r.get(4)?,
                 quoted_page: r.get(5)?,
+                quoted_image_path: r.get(6)?,
                 usage,
-                created_at: r.get(7)?,
+                created_at: r.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -644,9 +667,48 @@ pub async fn codex_send_paper_message(
     state: State<'_, AppState>,
     payload: PaperChatInput,
 ) -> Result<CodexRunHandle, String> {
-    if payload.message.trim().is_empty() {
-        return Err("提问内容不能为空".to_string());
-    }
+    let raw_image = payload
+        .quoted_image_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let effective_message = if payload.message.trim().is_empty() {
+        if raw_image.is_some() {
+            "请结合论文上下文解读这张框选区域的内容。".to_string()
+        } else {
+            return Err("提问内容不能为空".to_string());
+        }
+    } else {
+        payload.message.trim().to_string()
+    };
+
+    // Persist cropped PDF region image to disk if attached, and build vision data URL for Custom API
+    let (saved_image_path, image_paths, image_data_urls): (
+        Option<String>,
+        Vec<PathBuf>,
+        Vec<String>,
+    ) = match raw_image {
+        Some(img_b64) => {
+            let clips_dir = zotero_service::resolve_media_clips_dir(&state);
+            let (path, mime) = zotero_service::save_clip_image_to_dir(
+                &clips_dir,
+                img_b64,
+                Some("chat"),
+            )
+            .map_err(|e| e.to_string())?;
+            let data_url = if img_b64.starts_with("data:image/") {
+                img_b64.to_string()
+            } else {
+                let compact: String = img_b64.chars().filter(|c| !c.is_whitespace()).collect();
+                format!("data:{mime};base64,{compact}")
+            };
+            let path_str = path.to_string_lossy().into_owned();
+            (Some(path_str), vec![path], vec![data_url])
+        }
+        None => (None, Vec::new(), Vec::new()),
+    };
+    let has_quoted_image = !image_paths.is_empty();
 
     let (settings, custom_api_key) = {
         let conn = state.lock_db().map_err(|e| e.to_string())?;
@@ -770,14 +832,15 @@ pub async fn codex_send_paper_message(
         let msg_id = Uuid::new_v4().to_string();
         conn.execute(
             "INSERT INTO zotero_messages (
-               id, session_id, role, content, quoted_text, quoted_page, usage_json, created_at
-             ) VALUES (?1, ?2, 'user', ?3, ?4, ?5, NULL, ?6)",
+               id, session_id, role, content, quoted_text, quoted_page, quoted_image_path, usage_json, created_at
+             ) VALUES (?1, ?2, 'user', ?3, ?4, ?5, ?6, NULL, ?7)",
             params![
                 &msg_id,
                 &sid,
-                payload.message.trim(),
+                &effective_message,
                 payload.quoted_text.as_deref(),
                 payload.quoted_page,
+                saved_image_path.as_deref(),
                 &now
             ],
         )
@@ -808,9 +871,10 @@ pub async fn codex_send_paper_message(
                 paper_detail.as_ref(),
                 fulltext.as_deref(),
                 &prior_messages,
-                &payload.message,
+                &effective_message,
                 payload.quoted_text.as_deref(),
                 payload.quoted_page,
+                has_quoted_image,
             );
             let req = CustomApiChatRequest {
                 run_id: run_id_clone.clone(),
@@ -823,7 +887,13 @@ pub async fn codex_send_paper_message(
                 json_mode: false,
                 timeout_secs: 300,
             };
-            custom_api::execute_custom_api_streaming(&app_clone, active_runs, req).await
+            custom_api::execute_custom_api_streaming_with_images(
+                &app_clone,
+                active_runs,
+                req,
+                image_data_urls,
+            )
+            .await
         } else {
             let recent_for_codex: Vec<(String, String)> = prior_messages
                 .iter()
@@ -837,24 +907,27 @@ pub async fn codex_send_paper_message(
 
             let initial_prompt = if existing_thread_id.is_some() {
                 build_followup_paper_prompt(
-                    &payload.message,
+                    &effective_message,
                     payload.quoted_text.as_deref(),
                     payload.quoted_page,
+                    has_quoted_image,
                 )
             } else if let Some(ref detail) = paper_detail {
                 build_turn1_paper_prompt(
                     detail,
                     fulltext.as_deref(),
                     &recent_for_codex,
-                    &payload.message,
+                    &effective_message,
                     payload.quoted_text.as_deref(),
                     payload.quoted_page,
+                    has_quoted_image,
                 )
             } else {
                 build_followup_paper_prompt(
-                    &payload.message,
+                    &effective_message,
                     payload.quoted_text.as_deref(),
                     payload.quoted_page,
+                    has_quoted_image,
                 )
             };
 
@@ -874,8 +947,13 @@ pub async fn codex_send_paper_message(
                 timeout_secs: 300,
             };
 
-            let mut res =
-                codex_service::execute_codex_streaming(&app_clone, active_runs.clone(), req).await;
+            let mut res = codex_service::execute_codex_streaming_with_images(
+                &app_clone,
+                active_runs.clone(),
+                req,
+                image_paths.clone(),
+            )
+            .await;
 
             let should_retry_turn1 = existing_thread_id.is_some()
                 && matches!(
@@ -912,15 +990,17 @@ pub async fn codex_send_paper_message(
                         detail,
                         fulltext.as_deref(),
                         &recent_for_codex,
-                        &payload.message,
+                        &effective_message,
                         payload.quoted_text.as_deref(),
                         payload.quoted_page,
+                        has_quoted_image,
                     )
                 } else {
                     build_followup_paper_prompt(
-                        &payload.message,
+                        &effective_message,
                         payload.quoted_text.as_deref(),
                         payload.quoted_page,
+                        has_quoted_image,
                     )
                 };
 
@@ -939,8 +1019,13 @@ pub async fn codex_send_paper_message(
                     output_schema_path: None,
                     timeout_secs: 300,
                 };
-                res = codex_service::execute_codex_streaming(&app_clone, active_runs, retry_req)
-                    .await;
+                res = codex_service::execute_codex_streaming_with_images(
+                    &app_clone,
+                    active_runs,
+                    retry_req,
+                    image_paths,
+                )
+                .await;
             }
             res
         };
@@ -1497,6 +1582,7 @@ mod tests {
             "消融实验结果如何？",
             Some("Table 3 shows a 2.4x speedup."),
             Some(7),
+            false,
         );
         assert_eq!(msgs.len(), 4);
         assert_eq!(msgs[0].role, "system");
@@ -1505,5 +1591,17 @@ mod tests {
         assert_eq!(msgs[3].role, "user");
         assert!(msgs[3].content.contains("第 7 页原文"));
         assert!(msgs[3].content.contains("消融实验结果如何？"));
+
+        let img_msgs = build_paper_chat_messages(
+            None,
+            None,
+            &history,
+            "解释图2",
+            None,
+            Some(4),
+            true,
+        );
+        assert!(img_msgs[3].content.contains("PDF 第 4 页鼠标框选区域图像"));
+        assert!(img_msgs[3].content.contains("解释图2"));
     }
 }

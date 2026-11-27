@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
 import {
   GlobalWorkerOptions,
   TextLayer,
@@ -17,6 +16,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Crop,
   ExternalLink,
   FileText,
   Highlighter,
@@ -44,37 +44,48 @@ import type {
 } from "../../types/orion";
 import {
   base64ToUint8Array,
-  ideaCreate,
   isTauriRuntime,
   openExternalUrl,
   scholarTranslateAbstract,
   zoteroCreateAnnotation,
   zoteroCreateNote,
+  zoteroDeleteAnnotation,
   zoteroDeletePendingWrite,
   zoteroReadPdfBase64,
+  zoteroSaveClipImage,
   zoteroUpdateAnnotation,
 } from "../../lib/tauri";
 import { renderMarkdownHtml, sanitizeHtml } from "../scholars/useOrionTheme";
-import { AnimatedNumber, ORION_SPRING_PILL } from "../Motion";
+import {
+  ActivePill,
+  AnimatePresence,
+  AnimatedNumber,
+  DocumentStage,
+  EASE_OUT_EXPO,
+  FloatingToolbar,
+  SPRING_SNAPPY,
+  SpringModal,
+  motion,
+} from "../Motion";
 import "./pdf-layer.css";
 
 function getSyncBadge(status: ZoteroSyncStatus): { label: string; shortLabel: string; cls: string } {
   if (status === "pending") {
     return {
-      label: "待回写队列",
-      shortLabel: "待回写",
+      label: "待写回",
+      shortLabel: "待写回",
       cls: "bg-amber-500/15 text-[var(--amber,#f59e0b)]",
     };
   }
   if (status === "unsynced_local") {
     return {
-      label: "已写入本地 Zotero",
-      shortLabel: "已写入本地",
+      label: "已写入本地",
+      shortLabel: "本地",
       cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
     };
   }
   return {
-    label: "已同步 Zotero",
+    label: "已同步",
     shortLabel: "已同步",
     cls: "bg-emerald-500/15 text-[var(--emerald,#10b981)]",
   };
@@ -83,8 +94,11 @@ function getSyncBadge(status: ZoteroSyncStatus): { label: string; shortLabel: st
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export interface PdfQuotePayload {
+  kind?: "text" | "region";
   text: string;
   page: number;
+  imageDataUrl?: string;
+  rect?: [number, number, number, number];
 }
 
 const ZOTERO_COLORS = [
@@ -95,13 +109,27 @@ const ZOTERO_COLORS = [
   { hex: "#a28ae5", name: "紫色" },
 ] as const;
 
+interface CssBox {
+  pageIndex: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 interface SelectionDraft {
+  kind: "text" | "region";
   pageIndex: number;
   pageHeightPt: number;
   text: string;
   rects: [number, number, number, number][];
+  imageDataUrl?: string;
+  imageWidthPx?: number;
+  imageHeightPx?: number;
+  boxCss?: CssBox;
   anchorX: number; // viewport client X
   anchorY: number; // viewport client Y
+  placement: "top" | "bottom";
 }
 
 interface PdfReaderPaneProps {
@@ -110,6 +138,12 @@ interface PdfReaderPaneProps {
   loadingDetail: boolean;
   onAskCodex: (quote: PdfQuotePayload) => void;
   onZoteroMutated: () => Promise<void>;
+  onAnnotationsChange?: (annotations: ZoteroAnnotation[]) => void;
+  onCurrentPageChange?: (page: number) => void;
+  onDeletingAnnotationChange?: (key: string | null) => void;
+  jumpToAnnotationRequest?: { key: string; nonce: number } | null;
+  editAnnotationRequest?: { key: string; nonce: number } | null;
+  deleteAnnotationRequest?: { key: string; nonce: number } | null;
 }
 
 function mergeLineRects(
@@ -137,15 +171,112 @@ function mergeLineRects(
   return merged;
 }
 
+function isDirectTextSpanTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.classList.contains("endOfContent")) return false;
+  if (!target.closest(".textLayer")) return false;
+  if (target.tagName === "SPAN" && target.childElementCount === 0) {
+    return (target.textContent?.trim().length ?? 0) > 0;
+  }
+  return false;
+}
+
+function extractTextInCssBox(pageEl: HTMLElement, box: CssBox): string {
+  const pageRect = pageEl.getBoundingClientRect();
+  const boxLeft = pageRect.left + box.left;
+  const boxTop = pageRect.top + box.top;
+  const boxRight = boxLeft + box.width;
+  const boxBottom = boxTop + box.height;
+
+  const spans = pageEl.querySelectorAll<HTMLSpanElement>(".textLayer span");
+  const hits: Array<{ top: number; left: number; text: string }> = [];
+
+  spans.forEach((sp) => {
+    if (sp.childElementCount > 0 || sp.classList.contains("endOfContent")) return;
+    const txt = sp.textContent?.trim();
+    if (!txt) return;
+    const r = sp.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+
+    const ix = Math.max(0, Math.min(r.right, boxRight) - Math.max(r.left, boxLeft));
+    const iy = Math.max(0, Math.min(r.bottom, boxBottom) - Math.max(r.top, boxTop));
+    const overlapArea = ix * iy;
+    const spanArea = r.width * r.height;
+    if (overlapArea > 0 && overlapArea / spanArea >= 0.25) {
+      hits.push({ top: r.top, left: r.left, text: txt });
+    }
+  });
+
+  hits.sort((a, b) => (Math.abs(a.top - b.top) > 5 ? a.top - b.top : a.left - b.left));
+  return hits
+    .map((h) => h.text)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 1200);
+}
+
+function cropCanvasRegion(
+  sourceCanvas: HTMLCanvasElement,
+  pageCssWidth: number,
+  pageCssHeight: number,
+  box: CssBox,
+): { dataUrl: string; widthPx: number; heightPx: number } | null {
+  if (pageCssWidth <= 0 || pageCssHeight <= 0 || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) {
+    return null;
+  }
+  const scaleX = sourceCanvas.width / pageCssWidth;
+  const scaleY = sourceCanvas.height / pageCssHeight;
+
+  const sx = Math.max(0, Math.floor(box.left * scaleX));
+  const sy = Math.max(0, Math.floor(box.top * scaleY));
+  const sw = Math.min(sourceCanvas.width - sx, Math.max(2, Math.ceil(box.width * scaleX)));
+  const sh = Math.min(sourceCanvas.height - sy, Math.max(2, Math.ceil(box.height * scaleY)));
+  if (sw <= 1 || sh <= 1) return null;
+
+  const MAX_SIDE = 1600;
+  const ratio = Math.min(1, MAX_SIDE / Math.max(sw, sh));
+  const outW = Math.max(2, Math.round(sw * ratio));
+  const outH = Math.max(2, Math.round(sh * ratio));
+
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const ctx = outCanvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  let dataUrl = outCanvas.toDataURL("image/png");
+  // Fallback to high-quality JPEG if PNG exceeds ~1.4MB
+  if (dataUrl.length > 1_900_000) {
+    dataUrl = outCanvas.toDataURL("image/jpeg", 0.92);
+  }
+  return { dataUrl, widthPx: outW, heightPx: outH };
+}
+
 export function PdfReaderPane({
   detail,
   pendingWrites,
   loadingDetail,
   onAskCodex,
   onZoteroMutated,
+  onAnnotationsChange,
+  onCurrentPageChange,
+  onDeletingAnnotationChange,
+  jumpToAnnotationRequest,
+  editAnnotationRequest,
+  deleteAnnotationRequest,
 }: PdfReaderPaneProps) {
   const [viewMode, setViewMode] = useState<"pdf" | "notes">("pdf");
   const [selectedAttachmentKey, setSelectedAttachmentKey] = useState<string | null>(null);
+
+  // Track which paper key is currently loaded so same-paper mutations NEVER reset scroll/view
+  const prevItemKeyRef = useRef<string | null>(null);
 
   // PDF Document state
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -165,14 +296,22 @@ export function PdfReaderPane({
   const [matchCursor, setMatchCursor] = useState(0);
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
 
-  // Selection toolbar & Highlight popover state
+  // Selection toolbar (both text selection & direct box-selection)
   const [selectionDraft, setSelectionDraft] = useState<SelectionDraft | null>(null);
+  const [liveMarquee, setLiveMarquee] = useState<CssBox | null>(null);
   const [highlightColor, setHighlightColor] = useState<string>(ZOTERO_COLORS[0].hex);
   const [highlightComment, setHighlightComment] = useState("");
   const [savingAnnotation, setSavingAnnotation] = useState(false);
+  const [savingIdeaClip, setSavingIdeaClip] = useState(false);
+
+  // Active Highlight Popover Modal + Delete + Outline jump pulse
   const [activeAnnotation, setActiveAnnotation] = useState<ZoteroAnnotation | null>(null);
   const [editingComment, setEditingComment] = useState("");
+  const [editingColor, setEditingColor] = useState<string>(ZOTERO_COLORS[0].hex);
   const [updatingAnn, setUpdatingAnn] = useState(false);
+  const [deletingAnnKey, setDeletingAnnKey] = useState<string | null>(null);
+  const [focusedAnnKey, setFocusedAnnKey] = useState<string | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // New Note composer
@@ -195,6 +334,54 @@ export function PdfReaderPane({
   } | null>(null);
   const [copiedAbstractZhKey, setCopiedAbstractZhKey] = useState<string | null>(null);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const pageCanvasesRef = useRef<Map<number, HTMLCanvasElement>>(new Map());
+  const pageViewportsRef = useRef<Map<number, { viewport: PageViewport; heightPt: number }>>(
+    new Map(),
+  );
+  const suppressNextClickRef = useRef(false);
+
+  // Box-selection drag ref (avoids stale closures during window pointermove/up)
+  const boxDragRef = useRef<{
+    active: boolean;
+    dragging: boolean;
+    pageIndex: number;
+    pageEl: HTMLElement;
+    startClientX: number;
+    startClientY: number;
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  const updateLocalAnnotations = useCallback(
+    (updater: ZoteroAnnotation[] | ((prev: ZoteroAnnotation[]) => ZoteroAnnotation[])) => {
+      setLocalAnnotations((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        onAnnotationsChange?.(next);
+        return next;
+      });
+    },
+    [onAnnotationsChange],
+  );
+
+  useEffect(() => {
+    onCurrentPageChange?.(currentPage);
+  }, [currentPage, onCurrentPageChange]);
+
+  useEffect(() => {
+    onDeletingAnnotationChange?.(deletingAnnKey);
+  }, [deletingAnnKey, onDeletingAnnotationChange]);
+
   const handleTranslateZoteroAbstract = useCallback(async () => {
     if (!detail) return;
     const itemKey = detail.summary.key;
@@ -203,7 +390,7 @@ export function PdfReaderPane({
     if (!isTauriRuntime()) {
       setAbstractTranslateErr({
         itemKey,
-        message: "请在桌面端运行以调用本地 Codex GPT 翻译摘要",
+        message: "请在桌面端运行以翻译摘要",
       });
       return;
     }
@@ -247,19 +434,6 @@ export function PdfReaderPane({
     }
   }, []);
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
-  const pageViewportsRef = useRef<Map<number, { viewport: PageViewport; heightPt: number }>>(
-    new Map(),
-  );
-
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 3600);
-  }, []);
-
   const pdfAttachments = useMemo(() => {
     if (!detail) return [];
     return detail.attachments.filter(
@@ -269,33 +443,43 @@ export function PdfReaderPane({
     );
   }, [detail]);
 
-  // Sync local state when item detail changes
+  // Sync local state when item detail changes — NEVER reset PDF attachment / viewMode / scroll on same-paper refresh!
   useEffect(() => {
     if (!detail) {
+      prevItemKeyRef.current = null;
       setSelectedAttachmentKey(null);
-      setLocalAnnotations([]);
+      updateLocalAnnotations([]);
       setLocalNotes([]);
       setActiveAnnotation(null);
       setSelectionDraft(null);
       return;
     }
-    setLocalAnnotations(detail.annotations);
-    setLocalNotes(detail.notes);
-    setActiveAnnotation(null);
-    setSelectionDraft(null);
 
-    const primary =
-      pdfAttachments.find((a) => a.key === detail.summary.primaryPdfKey) ||
-      pdfAttachments.find((a) => a.existsOnDisk) ||
-      pdfAttachments[0] ||
-      null;
-    setSelectedAttachmentKey(primary?.key ?? null);
-    if (!primary) {
-      setViewMode("notes");
+    const isPaperChanged = prevItemKeyRef.current !== detail.summary.key;
+    updateLocalAnnotations(detail.annotations);
+    setLocalNotes(detail.notes);
+
+    if (isPaperChanged) {
+      prevItemKeyRef.current = detail.summary.key;
+      setActiveAnnotation(null);
+      setSelectionDraft(null);
+      setFocusedAnnKey(null);
+
+      const primary =
+        pdfAttachments.find((a) => a.key === detail.summary.primaryPdfKey) ||
+        pdfAttachments.find((a) => a.existsOnDisk) ||
+        pdfAttachments[0] ||
+        null;
+      setSelectedAttachmentKey(primary?.key ?? null);
+      setViewMode(primary ? "pdf" : "notes");
     } else {
-      setViewMode("pdf");
+      // Keep activeAnnotation synced if its comment/color changed
+      setActiveAnnotation((curr) => {
+        if (!curr) return null;
+        return detail.annotations.find((a) => a.key === curr.key) ?? null;
+      });
     }
-  }, [detail, pdfAttachments]);
+  }, [detail, pdfAttachments, updateLocalAnnotations]);
 
   // Load PDF binary from Rust base64 IPC
   useEffect(() => {
@@ -305,6 +489,7 @@ export function PdfReaderPane({
     async function loadPdf() {
       pageTextCacheRef.current.clear();
       pageViewportsRef.current.clear();
+      pageCanvasesRef.current.clear();
       setMatchedPages([]);
       setMatchCursor(0);
       setCurrentPage(1);
@@ -366,10 +551,9 @@ export function PdfReaderPane({
   // Annotations filtered to currently opened PDF attachment
   const activeAttachmentAnnotations = useMemo(() => {
     if (!selectedAttachmentKey) return localAnnotations;
-    const matched = localAnnotations.filter(
+    return localAnnotations.filter(
       (a) => a.parentAttachmentKey === selectedAttachmentKey || !a.parentAttachmentKey,
     );
-    return matched;
   }, [localAnnotations, selectedAttachmentKey]);
 
   const annotationsByPage = useMemo(() => {
@@ -414,6 +598,53 @@ export function PdfReaderPane({
     [numPages],
   );
 
+  // Precision jump to a specific highlight (used by Outline Sidebar & Notes tab)
+  const jumpToAnnotation = useCallback(
+    (ann: ZoteroAnnotation) => {
+      const pageIdx = ann.position?.pageIndex ?? 0;
+      const pageNum = Math.max(1, Math.min(numPages || pageIdx + 1, pageIdx + 1));
+      setCurrentPage(pageNum);
+      setViewMode("pdf");
+
+      if (focusTimerRef.current) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      setFocusedAnnKey(ann.key);
+      focusTimerRef.current = window.setTimeout(() => {
+        setFocusedAnnKey((curr) => (curr === ann.key ? null : curr));
+      }, 1900);
+
+      const scrollToExactRect = () => {
+        const container = scrollContainerRef.current;
+        const pageEl = pageElementsRef.current.get(pageNum);
+        if (!container || !pageEl) return;
+
+        const firstRect = ann.position?.rects?.[0];
+        const vpInfo = pageViewportsRef.current.get(pageIdx);
+        if (firstRect && vpInfo) {
+          const [, vy1] = vpInfo.viewport.convertToViewportPoint(firstRect[0], firstRect[1]);
+          const [, vy2] = vpInfo.viewport.convertToViewportPoint(firstRect[2], firstRect[3]);
+          const rectTopInPage = Math.min(vy1, vy2);
+          const containerRect = container.getBoundingClientRect();
+          const pageRect = pageEl.getBoundingClientRect();
+          const pageTopInScroll = container.scrollTop + (pageRect.top - containerRect.top);
+          const targetTop = Math.max(
+            0,
+            pageTopInScroll + rectTopInPage - container.clientHeight * 0.28,
+          );
+          container.scrollTo({ top: targetTop, behavior: "smooth" });
+        } else {
+          pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+
+      window.setTimeout(scrollToExactRect, 40);
+      // Refine scroll once lazy IntersectionObserver renders viewport if page was offscreen
+      window.setTimeout(scrollToExactRect, 260);
+    },
+    [numPages],
+  );
+
   const handleFitWidth = useCallback(() => {
     const containerWidth = scrollContainerRef.current?.clientWidth ?? 0;
     if (containerWidth > 200 && basePageWidth > 0) {
@@ -450,15 +681,206 @@ export function PdfReaderPane({
       if (hits.length > 0) {
         jumpToPage(hits[0]);
       } else {
-        showToast(`PDF 中未找到「${pdfSearchQuery}」`);
+        showToast(`未找到「${pdfSearchQuery}」`);
       }
     } finally {
       setSearchingPdf(false);
     }
   }
 
+  // =========================================================================
+  // Req 6: Direct Mouse Drag Box-Selection (NO extra button!) + Text Selection
+  // =========================================================================
+  const handlePdfPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const rawTarget = e.target as HTMLElement | null;
+    if (!rawTarget) return;
+
+    // Ignore interactive controls inside page or floating toolbar
+    if (
+      rawTarget.closest("button, input, textarea, select, [data-floating-toolbar='true']")
+    ) {
+      return;
+    }
+
+    const pageEl = rawTarget.closest<HTMLElement>(".orion-pdf-page");
+    if (!pageEl) {
+      setSelectionDraft(null);
+      return;
+    }
+
+    const onText = isDirectTextSpanTarget(rawTarget);
+    const forceBox = e.altKey;
+
+    if (onText && !forceBox) {
+      // Standard text selection path: let browser select text naturally
+      setSelectionDraft(null);
+      return;
+    }
+
+    // Arm direct box-selection on non-text/figure/margin areas (or Alt+Drag anywhere)
+    const pageIndex = Number(pageEl.dataset.pageIndex ?? "-1");
+    if (pageIndex < 0) return;
+
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    setSelectionDraft(null);
+
+    const pageRect = pageEl.getBoundingClientRect();
+    const startX = Math.max(0, Math.min(pageRect.width, e.clientX - pageRect.left));
+    const startY = Math.max(0, Math.min(pageRect.height, e.clientY - pageRect.top));
+
+    boxDragRef.current = {
+      active: true,
+      dragging: false,
+      pageIndex,
+      pageEl,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startX,
+      startY,
+      currX: startX,
+      currY: startY,
+    };
+  }, []);
+
+  useEffect(() => {
+    function handleWindowPointerMove(e: PointerEvent) {
+      const drag = boxDragRef.current;
+      if (!drag || !drag.active) return;
+
+      const dist = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+      if (!drag.dragging) {
+        if (dist < 6) return;
+        drag.dragging = true;
+        drag.pageEl.classList.add("orion-box-selecting");
+        window.getSelection()?.removeAllRanges();
+      }
+
+      // Gentle edge auto-scroll when dragging near top/bottom of scroll container
+      const container = scrollContainerRef.current;
+      if (container) {
+        const cRect = container.getBoundingClientRect();
+        if (e.clientY < cRect.top + 44) {
+          container.scrollTop -= 12;
+        } else if (e.clientY > cRect.bottom - 44) {
+          container.scrollTop += 12;
+        }
+      }
+
+      const pageRect = drag.pageEl.getBoundingClientRect();
+      drag.currX = Math.max(0, Math.min(pageRect.width, e.clientX - pageRect.left));
+      drag.currY = Math.max(0, Math.min(pageRect.height, e.clientY - pageRect.top));
+
+      const left = Math.min(drag.startX, drag.currX);
+      const top = Math.min(drag.startY, drag.currY);
+      const width = Math.abs(drag.currX - drag.startX);
+      const height = Math.abs(drag.currY - drag.startY);
+
+      setLiveMarquee({
+        pageIndex: drag.pageIndex,
+        left,
+        top,
+        width,
+        height,
+      });
+    }
+
+    function finishBoxDrag() {
+      const drag = boxDragRef.current;
+      if (!drag || !drag.active) return;
+      boxDragRef.current = null;
+      drag.pageEl.classList.remove("orion-box-selecting");
+      setLiveMarquee(null);
+
+      if (!drag.dragging) return;
+
+      suppressNextClickRef.current = true;
+      window.requestAnimationFrame(() => {
+        suppressNextClickRef.current = false;
+      });
+
+      const left = Math.min(drag.startX, drag.currX);
+      const top = Math.min(drag.startY, drag.currY);
+      const width = Math.abs(drag.currX - drag.startX);
+      const height = Math.abs(drag.currY - drag.startY);
+
+      if (width < 16 || height < 16) return;
+
+      const pageRect = drag.pageEl.getBoundingClientRect();
+      const canvas = pageCanvasesRef.current.get(drag.pageIndex);
+      const vpInfo = pageViewportsRef.current.get(drag.pageIndex);
+      if (!canvas || !vpInfo) return;
+
+      const boxCss: CssBox = {
+        pageIndex: drag.pageIndex,
+        left,
+        top,
+        width,
+        height,
+      };
+      const cropped = cropCanvasRegion(canvas, pageRect.width, pageRect.height, boxCss);
+      if (!cropped) return;
+
+      const extractedText = extractTextInCssBox(drag.pageEl, boxCss);
+      const [px1, py1] = vpInfo.viewport.convertToPdfPoint(left, top + height);
+      const [px2, py2] = vpInfo.viewport.convertToPdfPoint(left + width, top);
+      const pdfRect: [number, number, number, number] = [
+        Number(Math.min(px1, px2).toFixed(2)),
+        Number(Math.min(py1, py2).toFixed(2)),
+        Number(Math.max(px1, px2).toFixed(2)),
+        Number(Math.max(py1, py2).toFixed(2)),
+      ];
+
+      const boxTopClient = pageRect.top + top;
+      const boxBottomClient = pageRect.top + top + height;
+      const boxCenterX = pageRect.left + left + width / 2;
+      const placeBottom = boxTopClient < 240 && boxBottomClient < window.innerHeight - 190;
+
+      setSelectionDraft({
+        kind: "region",
+        pageIndex: drag.pageIndex,
+        pageHeightPt: vpInfo.heightPt,
+        text: extractedText,
+        rects: [pdfRect],
+        imageDataUrl: cropped.dataUrl,
+        imageWidthPx: cropped.widthPx,
+        imageHeightPx: cropped.heightPx,
+        boxCss,
+        anchorX: Math.min(window.innerWidth - 190, Math.max(190, boxCenterX)),
+        anchorY: placeBottom
+          ? Math.min(window.innerHeight - 24, boxBottomClient + 12)
+          : Math.max(68, boxTopClient - 12),
+        placement: placeBottom ? "bottom" : "top",
+      });
+      setHighlightComment("");
+    }
+
+    window.addEventListener("pointermove", handleWindowPointerMove);
+    window.addEventListener("pointerup", finishBoxDrag);
+    window.addEventListener("pointercancel", finishBoxDrag);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowPointerMove);
+      window.removeEventListener("pointerup", finishBoxDrag);
+      window.removeEventListener("pointercancel", finishBoxDrag);
+    };
+  }, []);
+
+  // Dismiss floating selection toolbar on Escape
+  useEffect(() => {
+    if (!selectionDraft) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectionDraft(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectionDraft]);
+
   // Handle text selection inside PDF pages -> compute PDF bottom-left rects
   const handlePdfMouseUp = useCallback(() => {
+    if (boxDragRef.current?.dragging) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       return;
@@ -507,13 +929,22 @@ export function PdfReaderPane({
     if (pdfRects.length === 0) return;
 
     const bounding = range.getBoundingClientRect();
+    const placeBottom = bounding.top < 175 && bounding.bottom < window.innerHeight - 150;
+
     setSelectionDraft({
+      kind: "text",
       pageIndex,
       pageHeightPt: vpInfo.heightPt,
       text,
       rects: mergeLineRects(pdfRects),
-      anchorX: Math.min(window.innerWidth - 220, Math.max(220, bounding.left + bounding.width / 2)),
-      anchorY: Math.max(64, bounding.top - 12),
+      anchorX: Math.min(
+        window.innerWidth - 185,
+        Math.max(185, bounding.left + bounding.width / 2),
+      ),
+      anchorY: placeBottom
+        ? Math.min(window.innerHeight - 24, bounding.bottom + 12)
+        : Math.max(68, bounding.top - 12),
+      placement: placeBottom ? "bottom" : "top",
     });
     setHighlightComment("");
   }, []);
@@ -522,11 +953,12 @@ export function PdfReaderPane({
     if (!detail || !selectedAttachmentKey || !selectionDraft) return;
     setSavingAnnotation(true);
     try {
+      const isRegion = selectionDraft.kind === "region";
       const created = await zoteroCreateAnnotation({
         parentItemKey: detail.summary.key,
         parentAttachmentKey: selectedAttachmentKey,
-        annotationType: "highlight",
-        text: selectionDraft.text,
+        annotationType: isRegion ? "image" : "highlight",
+        text: selectionDraft.text.trim() || null,
         comment: highlightComment.trim() || null,
         color: colorHex,
         pageLabel: String(selectionDraft.pageIndex + 1),
@@ -536,13 +968,15 @@ export function PdfReaderPane({
           rects: selectionDraft.rects,
         },
       });
-      setLocalAnnotations((prev) => [...prev, created]);
+      updateLocalAnnotations((prev) =>
+        [...prev, created].sort((a, b) => a.sortIndex.localeCompare(b.sortIndex)),
+      );
       setSelectionDraft(null);
       window.getSelection()?.removeAllRanges();
       showToast(
         created.syncStatus === "pending"
-          ? "高亮批注已加入回写队列（关闭 Zotero 后一键同步）"
-          : "高亮批注已直写 Zotero",
+          ? "已添加高亮（待写回 Zotero）"
+          : "已写入 Zotero 高亮",
       );
       await onZoteroMutated();
     } catch (err) {
@@ -554,22 +988,67 @@ export function PdfReaderPane({
 
   async function handleSaveSelectionAsIdea() {
     if (!detail || !selectionDraft) return;
+    setSavingIdeaClip(true);
     try {
-      await ideaCreate({
-        title: `精读摘录 (P.${selectionDraft.pageIndex + 1}) · ${detail.summary.title.slice(0, 42)}`,
-        content: `> ${selectionDraft.text}\n\n来源文献：${detail.summary.title} (${detail.summary.year || ""})\n页码：第 ${selectionDraft.pageIndex + 1} 页`,
-        status: "inbox",
-        researchLine: detail.summary.tags[0] || "文献精读",
-        tags: ["Zotero 摘录", ...detail.summary.tags.slice(0, 2)],
-        source: "Zotero PDF 阅读器",
-        priority: "medium",
-        linkedZoteroKey: detail.summary.key,
-      });
+      const pageNum = selectionDraft.pageIndex + 1;
+      let imagePath = "";
+
+      if (selectionDraft.kind === "region" && selectionDraft.imageDataUrl) {
+        if (isTauriRuntime()) {
+          const saved = await zoteroSaveClipImage({
+            imageBase64: selectionDraft.imageDataUrl,
+            prefix: `idea_p${pageNum}`,
+          });
+          imagePath = saved.filePath;
+        }
+      }
+
+      const isRegion = selectionDraft.kind === "region";
+      const titlePrefix = isRegion ? `图解摘录 (P.${pageNum})` : `精读摘录 (P.${pageNum})`;
+      const contentLines: string[] = [];
+      if (selectionDraft.text.trim()) {
+        contentLines.push(`> ${selectionDraft.text.trim()}`);
+      }
+      contentLines.push(
+        `来源：${detail.summary.title}${detail.summary.year ? ` (${detail.summary.year})` : ""} · 第 ${pageNum} 页`,
+      );
+
+      window.dispatchEvent(
+        new CustomEvent("orion:open-quick-idea", {
+          detail: {
+            title: `${titlePrefix} · ${detail.summary.title.slice(0, 42)}`,
+            content: contentLines.join("\n\n"),
+            researchLine: detail.summary.tags[0] || "",
+            tags: [isRegion ? "PDF 框选" : "Zotero 摘录", ...detail.summary.tags.slice(0, 2)],
+            source: "Zotero 伴读",
+            linkedZoteroKey: detail.summary.key,
+            imagePath,
+          },
+        }),
+      );
+
       setSelectionDraft(null);
       window.getSelection()?.removeAllRanges();
-      showToast("选中段落已转存至想法记录");
     } catch (err) {
       showToast(`转存 Idea 失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingIdeaClip(false);
+    }
+  }
+
+  async function handleCopySelectionImage() {
+    if (!selectionDraft?.imageDataUrl) return;
+    try {
+      const res = await fetch(selectionDraft.imageDataUrl);
+      const blob = await res.blob();
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+        showToast("已复制框选图片");
+      } else {
+        showToast("当前环境不支持复制图片");
+      }
+    } catch {
+      showToast("复制图片失败");
     }
   }
 
@@ -581,13 +1060,13 @@ export function PdfReaderPane({
         key: activeAnnotation.key,
         pendingWriteId: activeAnnotation.pendingWriteId,
         comment: editingComment.trim() || null,
-        color: activeAnnotation.color,
+        color: editingColor,
       });
-      setLocalAnnotations((prev) =>
+      updateLocalAnnotations((prev) =>
         prev.map((a) => (a.key === updated.key ? updated : a)),
       );
       setActiveAnnotation(updated);
-      showToast("批注评论已更新");
+      showToast("已保存批注");
       await onZoteroMutated();
     } catch (err) {
       showToast(`更新批注失败：${err instanceof Error ? err.message : String(err)}`);
@@ -596,15 +1075,44 @@ export function PdfReaderPane({
     }
   }
 
+  const handleDeleteAnnotation = useCallback(
+    async (ann: ZoteroAnnotation) => {
+      if (!detail) return;
+      setDeletingAnnKey(ann.key);
+      try {
+        const res = await zoteroDeleteAnnotation({
+          key: ann.key,
+          parentItemKey: detail.summary.key,
+          pendingWriteId: ann.pendingWriteId,
+        });
+        updateLocalAnnotations((prev) => prev.filter((a) => a.key !== ann.key));
+        setActiveAnnotation((curr) => (curr?.key === ann.key ? null : curr));
+        if (res.mode === "queued") {
+          showToast("已删除高亮（待写回 Zotero 同步）");
+        } else if (res.mode === "cancelled_pending") {
+          showToast("已删除高亮");
+        } else {
+          showToast("已从 Zotero 删除高亮");
+        }
+        await onZoteroMutated();
+      } catch (err) {
+        showToast(`删除高亮失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setDeletingAnnKey((curr) => (curr === ann.key ? null : curr));
+      }
+    },
+    [detail, onZoteroMutated, showToast, updateLocalAnnotations],
+  );
+
   async function handleCancelPendingWrite(pendingId: string) {
     try {
       await zoteroDeletePendingWrite(pendingId);
-      setLocalAnnotations((prev) => prev.filter((a) => a.pendingWriteId !== pendingId));
+      updateLocalAnnotations((prev) => prev.filter((a) => a.pendingWriteId !== pendingId));
       setLocalNotes((prev) => prev.filter((n) => n.pendingWriteId !== pendingId));
       if (activeAnnotation?.pendingWriteId === pendingId) {
         setActiveAnnotation(null);
       }
-      showToast("已撤销该条待回写记录");
+      showToast("已撤销待写回记录");
       await onZoteroMutated();
     } catch (err) {
       showToast(`撤销失败：${err instanceof Error ? err.message : String(err)}`);
@@ -619,7 +1127,7 @@ export function PdfReaderPane({
       const html = renderMarkdownHtml(newNoteBody.trim());
       const created = await zoteroCreateNote({
         parentItemKey: detail.summary.key,
-        title: newNoteTitle.trim() || "Orion 伴读笔记",
+        title: newNoteTitle.trim() || "伴读笔记",
         contentMarkdownOrHtml: html,
         isHtml: true,
         tags: ["Orion-Studio"],
@@ -627,11 +1135,7 @@ export function PdfReaderPane({
       setLocalNotes((prev) => [created, ...prev]);
       setNewNoteTitle("");
       setNewNoteBody("");
-      showToast(
-        created.syncStatus === "pending"
-          ? "笔记已加入回写队列（关闭 Zotero 后一键同步）"
-          : "笔记已直写 Zotero",
-      );
+      showToast(created.syncStatus === "pending" ? "已加入写回队列" : "已写入 Zotero 笔记");
       await onZoteroMutated();
     } catch (err) {
       showToast(`创建笔记失败：${err instanceof Error ? err.message : String(err)}`);
@@ -648,6 +1152,14 @@ export function PdfReaderPane({
     [],
   );
 
+  const registerPageCanvas = useCallback(
+    (pageIdx: number, canvas: HTMLCanvasElement | null) => {
+      if (canvas) pageCanvasesRef.current.set(pageIdx, canvas);
+      else pageCanvasesRef.current.delete(pageIdx);
+    },
+    [],
+  );
+
   const registerPageViewport = useCallback(
     (pageIdx: number, vp: PageViewport, heightPt: number) => {
       pageViewportsRef.current.set(pageIdx, { viewport: vp, heightPt });
@@ -656,15 +1168,51 @@ export function PdfReaderPane({
   );
 
   const handleSelectAnnotation = useCallback((ann: ZoteroAnnotation) => {
+    if (suppressNextClickRef.current) return;
     setActiveAnnotation(ann);
     setEditingComment(ann.comment ?? "");
+    setEditingColor(ann.color || ZOTERO_COLORS[0].hex);
   }, []);
+
+  // Respond to Outline Sidebar external jump / edit / delete requests
+  const lastJumpNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!jumpToAnnotationRequest || jumpToAnnotationRequest.nonce === lastJumpNonceRef.current) {
+      return;
+    }
+    lastJumpNonceRef.current = jumpToAnnotationRequest.nonce;
+    const ann = localAnnotations.find((a) => a.key === jumpToAnnotationRequest.key);
+    if (ann) jumpToAnnotation(ann);
+  }, [jumpToAnnotationRequest, localAnnotations, jumpToAnnotation]);
+
+  const lastEditNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!editAnnotationRequest || editAnnotationRequest.nonce === lastEditNonceRef.current) {
+      return;
+    }
+    lastEditNonceRef.current = editAnnotationRequest.nonce;
+    const ann = localAnnotations.find((a) => a.key === editAnnotationRequest.key);
+    if (ann) handleSelectAnnotation(ann);
+  }, [editAnnotationRequest, localAnnotations, handleSelectAnnotation]);
+
+  const lastDeleteNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deleteAnnotationRequest || deleteAnnotationRequest.nonce === lastDeleteNonceRef.current) {
+      return;
+    }
+    lastDeleteNonceRef.current = deleteAnnotationRequest.nonce;
+    const ann = localAnnotations.find((a) => a.key === deleteAnnotationRequest.key);
+    if (ann) void handleDeleteAnnotation(ann);
+  }, [deleteAnnotationRequest, localAnnotations, handleDeleteAnnotation]);
 
   if (loadingDetail) {
     return (
-      <div className="flex flex-1 items-center justify-center gap-2 bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
-        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-        加载文献详情与批注...
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-[var(--bg-canvas)] px-8">
+        <div className="h-[420px] w-[320px] animate-pulse rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 shadow-md" />
+        <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+          加载文献...
+        </div>
       </div>
     );
   }
@@ -672,13 +1220,10 @@ export function PdfReaderPane({
   if (!detail) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] px-8 text-center">
-        <BookOpen className="mb-3 h-10 w-10 text-[var(--text-muted)]/40" />
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-          从左侧 Zotero 文库选择一篇论文开始精读
-        </h3>
-        <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-muted)]">
-          支持离线高精度 PDF 渲染、划词高亮批注并安全回写 Zotero 7 数据库，同时在右侧与本地 Codex CLI 伴读对话。
-        </p>
+        <BookOpen className="mb-3 h-9 w-9 text-[var(--text-muted)]/35" />
+        <div className="text-sm font-medium text-[var(--text-primary)]">
+          从左侧选择一篇文献开始阅读
+        </div>
       </div>
     );
   }
@@ -689,7 +1234,7 @@ export function PdfReaderPane({
     <section className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
       {/* Top Reader Toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-        {/* Left: Attachment selector + View toggle */}
+        {/* Left: View toggle with spring pill + Attachment selector */}
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
             <button
@@ -703,9 +1248,8 @@ export function PdfReaderPane({
               }`}
             >
               {viewMode === "pdf" && (
-                <motion.span
+                <ActivePill
                   layoutId="zotero-pdf-mode"
-                  transition={ORION_SPRING_PILL}
                   className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
                 />
               )}
@@ -723,9 +1267,8 @@ export function PdfReaderPane({
               }`}
             >
               {viewMode === "notes" && (
-                <motion.span
+                <ActivePill
                   layoutId="zotero-pdf-mode"
-                  transition={ORION_SPRING_PILL}
                   className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
                 />
               )}
@@ -812,7 +1355,7 @@ export function PdfReaderPane({
             <button
               type="button"
               onClick={() => setSearchOpen((v) => !v)}
-              title="页内文本搜索"
+              title="页内搜索"
               className={`rounded-lg border p-1.5 transition-colors ${
                 searchOpen
                   ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -836,13 +1379,13 @@ export function PdfReaderPane({
             onKeyDown={(e) => {
               if (e.key === "Enter") void handleRunPdfSearch();
             }}
-            placeholder="在 PDF 全文中搜索关键词，回车定位页码..."
+            placeholder="搜索 PDF 关键词..."
             className="h-7 flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none"
           />
           {matchedPages.length > 0 && (
             <div className="flex items-center gap-1 text-[11px] tabular-nums text-[var(--text-muted)]">
               <span>
-                第 {matchCursor + 1}/{matchedPages.length} 页命中 (P.{matchedPages[matchCursor]})
+                {matchCursor + 1}/{matchedPages.length} (P.{matchedPages[matchCursor]})
               </span>
               <button
                 type="button"
@@ -886,28 +1429,42 @@ export function PdfReaderPane({
         </div>
       )}
 
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div className="pointer-events-none absolute top-14 left-1/2 z-40 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-elevated)] px-3.5 py-1.5 text-xs font-medium text-[var(--emerald,#10b981)] shadow-lg">
-          {toastMsg}
-        </div>
-      )}
+      {/* Animated Toast Notification */}
+      <AnimatePresence>
+        {toastMsg && (
+          <motion.div
+            initial={{ opacity: 0, y: -10, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.96 }}
+            transition={SPRING_SNAPPY}
+            className="pointer-events-none absolute top-14 left-1/2 z-40 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-elevated)]/95 px-3.5 py-1.5 text-xs font-medium text-[var(--emerald,#10b981)] shadow-lg backdrop-blur-md"
+          >
+            {toastMsg}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* MAIN VIEW AREA */}
       {viewMode === "pdf" ? (
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
+          onPointerDown={handlePdfPointerDown}
           onMouseUp={handlePdfMouseUp}
-          onMouseDown={() => {
-            if (selectionDraft) setSelectionDraft(null);
-          }}
           className="relative flex-1 overflow-auto bg-[var(--bg-canvas)] px-4 py-5"
         >
           {pdfLoading ? (
-            <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
-              <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
-              正在解码 PDF 文档...
+            <div className="mx-auto flex flex-col items-center gap-5 py-2">
+              <div
+                style={{
+                  width: `${Math.min(680, Math.round(basePageWidth * scale))}px`,
+                  height: `${Math.min(860, Math.round(basePageHeight * scale))}px`,
+                }}
+                className="flex flex-col items-center justify-center gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 shadow-md"
+              >
+                <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
+                <span className="text-xs text-[var(--text-muted)]">正在打开 PDF...</span>
+              </div>
             </div>
           ) : pdfError ? (
             <div className="mx-auto mt-16 max-w-md rounded-xl border border-red-500/35 bg-red-500/10 p-5 text-center">
@@ -921,18 +1478,15 @@ export function PdfReaderPane({
                 onClick={() => setViewMode("notes")}
                 className="mt-3 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white"
               >
-                切换到元数据与批注面板
+                查看批注与笔记
               </button>
             </div>
           ) : !pdfDoc ? (
             <div className="mx-auto mt-16 max-w-md rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center">
               <FileText className="mx-auto mb-2 h-7 w-7 text-[var(--text-muted)]/50" />
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                该文献暂无本地 PDF 附件
+                暂无本地 PDF 附件
               </div>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                可查看摘要、已有批注与笔记，或在右侧直接与 Codex 对话。
-              </p>
               <button
                 type="button"
                 onClick={() => setViewMode("notes")}
@@ -942,9 +1496,24 @@ export function PdfReaderPane({
               </button>
             </div>
           ) : (
-            <div className="mx-auto flex flex-col items-center gap-5">
+            /* Keyed strictly by selectedAttachmentKey so highlights NEVER re-trigger entrance or jump scroll! */
+            <DocumentStage
+              docKey={selectedAttachmentKey ?? "pdf-empty"}
+              direction="up"
+              mode="wait"
+              className="mx-auto flex flex-col items-center gap-5"
+            >
               {Array.from({ length: numPages }, (_, idx) => {
                 const pageNum = idx + 1;
+                const pageMarquee =
+                  liveMarquee && liveMarquee.pageIndex === idx ? liveMarquee : null;
+                const pageDraftBox =
+                  selectionDraft?.kind === "region" &&
+                  selectionDraft.boxCss &&
+                  selectionDraft.boxCss.pageIndex === idx
+                    ? selectionDraft.boxCss
+                    : null;
+
                 return (
                   <PdfPageCanvas
                     key={`${selectedAttachmentKey}-${pageNum}`}
@@ -954,21 +1523,25 @@ export function PdfReaderPane({
                     fallbackWidth={basePageWidth}
                     fallbackHeight={basePageHeight}
                     annotations={annotationsByPage.get(idx)}
+                    focusedAnnotationKey={focusedAnnKey}
                     isSearchHit={matchedPages.includes(pageNum)}
+                    activeMarquee={pageMarquee}
+                    selectedRegionBox={pageDraftBox}
                     registerContainer={registerPageContainer}
+                    registerCanvas={registerPageCanvas}
                     registerViewport={registerPageViewport}
                     onSelectAnnotation={handleSelectAnnotation}
                   />
                 );
               })}
-            </div>
+            </DocumentStage>
           )}
         </div>
       ) : (
-        /* ANNOTATIONS & NOTES DRAWER VIEW */
+        /* ANNOTATIONS & NOTES VIEW */
         <div className="flex-1 overflow-y-auto px-5 py-5">
           <div className="mx-auto max-w-3xl space-y-5">
-            {/* Metadata Header Card */}
+            {/* Metadata Card */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
               <h2 className="text-base font-bold leading-snug text-[var(--text-primary)]">
                 {detail.summary.title}
@@ -983,7 +1556,7 @@ export function PdfReaderPane({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
                       <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      原文摘要 (Abstract)
+                      摘要
                     </span>
                     <button
                       type="button"
@@ -999,7 +1572,7 @@ export function PdfReaderPane({
                       ) : (
                         <>
                           <Languages className="h-3 w-3" />
-                          {abstractZhCache[detail.summary.key] ? "重新翻译" : "GPT 翻译中文"}
+                          {abstractZhCache[detail.summary.key] ? "重新翻译" : "译为中文"}
                         </>
                       )}
                     </button>
@@ -1012,7 +1585,7 @@ export function PdfReaderPane({
                     <div className="flex items-start justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11.5px] text-[var(--danger,#ef4444)]">
                       <span className="flex items-start gap-1.5">
                         <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>摘要翻译失败：{abstractTranslateErr.message}</span>
+                        <span>{abstractTranslateErr.message}</span>
                       </span>
                       <button
                         type="button"
@@ -1029,7 +1602,7 @@ export function PdfReaderPane({
                       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-[var(--accent)]">
                           <Languages className="h-3.5 w-3.5" />
-                          <span>中文摘要（GPT 翻译）</span>
+                          <span>中文摘要</span>
                           <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[var(--text-muted)]">
                             {abstractZhCache[detail.summary.key].model} ·{" "}
                             {(abstractZhCache[detail.summary.key].durationMs / 1000).toFixed(1)}s
@@ -1054,7 +1627,7 @@ export function PdfReaderPane({
                             ) : (
                               <>
                                 <Copy className="h-3 w-3" />
-                                复制译文
+                                复制
                               </>
                             )}
                           </button>
@@ -1067,7 +1640,7 @@ export function PdfReaderPane({
                             <RefreshCw
                               className={`h-3 w-3 ${translatingAbstractKey === detail.summary.key ? "animate-spin" : ""}`}
                             />
-                            重新翻译
+                            重译
                           </button>
                         </div>
                       </div>
@@ -1117,19 +1690,19 @@ export function PdfReaderPane({
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                 <StickyNote className="h-3.5 w-3.5 text-[var(--emerald,#10b981)]" />
-                新建 Zotero 子笔记（支持 Markdown，自动转 HTML 回写）
+                新建 Zotero 子笔记
               </div>
               <input
                 value={newNoteTitle}
                 onChange={(e) => setNewNoteTitle(e.target.value)}
-                placeholder="笔记标题（如：方法拆解与复现要点）"
+                placeholder="笔记标题"
                 className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
               <textarea
                 rows={3}
                 value={newNoteBody}
                 onChange={(e) => setNewNoteBody(e.target.value)}
-                placeholder="记录精读思考、方法缺陷或可迁移点..."
+                placeholder="输入笔记内容（支持 Markdown）..."
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
               <div className="flex justify-end">
@@ -1143,7 +1716,7 @@ export function PdfReaderPane({
                   ) : (
                     <Plus className="h-3.5 w-3.5" />
                   )}
-                  写入 Zotero 笔记
+                  保存笔记
                 </button>
               </div>
             </form>
@@ -1156,11 +1729,12 @@ export function PdfReaderPane({
               </h3>
               {localAnnotations.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-xs text-[var(--text-muted)]">
-                  暂无高亮批注；在 PDF 原文页面划选文字即可一键高亮或提问 Codex。
+                  暂无高亮批注
                 </div>
               ) : (
                 localAnnotations.map((ann) => {
                   const badge = getSyncBadge(ann.syncStatus);
+                  const isDeleting = deletingAnnKey === ann.key;
                   return (
                     <div
                       key={ann.key}
@@ -1171,42 +1745,59 @@ export function PdfReaderPane({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => jumpToPage((ann.position?.pageIndex ?? 0) + 1)}
+                            onClick={() => jumpToAnnotation(ann)}
                             className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--accent)] hover:underline"
                           >
                             P.{ann.pageLabel || (ann.position?.pageIndex ?? 0) + 1}
                           </button>
+                          {ann.annotationType === "image" && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                              <Crop className="h-2.5 w-2.5" />
+                              框选
+                            </span>
+                          )}
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}
                           >
                             {badge.shortLabel}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                           {ann.text && (
                             <button
                               type="button"
                               onClick={() =>
                                 onAskCodex({
+                                  kind: "text",
                                   text: ann.text!,
                                   page: (ann.position?.pageIndex ?? 0) + 1,
                                 })
                               }
                               className="rounded-md px-2 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                             >
-                              问 Codex
+                              问 AI
                             </button>
                           )}
-                          {ann.pendingWriteId && (
-                            <button
-                              type="button"
-                              onClick={() => void handleCancelPendingWrite(ann.pendingWriteId!)}
-                              title="撤销待回写"
-                              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
-                            >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectAnnotation(ann)}
+                            className="rounded-md px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeleteAnnotation(ann)}
+                            title="删除高亮"
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)] disabled:opacity-45"
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
                               <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
+                            )}
+                          </button>
                         </div>
                       </div>
                       {ann.text && (
@@ -1233,7 +1824,7 @@ export function PdfReaderPane({
               </h3>
               {localNotes.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-xs text-[var(--text-muted)]">
-                  暂无 Zotero 子笔记
+                  暂无子笔记
                 </div>
               ) : (
                 localNotes.map((note) => {
@@ -1280,7 +1871,7 @@ export function PdfReaderPane({
               <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--amber,#f59e0b)]">
                   <Clock className="h-3.5 w-3.5" />
-                  本文献待回写队列 ({pendingWrites.length})
+                  待写回队列 ({pendingWrites.length})
                 </div>
                 {pendingWrites.map((pw) => (
                   <div
@@ -1289,7 +1880,11 @@ export function PdfReaderPane({
                   >
                     <div className="min-w-0">
                       <span className="font-medium text-[var(--text-primary)]">
-                        {pw.writeType === "annotation" ? "PDF 高亮批注" : "Zotero 子笔记"}
+                        {pw.writeType === "annotation"
+                          ? "新建高亮"
+                          : pw.writeType === "delete_annotation"
+                            ? "删除高亮"
+                            : "新建子笔记"}
                       </span>
                       <span className="ml-2 text-[11px] text-[var(--text-muted)]">
                         {pw.createdAt.replace("T", " ").slice(0, 16)}
@@ -1300,7 +1895,7 @@ export function PdfReaderPane({
                       onClick={() => void handleCancelPendingWrite(pw.id)}
                       className="rounded-md px-2 py-0.5 text-[11px] text-[var(--danger,#ef4444)] hover:bg-red-500/10"
                     >
-                      取消排队
+                      撤销
                     </button>
                   </div>
                 ))}
@@ -1310,122 +1905,187 @@ export function PdfReaderPane({
         </div>
       )}
 
-      {/* Floating Text Selection Toolbar (Rendered Fixed Above Selection) */}
-      {selectionDraft && viewMode === "pdf" && (
-        <div
+      {/* Spring Floating Action Bar (Both Text Selection & Direct Box-Selection) */}
+      <div
+        data-floating-toolbar="true"
+        style={
+          selectionDraft
+            ? {
+                left: `${selectionDraft.anchorX}px`,
+                top: `${selectionDraft.anchorY}px`,
+                transform:
+                  selectionDraft.placement === "top"
+                    ? "translate(-50%, -100%)"
+                    : "translate(-50%, 0)",
+              }
+            : { left: 0, top: 0, pointerEvents: "none" }
+        }
+        className="fixed z-50"
+      >
+        <FloatingToolbar
+          open={Boolean(selectionDraft && viewMode === "pdf")}
+          placement={selectionDraft?.placement ?? "top"}
           onMouseDown={(e) => e.stopPropagation()}
-          style={{
-            left: `${selectionDraft.anchorX}px`,
-            top: `${selectionDraft.anchorY}px`,
-            transform: "translate(-50%, -100%)",
-          }}
-          className="fixed z-50 w-[330px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2.5 shadow-2xl"
+          className="orion-glass-popover w-[340px] rounded-xl p-2.5"
         >
-          <div className="flex items-center justify-between gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                onAskCodex({
-                  text: selectionDraft.text,
-                  page: selectionDraft.pageIndex + 1,
-                });
-                setSelectionDraft(null);
-                window.getSelection()?.removeAllRanges();
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-white hover:opacity-90"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              问 Codex
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleSaveSelectionAsIdea()}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-            >
-              <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
-              存为 Idea
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelectionDraft(null)}
-              className="ml-auto rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {/* Color swatches + quick comment -> create Zotero highlight */}
-          <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-[11px] text-[var(--text-muted)]">
-                高亮批注 (P.{selectionDraft.pageIndex + 1})
-              </span>
-              <div className="flex items-center gap-1.5">
-                {ZOTERO_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    title={c.name}
-                    onClick={() => setHighlightColor(c.hex)}
-                    className={`h-4 w-4 rounded-full transition-transform ${
-                      highlightColor === c.hex
-                        ? "scale-125 ring-2 ring-[var(--text-primary)] ring-offset-1 ring-offset-[var(--bg-elevated)]"
-                        : "opacity-80"
-                    }`}
-                    style={{ backgroundColor: c.hex }}
+          {selectionDraft && (
+            <>
+              {/* Region Thumbnail Preview when Box-Selected */}
+              {selectionDraft.kind === "region" && selectionDraft.imageDataUrl && (
+                <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5">
+                  <img
+                    src={selectionDraft.imageDataUrl}
+                    alt="框选区域"
+                    className="h-14 max-w-[112px] shrink-0 rounded border border-black/10 bg-white object-contain"
                   />
-                ))}
-              </div>
-            </div>
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                value={highlightComment}
-                onChange={(e) => setHighlightComment(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleCreateHighlight(highlightColor);
-                  }
-                }}
-                placeholder="可选批注备注，回车直接高亮..."
-                className="h-7 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-              />
-              <button
-                type="button"
-                disabled={savingAnnotation}
-                onClick={() => void handleCreateHighlight(highlightColor)}
-                className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] border border-[var(--border-strong)] hover:border-[var(--accent)] disabled:opacity-50"
-              >
-                {savingAnnotation ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Highlighter className="h-3 w-3" />
-                )}
-                高亮
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                  <div className="min-w-0 flex-1 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                      <Crop className="h-3 w-3 text-[var(--accent)]" />
+                      <span>框选区域 · P.{selectionDraft.pageIndex + 1}</span>
+                    </div>
+                    {selectionDraft.imageWidthPx && selectionDraft.imageHeightPx && (
+                      <div className="mt-0.5 tabular-nums text-[10px] text-[var(--text-muted)]">
+                        {selectionDraft.imageWidthPx} × {selectionDraft.imageHeightPx} px
+                      </div>
+                    )}
+                    {selectionDraft.text && (
+                      <div className="mt-0.5 line-clamp-1 text-[10.5px] text-[var(--text-secondary)]">
+                        {selectionDraft.text}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
-      {/* Active Highlight Popover Modal */}
-      {activeAnnotation && (
-        <div
-          onClick={() => setActiveAnnotation(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-2xl"
-          >
+              {/* Primary Action Row */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-ripple="true"
+                  onClick={() => {
+                    onAskCodex({
+                      kind: selectionDraft.kind,
+                      text: selectionDraft.text,
+                      page: selectionDraft.pageIndex + 1,
+                      imageDataUrl: selectionDraft.imageDataUrl,
+                      rect: selectionDraft.rects[0],
+                    });
+                    setSelectionDraft(null);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-white transition-transform hover:opacity-92 active:scale-[0.97]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  问 AI
+                </button>
+
+                <button
+                  type="button"
+                  data-ripple="true"
+                  disabled={savingIdeaClip}
+                  onClick={() => void handleSaveSelectionAsIdea()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] disabled:opacity-50"
+                >
+                  {savingIdeaClip ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                  ) : (
+                    <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
+                  )}
+                  存为 Idea
+                </button>
+
+                {selectionDraft.kind === "region" && selectionDraft.imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySelectionImage()}
+                    title="复制截图"
+                    className="inline-flex items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setSelectionDraft(null)}
+                  className="ml-auto rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Color Swatches + Quick Comment -> Highlight */}
+              <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {selectionDraft.kind === "region" ? "框选高亮" : "高亮批注"} · P.
+                    {selectionDraft.pageIndex + 1}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {ZOTERO_COLORS.map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        title={c.name}
+                        onClick={() => setHighlightColor(c.hex)}
+                        className={`h-4 w-4 rounded-full transition-transform hover:scale-115 ${
+                          highlightColor === c.hex
+                            ? "scale-125 ring-2 ring-[var(--text-primary)] ring-offset-1 ring-offset-[var(--bg-elevated)]"
+                            : "opacity-80"
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={highlightComment}
+                    onChange={(e) => setHighlightComment(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleCreateHighlight(highlightColor);
+                      }
+                    }}
+                    placeholder="备注（可选，Enter 高亮）"
+                    className="h-7 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <button
+                    type="button"
+                    data-ripple="true"
+                    disabled={savingAnnotation}
+                    onClick={() => void handleCreateHighlight(highlightColor)}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    {savingAnnotation ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Highlighter className="h-3 w-3" />
+                    )}
+                    高亮
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </FloatingToolbar>
+      </div>
+
+      {/* Active Highlight Popover SpringModal (with universal Delete Highlight button!) */}
+      <SpringModal
+        open={Boolean(activeAnnotation)}
+        onClose={() => setActiveAnnotation(null)}
+        panelClassName="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-2xl"
+      >
+        {activeAnnotation && (
+          <>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span
                   className="h-3 w-3 rounded-full"
-                  style={{ backgroundColor: activeAnnotation.color || "#ffd400" }}
+                  style={{ backgroundColor: editingColor || activeAnnotation.color || "#ffd400" }}
                 />
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
                   第 {activeAnnotation.pageLabel || (activeAnnotation.position?.pageIndex ?? 0) + 1} 页批注
@@ -1448,52 +2108,75 @@ export function PdfReaderPane({
             </div>
 
             {activeAnnotation.text && (
-              <blockquote className="mt-3 rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+              <blockquote className="mt-3 max-h-32 overflow-y-auto rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                 “{activeAnnotation.text}”
               </blockquote>
             )}
 
+            {/* Color picker */}
+            <div className="mt-3 flex items-center justify-between">
+              <span className="text-[11px] text-[var(--text-muted)]">高亮颜色</span>
+              <div className="flex items-center gap-1.5">
+                {ZOTERO_COLORS.map((c) => (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    title={c.name}
+                    onClick={() => setEditingColor(c.hex)}
+                    className={`h-4 w-4 rounded-full transition-transform hover:scale-110 ${
+                      editingColor.toLowerCase() === c.hex.toLowerCase()
+                        ? "scale-120 ring-2 ring-[var(--text-primary)] ring-offset-1 ring-offset-[var(--bg-surface)]"
+                        : "opacity-75"
+                    }`}
+                    style={{ backgroundColor: c.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+
             <div className="mt-3">
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                批注评论
-              </label>
+              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">批注备注</label>
               <textarea
                 rows={3}
                 value={editingComment}
                 onChange={(e) => setEditingComment(e.target.value)}
-                placeholder="输入批注评论..."
+                placeholder="输入备注..."
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
             </div>
 
-            <div className="mt-3 flex items-center justify-between gap-2">
+            <div className="mt-3.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 {activeAnnotation.text && (
                   <button
                     type="button"
                     onClick={() => {
                       onAskCodex({
+                        kind: "text",
                         text: activeAnnotation.text!,
                         page: (activeAnnotation.position?.pageIndex ?? 0) + 1,
                       });
                       setActiveAnnotation(null);
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <MessageSquarePlus className="h-3.5 w-3.5" />
-                    问 Codex
+                    问 AI
                   </button>
                 )}
-                {activeAnnotation.pendingWriteId && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCancelPendingWrite(activeAnnotation.pendingWriteId!)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 px-2.5 py-1 text-xs text-[var(--danger,#ef4444)] hover:bg-red-500/10"
-                  >
+                <button
+                  type="button"
+                  disabled={deletingAnnKey === activeAnnotation.key}
+                  onClick={() => void handleDeleteAnnotation(activeAnnotation)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 px-2.5 py-1.5 text-xs font-medium text-[var(--danger,#ef4444)] transition-colors hover:bg-red-500/12 disabled:opacity-50"
+                >
+                  {deletingAnnKey === activeAnnotation.key ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
                     <Trash2 className="h-3.5 w-3.5" />
-                    删除
-                  </button>
-                )}
+                  )}
+                  删除高亮
+                </button>
               </div>
               <button
                 type="button"
@@ -1501,13 +2184,17 @@ export function PdfReaderPane({
                 onClick={() => void handleUpdateAnnotationComment()}
                 className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
-                {updatingAnn ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-                保存评论
+                {updatingAnn ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                保存
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SpringModal>
     </section>
   );
 }
@@ -1521,8 +2208,12 @@ interface PdfPageCanvasProps {
   fallbackWidth: number;
   fallbackHeight: number;
   annotations?: ZoteroAnnotation[];
+  focusedAnnotationKey?: string | null;
   isSearchHit: boolean;
+  activeMarquee?: CssBox | null;
+  selectedRegionBox?: CssBox | null;
   registerContainer: (pageNum: number, el: HTMLDivElement | null) => void;
+  registerCanvas: (pageIdx: number, canvas: HTMLCanvasElement | null) => void;
   registerViewport: (pageIdx: number, viewport: PageViewport, heightPt: number) => void;
   onSelectAnnotation: (ann: ZoteroAnnotation) => void;
 }
@@ -1534,8 +2225,12 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   fallbackWidth,
   fallbackHeight,
   annotations = EMPTY_ANNOTATIONS,
+  focusedAnnotationKey,
   isSearchHit,
+  activeMarquee,
+  selectedRegionBox,
   registerContainer,
+  registerCanvas,
   registerViewport,
   onSelectAnnotation,
 }: PdfPageCanvasProps) {
@@ -1547,12 +2242,20 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   const [isVisible, setIsVisible] = useState(pageNumber <= 3);
   const [viewport, setViewport] = useState<PageViewport | null>(null);
 
-  const setRefs = useCallback(
+  const setWrapperRefs = useCallback(
     (el: HTMLDivElement | null) => {
       wrapperRef.current = el;
       registerContainer(pageNumber, el);
     },
     [registerContainer, pageNumber],
+  );
+
+  const setCanvasRefs = useCallback(
+    (el: HTMLCanvasElement | null) => {
+      canvasRef.current = el;
+      registerCanvas(pageNumber - 1, el);
+    },
+    [registerCanvas, pageNumber],
   );
 
   useEffect(() => {
@@ -1609,7 +2312,6 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         await renderTask.promise;
         if (cancelled) return;
 
-        // Render selectable textLayer aligned to exact viewport
         textDiv.innerHTML = "";
         textDiv.style.width = `${vp.width}px`;
         textDiv.style.height = `${vp.height}px`;
@@ -1624,7 +2326,6 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         });
         await textLayerInstance.render();
       } catch (err) {
-        // Ignore expected cancellations on rapid zoom/switch
         if (!cancelled && err instanceof Error && err.name !== "RenderingCancelledException") {
           console.error(`PDF page ${pageNumber} render error:`, err);
         }
@@ -1686,7 +2387,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     return items;
   }, [viewport, annotations]);
 
-  // Click on page -> if selection collapsed and click hits a highlight rect, open comment popover
+  // Click on page -> if selection collapsed and click hits a highlight rect, open comment/delete popover
   function handlePageClick(e: React.MouseEvent<HTMLDivElement>) {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
@@ -1704,9 +2405,11 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }
 
+  const displayBox = activeMarquee ?? selectedRegionBox ?? null;
+
   return (
     <div
-      ref={setRefs}
+      ref={setWrapperRefs}
       data-page-index={pageNumber - 1}
       onClick={handlePageClick}
       style={{ width: `${width}px`, height: `${height}px` }}
@@ -1714,31 +2417,67 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         isSearchHit ? "ring-2 ring-amber-400" : "ring-1 ring-black/15"
       }`}
     >
-      <canvas ref={canvasRef} className="block" />
+      <canvas ref={setCanvasRefs} className="block" />
 
-      {/* Zotero Highlight Overlay Layer (behind textLayer so text remains crisp & selectable) */}
+      {/* Zotero Highlight Overlay Layer (behind textLayer so text stays crisp & selectable) */}
       {highlightOverlays.length > 0 && (
         <div className="pointer-events-none absolute inset-0 z-[1]">
-          {highlightOverlays.map((h) => (
-            <div
-              key={h.id}
-              style={{
-                left: `${h.left}px`,
-                top: `${h.top}px`,
-                width: `${h.width}px`,
-                height: `${h.height}px`,
-                backgroundColor: h.ann.color || "#ffd400",
-                opacity: 0.34,
-                mixBlendMode: "multiply",
-              }}
-              className="absolute rounded-[2px]"
-            />
-          ))}
+          {highlightOverlays.map((h) => {
+            const isFocused = focusedAnnotationKey === h.ann.key;
+            const isAreaClip = h.ann.annotationType === "image";
+            const color = h.ann.color || "#ffd400";
+            return (
+              <div
+                key={h.id}
+                style={{
+                  left: `${h.left}px`,
+                  top: `${h.top}px`,
+                  width: `${h.width}px`,
+                  height: `${h.height}px`,
+                  backgroundColor: color,
+                  opacity: isAreaClip ? 0.2 : 0.35,
+                  border: isAreaClip ? `1.5px solid ${color}` : undefined,
+                  mixBlendMode: isAreaClip ? "normal" : "multiply",
+                }}
+                className={`orion-ann-rect absolute rounded-[2px] ${
+                  isFocused ? "orion-ann-rect--focused orion-highlight-flash" : ""
+                }`}
+              />
+            );
+          })}
         </div>
       )}
 
       {/* pdf.js Selectable TextLayer */}
       <div ref={textLayerRef} className="textLayer" />
+
+      {/* Live / Confirmed Box-Selection Marquee Overlay */}
+      {displayBox && (
+        <div
+          className="orion-marquee-box z-[5]"
+          style={{
+            left: `${displayBox.left}px`,
+            top: `${displayBox.top}px`,
+            width: `${displayBox.width}px`,
+            height: `${displayBox.height}px`,
+          }}
+        >
+          <span className="orion-marquee-handle -top-[4px] -left-[4px]" />
+          <span className="orion-marquee-handle -top-[4px] -right-[4px]" />
+          <span className="orion-marquee-handle -bottom-[4px] -left-[4px]" />
+          <span className="orion-marquee-handle -right-[4px] -bottom-[4px]" />
+          {activeMarquee && activeMarquee.width > 42 && activeMarquee.height > 26 && (
+            <motion.span
+              initial={{ opacity: 0, y: 2 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: EASE_OUT_EXPO }}
+              className="absolute right-1.5 bottom-1.5 rounded bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-xs"
+            >
+              {Math.round(activeMarquee.width)} × {Math.round(activeMarquee.height)}
+            </motion.span>
+          )}
+        </div>
+      )}
 
       {/* Comment Indicator Pins on Right Margin for Annotated Highlights */}
       {annotations.length > 0 && viewport && (
@@ -1759,7 +2498,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
                   onSelectAnnotation(ann);
                 }}
                 style={{ top: `${top}px`, backgroundColor: ann.color || "#ffd400" }}
-                className="pointer-events-auto absolute right-0 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-slate-900 shadow ring-1 ring-black/20 hover:scale-110"
+                className="pointer-events-auto absolute right-0 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-slate-900 shadow ring-1 ring-black/20 transition-transform hover:scale-115"
               >
                 {ann.comment ? "评" : "•"}
               </button>

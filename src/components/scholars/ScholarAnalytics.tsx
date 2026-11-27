@@ -470,12 +470,9 @@ export function ScholarAnalytics({
     <section className="space-y-4">
       {/* Unified Filter Bar (Ref 2 top strip) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-semibold text-[var(--text-primary)]">动态分析</span>
-          <span className="text-xs text-[var(--text-muted)]">筛选同时作用于下方所有图表与论文卡片</span>
-        </div>
+        <span className="text-sm font-semibold text-[var(--text-primary)]">动态分析</span>
         <span className="text-xs tabular-nums text-[var(--text-muted)]">
-          当前命中 <strong className="text-[var(--text-primary)]"><AnimatedNumber value={filteredCount} /></strong> 篇
+          当前 <strong className="text-[var(--text-primary)]"><AnimatedNumber value={filteredCount} /></strong> 篇
         </span>
       </div>
 
@@ -610,15 +607,10 @@ export function ScholarAnalytics({
         {/* LEFT COLUMN (Heatmap + Topic Distribution) */}
         <div className="space-y-4 xl:col-span-7">
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-            <div className="mb-2 flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  谁在发、什么时候发
-                </h3>
-                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  学者 × 月份，颜色越亮论文越多；点击格子筛选该学者该月产出
-                </p>
-              </div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                发表热力图
+              </h3>
               {selectedMonthKey && (
                 <button
                   type="button"
@@ -628,14 +620,14 @@ export function ScholarAnalytics({
                   }}
                   className="text-xs text-[var(--accent)] hover:underline"
                 >
-                  清除格子筛选
+                  清除筛选
                 </button>
               )}
             </div>
 
             {heatmapScholars.length === 0 ? (
               <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
-                暂无学者数据，请先添加学者或同步 OpenAlex
+                暂无学者数据
               </div>
             ) : (
               <>
@@ -654,29 +646,24 @@ export function ScholarAnalytics({
               </>
             )}
 
-            {/* Topic Distribution embedded neatly below divider (exact Ref 2 left card flow!) */}
+            {/* Topic Distribution */}
             <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
               <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-semibold text-[var(--text-primary)]">主题分布</h4>
-                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                    基于研究课题关键词自动归类；点击条形即可筛选
-                  </p>
-                </div>
+                <h4 className="text-sm font-semibold text-[var(--text-primary)]">主题分布</h4>
                 {selectedTopic && (
                   <button
                     type="button"
                     onClick={() => onSelectTopic(null)}
                     className="text-xs text-[var(--accent)] hover:underline"
                   >
-                    显示全部主题
+                    显示全部
                   </button>
                 )}
               </div>
 
               {topicDistribution.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                  暂无匹配主题数据，可在「管理名单」中配置研究主题关键词
+                  暂无匹配主题
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -728,15 +715,9 @@ export function ScholarAnalytics({
         {/* RIGHT COLUMN (Monthly Stacked Output + Recent Hits My Topic) */}
         <div className="flex flex-col gap-4 xl:col-span-5">
           <div className="flex flex-1 flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-            <div className="mb-2">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">每月产出</h3>
-              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                去重后的论文数；橙色 = 触及我的课题
-                {monthlyStats.undatedCount > 0
-                  ? `；另有 ${monthlyStats.undatedCount} 篇缺失精确月份`
-                  : ""}
-              </p>
-              <div className="mt-2 flex items-center gap-4 text-[11px] text-[var(--text-secondary)]">
+              <div className="flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-[2px] bg-[#f97316]" />
                   触及我的课题
@@ -745,23 +726,23 @@ export function ScholarAnalytics({
                   <span className="h-2.5 w-2.5 rounded-[2px] bg-[#3b82f6]" />
                   其他
                 </span>
+                {monthlyStats.undatedCount > 0 && (
+                  <span className="text-[var(--text-muted)]">
+                    无月份 {monthlyStats.undatedCount}
+                  </span>
+                )}
               </div>
             </div>
 
             <div ref={monthlyRef} className="h-52 w-full" />
 
-            {/* Recent Hits My Topic (Ref 2 bottom-right card section) */}
+            {/* Recent Hits My Topic */}
             <div className="mt-4 flex-1 border-t border-[var(--border-subtle)] pt-4">
               <div className="mb-2.5 flex items-center justify-between">
-                <div>
-                  <h4 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                    <Sparkles className="h-3.5 w-3.5 text-[#f97316]" />
-                    最近触及我的课题
-                  </h4>
-                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                    按研究线关键词与相关性命中；点击查看 AI 摘要
-                  </p>
-                </div>
+                <h4 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                  <Sparkles className="h-3.5 w-3.5 text-[#f97316]" />
+                  最近触及我的课题
+                </h4>
                 <span className="text-xs tabular-nums text-[var(--text-muted)]">
                   <AnimatedNumber value={recentHits.length} /> 篇
                 </span>
@@ -769,7 +750,7 @@ export function ScholarAnalytics({
 
               {recentHits.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-subtle)] py-8 text-center text-xs text-[var(--text-muted)]">
-                  当前筛选范围内暂无命中课题的论文
+                  暂无命中论文
                 </div>
               ) : (
                 <div className="space-y-2">

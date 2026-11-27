@@ -18,8 +18,8 @@ fn parse_string_vec(raw: &str) -> Vec<String> {
 }
 
 fn map_scholar_row(row: &Row<'_>) -> rusqlite::Result<Scholar> {
-    let tags_json: String = row.get(12)?;
-    let active_int: i64 = row.get(13)?;
+    let tags_json: String = row.get(13)?;
+    let active_int: i64 = row.get(14)?;
     Ok(Scholar {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -30,14 +30,15 @@ fn map_scholar_row(row: &Row<'_>) -> rusqlite::Result<Scholar> {
         openalex_id: row.get(6)?,
         google_scholar_id: row.get(7)?,
         pubmed_query: row.get(8)?,
-        h_index: row.get(9)?,
-        works_count: row.get(10)?,
-        citations_count: row.get(11)?,
+        avatar_url: row.get(9)?,
+        h_index: row.get(10)?,
+        works_count: row.get(11)?,
+        citations_count: row.get(12)?,
         tags: parse_string_vec(&tags_json),
         active: active_int != 0,
-        last_synced_at: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        last_synced_at: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
     })
 }
 
@@ -106,7 +107,7 @@ fn map_patrol_run_row(row: &Row<'_>) -> rusqlite::Result<PatrolRun> {
 pub fn scholar_list_inner(conn: &Connection) -> Result<Vec<Scholar>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, affiliation, research_focus, homepage_url, orcid, openalex_id,
-                google_scholar_id, pubmed_query, h_index, works_count, citations_count,
+                google_scholar_id, pubmed_query, avatar_url, h_index, works_count, citations_count,
                 tags_json, active, last_synced_at, created_at, updated_at
          FROM scholars
          ORDER BY active DESC, updated_at DESC",
@@ -119,16 +120,32 @@ pub fn scholar_list_inner(conn: &Connection) -> Result<Vec<Scholar>> {
     Ok(out)
 }
 
-fn scholar_get_by_id(conn: &Connection, id: &str) -> Result<Scholar> {
+pub fn scholar_get_by_id(conn: &Connection, id: &str) -> Result<Scholar> {
     conn.query_row(
         "SELECT id, name, affiliation, research_focus, homepage_url, orcid, openalex_id,
-                google_scholar_id, pubmed_query, h_index, works_count, citations_count,
+                google_scholar_id, pubmed_query, avatar_url, h_index, works_count, citations_count,
                 tags_json, active, last_synced_at, created_at, updated_at
          FROM scholars WHERE id = ?1",
         params![id],
         map_scholar_row,
     )
     .map_err(|e| anyhow!("Scholar not found ({id}): {e}"))
+}
+
+pub fn scholar_update_avatar_inner(
+    conn: &Connection,
+    id: &str,
+    avatar_url: &str,
+) -> Result<Scholar> {
+    let now = db::now_iso();
+    let updated = conn.execute(
+        "UPDATE scholars SET avatar_url = ?1, updated_at = ?2 WHERE id = ?3",
+        params![avatar_url.trim(), now, id],
+    )?;
+    if updated == 0 {
+        return Err(anyhow!("Scholar not found ({id})"));
+    }
+    scholar_get_by_id(conn, id)
 }
 
 pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<Scholar> {
@@ -154,6 +171,7 @@ pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
+    let avatar_opt = payload.avatar_url.as_deref().map(|s| s.trim().to_string());
     let tags_json = serde_json::to_string(&payload.tags.unwrap_or_default())?;
     let active_int = if payload.active.unwrap_or(true) { 1 } else { 0 };
 
@@ -175,11 +193,12 @@ pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<
                 "UPDATE scholars
                  SET name = ?1, affiliation = ?2, research_focus = ?3, homepage_url = ?4,
                      orcid = ?5, openalex_id = ?6, google_scholar_id = ?7, pubmed_query = ?8,
-                     h_index = COALESCE(?9, h_index),
-                     works_count = COALESCE(?10, works_count),
-                     citations_count = COALESCE(?11, citations_count),
-                     tags_json = ?12, active = ?13, updated_at = ?14
-                 WHERE id = ?15",
+                     avatar_url = COALESCE(?9, avatar_url),
+                     h_index = COALESCE(?10, h_index),
+                     works_count = COALESCE(?11, works_count),
+                     citations_count = COALESCE(?12, citations_count),
+                     tags_json = ?13, active = ?14, updated_at = ?15
+                 WHERE id = ?16",
                 params![
                     name,
                     payload.affiliation.unwrap_or_default().trim(),
@@ -189,6 +208,7 @@ pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<
                     openalex_id,
                     payload.google_scholar_id.unwrap_or_default().trim(),
                     pubmed_query,
+                    avatar_opt,
                     payload.h_index,
                     payload.works_count,
                     payload.citations_count,
@@ -206,9 +226,9 @@ pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<
     conn.execute(
         "INSERT INTO scholars (
             id, name, affiliation, research_focus, homepage_url, orcid, openalex_id,
-            google_scholar_id, pubmed_query, h_index, works_count, citations_count,
+            google_scholar_id, pubmed_query, avatar_url, h_index, works_count, citations_count,
             tags_json, active, last_synced_at, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?15)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, ?16, ?16)",
         params![
             id,
             name,
@@ -219,6 +239,7 @@ pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<
             openalex_id,
             payload.google_scholar_id.unwrap_or_default().trim(),
             pubmed_query,
+            avatar_opt.unwrap_or_default(),
             payload.h_index.unwrap_or(0),
             payload.works_count.unwrap_or(0),
             payload.citations_count.unwrap_or(0),
@@ -1106,6 +1127,60 @@ pub fn scholar_list_papers(
     scholar_list_papers_inner(&conn, filter).map_err(|e| e.to_string())
 }
 
+pub fn scholar_batch_update_paper_flags_inner(
+    conn: &Connection,
+    ids: &[String],
+    is_read: Option<bool>,
+    is_starred: Option<bool>,
+) -> Result<usize> {
+    if is_read.is_none() && is_starred.is_none() {
+        return Ok(0);
+    }
+
+    let mut clean_ids: Vec<String> = Vec::with_capacity(ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    for raw in ids {
+        let t = raw.trim();
+        if !t.is_empty() && seen.insert(t.to_string()) {
+            clean_ids.push(t.to_string());
+        }
+    }
+    if clean_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let read_opt: Option<i64> = is_read.map(|b| if b { 1 } else { 0 });
+    let star_opt: Option<i64> = is_starred.map(|b| if b { 1 } else { 0 });
+
+    let tx = conn.unchecked_transaction()?;
+    let mut total_updated = 0usize;
+    for chunk in clean_ids.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "UPDATE scholar_papers
+             SET is_read = COALESCE(?1, is_read),
+                 is_starred = COALESCE(?2, is_starred)
+             WHERE id IN ({placeholders})"
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 2);
+        values.push(match read_opt {
+            Some(v) => rusqlite::types::Value::Integer(v),
+            None => rusqlite::types::Value::Null,
+        });
+        values.push(match star_opt {
+            Some(v) => rusqlite::types::Value::Integer(v),
+            None => rusqlite::types::Value::Null,
+        });
+        for id in chunk {
+            values.push(rusqlite::types::Value::Text(id.clone()));
+        }
+        let changed = tx.execute(&sql, rusqlite::params_from_iter(values))?;
+        total_updated += changed;
+    }
+    tx.commit()?;
+    Ok(total_updated)
+}
+
 #[tauri::command]
 pub fn scholar_update_paper_flags(
     state: State<'_, AppState>,
@@ -1116,6 +1191,18 @@ pub fn scholar_update_paper_flags(
 ) -> Result<ScholarPaper, String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
     scholar_update_paper_flags_inner(&conn, &id, is_read, is_starred, imported_to_zotero)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scholar_batch_update_paper_flags(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    is_read: Option<bool>,
+    is_starred: Option<bool>,
+) -> Result<usize, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    scholar_batch_update_paper_flags_inner(&conn, &ids, is_read, is_starred)
         .map_err(|e| e.to_string())
 }
 
@@ -1160,16 +1247,16 @@ mod tests {
         let saved = scholar_upsert_inner(
             &conn,
             ScholarInput {
-                name: "David Hunter".into(),
-                affiliation: Some("University of Sydney".into()),
-                pubmed_query: Some("\"David Hunter\"[Author] AND \"Sydney\"[Affiliation]".into()),
+                name: "Alex Chen".into(),
+                affiliation: Some("Stanford University".into()),
+                pubmed_query: Some("\"Alex Chen\"[Author] AND \"Stanford\"[Affiliation]".into()),
                 ..Default::default()
             },
         )
         .unwrap();
         assert_eq!(
             saved.pubmed_query,
-            "\"David Hunter\"[Author] AND \"Sydney\"[Affiliation]"
+            "\"Alex Chen\"[Author] AND \"Stanford\"[Affiliation]"
         );
         let listed = scholar_list_inner(&conn).unwrap();
         assert_eq!(listed[0].pubmed_query, saved.pubmed_query);
@@ -1177,24 +1264,24 @@ mod tests {
         let now = db::now_iso();
         let oa_work = OpenAlexWorkRecord {
             external_id: "W123456789".into(),
-            title: "Knee OA Trial".into(),
-            authors: vec!["David Hunter".into()],
-            venue: "Lancet".into(),
+            title: "Spatial Transcriptomics Benchmark".into(),
+            authors: vec!["Alex Chen".into()],
+            venue: "Nature Methods".into(),
             year: Some(2025),
             published_date: "2025-05-01".into(),
-            doi: "10.1016/S0140-6736(25)00001-1".into(),
-            url: "https://doi.org/10.1016/S0140-6736(25)00001-1".into(),
+            doi: "10.1038/s41592-025-00001-1".into(),
+            url: "https://doi.org/10.1038/s41592-025-00001-1".into(),
             pdf_url: String::new(),
             abstract_text: "Short abstract".into(),
         };
         let pm_work = OpenAlexWorkRecord {
             external_id: "pmid:39999999".into(),
-            title: "Knee OA Trial".into(),
-            authors: vec!["David Hunter".into()],
-            venue: "Lancet".into(),
+            title: "Spatial Transcriptomics Benchmark".into(),
+            authors: vec!["Alex Chen".into()],
+            venue: "Nature Methods".into(),
             year: Some(2025),
             published_date: "2025-05-01".into(),
-            doi: "10.1016/s0140-6736(25)00001-1".into(),
+            doi: "10.1038/s41592-025-00001-1".into(),
             url: "https://pubmed.ncbi.nlm.nih.gov/39999999/".into(),
             pdf_url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/pdf/".into(),
             abstract_text: "Much longer detailed PubMed abstract text".into(),
@@ -1211,7 +1298,7 @@ mod tests {
         let updated_rows = scholar_save_abstract_zh_inner(
             &conn,
             &papers[0].id,
-            "本研究评估了膝骨关节炎的临床试验结果。",
+            "本研究评估了空间转录组学基准测试结果。",
         )
         .unwrap();
         assert_eq!(updated_rows, 1);
@@ -1219,9 +1306,91 @@ mod tests {
         let reloaded = scholar_list_papers_inner(&conn, None).unwrap();
         assert_eq!(
             reloaded[0].abstract_zh,
-            "本研究评估了膝骨关节炎的临床试验结果。"
+            "本研究评估了空间转录组学基准测试结果。"
         );
         let json_str = serde_json::to_string(&reloaded[0]).unwrap();
-        assert!(json_str.contains("\"abstractZh\":\"本研究评估了膝骨关节炎的临床试验结果。\""));
+        assert!(json_str.contains("\"abstractZh\":\"本研究评估了空间转录组学基准测试结果。\""));
+    }
+
+    #[test]
+    fn test_scholar_avatar_roundtrip_and_batch_paper_flags() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let saved = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                name: "Alice Smith".into(),
+                affiliation: Some("Stanford University".into()),
+                avatar_url: Some("/cache/avatars/alice.jpg".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.avatar_url, "/cache/avatars/alice.jpg");
+
+        // Updating without avatar_url preserves existing avatar
+        let edited = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                id: Some(saved.id.clone()),
+                name: "Alice Smith".into(),
+                affiliation: Some("MIT CSAIL".into()),
+                avatar_url: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.avatar_url, "/cache/avatars/alice.jpg");
+
+        let updated_avatar =
+            scholar_update_avatar_inner(&conn, &saved.id, "/cache/avatars/alice_v2.png").unwrap();
+        assert_eq!(updated_avatar.avatar_url, "/cache/avatars/alice_v2.png");
+
+        // Insert 3 papers and batch mark read/starred
+        let now = db::now_iso();
+        for idx in 1..=3 {
+            let rec = OpenAlexWorkRecord {
+                external_id: format!("pmid:9000000{idx}"),
+                title: format!("Computational Biology Benchmark {idx}"),
+                authors: vec!["Alice Smith".into()],
+                venue: "Bioinformatics".into(),
+                year: Some(2026),
+                published_date: format!("2026-01-0{idx}"),
+                doi: format!("10.1000/bio.{idx}"),
+                url: format!("https://doi.org/10.1000/bio.{idx}"),
+                pdf_url: String::new(),
+                abstract_text: "Benchmark abstract.".into(),
+            };
+            assert!(upsert_synced_work(&conn, &saved.id, &rec, "pubmed", &[], &[], &now));
+        }
+
+        let papers = scholar_list_papers_inner(&conn, None).unwrap();
+        assert_eq!(papers.len(), 3);
+        let ids: Vec<String> = papers.iter().take(2).map(|p| p.id.clone()).collect();
+
+        let n = scholar_batch_update_paper_flags_inner(&conn, &ids, Some(true), None).unwrap();
+        assert_eq!(n, 2);
+
+        let after_read = scholar_list_papers_inner(&conn, None).unwrap();
+        let read_count = after_read.iter().filter(|p| p.is_read).count();
+        assert_eq!(read_count, 2);
+
+        let all_ids: Vec<String> = after_read.iter().map(|p| p.id.clone()).collect();
+        let n_star = scholar_batch_update_paper_flags_inner(&conn, &all_ids, None, Some(true)).unwrap();
+        assert_eq!(n_star, 3);
+        assert_eq!(
+            scholar_list_papers_inner(&conn, None)
+                .unwrap()
+                .iter()
+                .filter(|p| p.is_starred)
+                .count(),
+            3
+        );
+        // Empty input is a no-op
+        assert_eq!(
+            scholar_batch_update_paper_flags_inner(&conn, &[], Some(false), None).unwrap(),
+            0
+        );
     }
 }

@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
-use rusqlite::{params, Connection, ErrorCode, OpenFlags};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::db;
 use crate::state::AppState;
 use crate::zotero_models::{
-    CreateAnnotationInput, CreateNoteInput, PendingAnnotationPayload, PendingNotePayload,
+    CreateAnnotationInput, CreateNoteInput, DeleteAnnotationInput, DeleteAnnotationResult,
+    PendingAnnotationPayload, PendingDeleteAnnotationPayload, PendingNotePayload,
     UpdateAnnotationInput, ZoteroAnnotation, ZoteroAnnotationPosition, ZoteroFlushResult,
-    ZoteroNote, ZoteroPendingWrite,
+    ZoteroNote, ZoteroPendingWrite, ZoteroPendingWriteType,
 };
 use crate::zotero_service;
 
@@ -476,6 +477,48 @@ pub fn insert_note_in_tx(conn: &Connection, payload: &PendingNotePayload) -> Res
     Ok((key, now))
 }
 
+/// Safely deletes a Zotero 7 PDF annotation inside an active SQLite transaction.
+/// - Local-only unsynced annotations (`version == 0 && synced == 0`): cleanly cascade-delete from `itemTags`, `itemAnnotations`, and `items`.
+/// - Synced annotations (`version > 0 || synced != 0`): Zotero-native soft-delete via `deletedItems` + `items.synced = 0`, preserving full Zotero cloud sync consistency.
+pub fn delete_annotation_in_tx(conn: &Connection, key: &str) -> Result<bool> {
+    let existing: Option<(i64, i64, i64)> = conn
+        .query_row(
+            "SELECT i.itemID, i.version, i.synced
+             FROM items i
+             JOIN itemAnnotations an ON i.itemID = an.itemID
+             LEFT JOIN deletedItems d ON i.itemID = d.itemID
+             WHERE i.key = ?1 AND d.itemID IS NULL",
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let Some((item_id, version, synced)) = existing else {
+        return Ok(false);
+    };
+
+    if version == 0 && synced == 0 {
+        conn.execute("DELETE FROM itemTags WHERE itemID = ?1", params![item_id])?;
+        conn.execute(
+            "DELETE FROM itemAnnotations WHERE itemID = ?1",
+            params![item_id],
+        )?;
+        conn.execute("DELETE FROM items WHERE itemID = ?1", params![item_id])?;
+    } else {
+        let now = now_zotero_utc();
+        conn.execute(
+            "INSERT OR IGNORE INTO deletedItems (itemID, dateDeleted) VALUES (?1, ?2)",
+            params![item_id, &now],
+        )?;
+        conn.execute(
+            "UPDATE items SET synced = 0, dateModified = ?1, clientDateModified = ?1 WHERE itemID = ?2",
+            params![&now, item_id],
+        )?;
+    }
+
+    Ok(true)
+}
+
 fn open_live_zotero_rw(db_path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         db_path,
@@ -593,6 +636,63 @@ async fn web_api_create_note(creds: &WebApiCreds, payload: &PendingNotePayload) 
         .as_str()
         .ok_or_else(|| anyhow!("Zotero Web API 未返回新建笔记 key"))?;
     Ok(key.to_string())
+}
+
+async fn web_api_delete_annotation(creds: &WebApiCreds, key: &str) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let url = format!("https://api.zotero.org/users/{}/items/{}", creds.user_id, key);
+
+    let get_resp = client
+        .get(&url)
+        .header("Zotero-API-Key", &creds.api_key)
+        .header("Zotero-API-Version", "3")
+        .send()
+        .await?;
+
+    if get_resp.status().as_u16() == 404 {
+        return Ok(());
+    }
+    if !get_resp.status().is_success() {
+        return Err(anyhow!(
+            "Zotero Web API 查询批注版本失败 ({})",
+            get_resp.status()
+        ));
+    }
+
+    let version_hdr = get_resp
+        .headers()
+        .get("Last-Modified-Version")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let version = if let Some(v) = version_hdr {
+        v
+    } else {
+        let parsed: serde_json::Value = get_resp.json().await?;
+        parsed["version"]
+            .as_i64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "0".to_string())
+    };
+
+    let del_resp = client
+        .delete(&url)
+        .header("Zotero-API-Key", &creds.api_key)
+        .header("Zotero-API-Version", "3")
+        .header("If-Unmodified-Since-Version", &version)
+        .send()
+        .await?;
+
+    let status = del_resp.status();
+    if status.is_success() || status.as_u16() == 404 {
+        Ok(())
+    } else {
+        Err(anyhow!("Zotero Web API 删除批注失败 ({status})"))
+    }
 }
 
 // ============================================================
@@ -937,6 +1037,132 @@ pub async fn update_annotation(
     }
 }
 
+pub async fn delete_annotation(
+    state: &AppState,
+    input: DeleteAnnotationInput,
+) -> Result<DeleteAnnotationResult> {
+    let trimmed_key = input.key.trim().to_string();
+    if trimmed_key.is_empty() {
+        return Err(anyhow!("批注 key 不能为空"));
+    }
+
+    let pending_id = input
+        .pending_write_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| trimmed_key.strip_prefix("pending:").map(|s| s.to_string()));
+
+    // Case A: Pending local annotation -> cancel directly in orion.db
+    if let Some(pw_id) = pending_id {
+        delete_pending_write(state, &pw_id)?;
+        return Ok(DeleteAnnotationResult {
+            deleted_key: trimmed_key,
+            mode: "cancelled_pending".to_string(),
+            pending_write_id: Some(pw_id),
+        });
+    }
+
+    // Case B, Path 1: Optional Zotero Web API v3
+    if let Some(creds) = load_web_api_creds(state)? {
+        if web_api_delete_annotation(&creds, &trimmed_key).await.is_ok() {
+            return Ok(DeleteAnnotationResult {
+                deleted_key: trimmed_key,
+                mode: "web_api".to_string(),
+                pending_write_id: None,
+            });
+        }
+    }
+
+    // Case B, Path 2: Safe Direct Local SQLite Write-Back (ONLY when Zotero Desktop is closed)
+    let _guard = state.zotero_lock.lock().await;
+    let zotero_dir = zotero_service::get_zotero_dir(state)?;
+    let live_db = zotero_dir.join("zotero.sqlite");
+    let zotero_running =
+        zotero_service::is_zotero_process_running() || zotero_service::probe_zotero_local_api().await;
+
+    if !zotero_running && live_db.exists() {
+        let direct_attempt: Result<bool> = (|| {
+            let _ = ensure_session_backup(&zotero_dir, &state.zotero_backed_up)?;
+            let conn = open_live_zotero_rw(&live_db)?;
+            conn.execute_batch("BEGIN IMMEDIATE;")?;
+            match delete_annotation_in_tx(&conn, &trimmed_key) {
+                Ok(existed) => {
+                    conn.execute_batch("COMMIT;")?;
+                    finalize_wal_checkpoint(&conn);
+                    Ok(existed)
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    Err(e)
+                }
+            }
+        })();
+
+        match direct_attempt {
+            Ok(_) => {
+                zotero_service::invalidate_snapshot_cache(&state.cache_dir);
+                return Ok(DeleteAnnotationResult {
+                    deleted_key: trimmed_key,
+                    mode: "direct_sqlite".to_string(),
+                    pending_write_id: None,
+                });
+            }
+            Err(e) if is_sqlite_lock_err(&e) => {
+                // Fall through cleanly to Path 3 pending delete queue
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    // Case B, Path 3: Queue deletion in orion.db (deduplicated per annotation key)
+    let existing_queued: Option<String> = {
+        let conn = state.lock_db()?;
+        let list = zotero_service::load_pending_writes(
+            &conn,
+            Some(&input.parent_item_key),
+            Some("pending"),
+        )?;
+        list.into_iter().find_map(|pw| {
+            if pw.write_type == ZoteroPendingWriteType::DeleteAnnotation.as_str() {
+                if let Ok(p) = serde_json::from_str::<PendingDeleteAnnotationPayload>(&pw.payload_json)
+                {
+                    if p.key == trimmed_key {
+                        return Some(pw.id);
+                    }
+                }
+            }
+            None
+        })
+    };
+
+    if let Some(existing_id) = existing_queued {
+        return Ok(DeleteAnnotationResult {
+            deleted_key: trimmed_key,
+            mode: "queued".to_string(),
+            pending_write_id: Some(existing_id),
+        });
+    }
+
+    let payload = PendingDeleteAnnotationPayload {
+        key: trimmed_key.clone(),
+        parent_item_key: input.parent_item_key.clone(),
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let (pw_id, _) = enqueue_pending_write(
+        state,
+        ZoteroPendingWriteType::DeleteAnnotation.as_str(),
+        &input.parent_item_key,
+        None,
+        &payload_json,
+    )?;
+
+    Ok(DeleteAnnotationResult {
+        deleted_key: trimmed_key,
+        mode: "queued".to_string(),
+        pending_write_id: Some(pw_id),
+    })
+}
+
 pub async fn create_note(state: &AppState, input: CreateNoteInput) -> Result<ZoteroNote> {
     let (effective_title, note_html) = wrap_zotero_note_html(
         &input.title,
@@ -1081,9 +1307,16 @@ pub async fn flush_pending_writes(state: &AppState) -> Result<ZoteroFlushResult>
         let mut failed = 0usize;
         let mut errors = Vec::new();
         for pw in &pending {
-            let res = if pw.write_type == "annotation" {
+            let res = if pw.write_type == ZoteroPendingWriteType::Annotation.as_str() {
                 match serde_json::from_str::<PendingAnnotationPayload>(&pw.payload_json) {
                     Ok(p) => web_api_create_annotation(&creds, &p).await,
+                    Err(e) => Err(anyhow!(e)),
+                }
+            } else if pw.write_type == ZoteroPendingWriteType::DeleteAnnotation.as_str() {
+                match serde_json::from_str::<PendingDeleteAnnotationPayload>(&pw.payload_json) {
+                    Ok(p) => web_api_delete_annotation(&creds, &p.key)
+                        .await
+                        .map(|_| p.key),
                     Err(e) => Err(anyhow!(e)),
                 }
             } else {
@@ -1194,17 +1427,24 @@ pub async fn flush_pending_writes(state: &AppState) -> Result<ZoteroFlushResult>
     let mut failed_items: Vec<(String, String)> = Vec::new();
 
     for pw in &pending {
-        let res: Result<(String, String)> = if pw.write_type == "annotation" {
-            match serde_json::from_str::<PendingAnnotationPayload>(&pw.payload_json) {
-                Ok(p) => insert_annotation_in_tx(&zot_conn, &p),
-                Err(e) => Err(anyhow!("无效的批注 JSON: {e}")),
-            }
-        } else {
-            match serde_json::from_str::<PendingNotePayload>(&pw.payload_json) {
-                Ok(p) => insert_note_in_tx(&zot_conn, &p),
-                Err(e) => Err(anyhow!("无效的笔记 JSON: {e}")),
-            }
-        };
+        let res: Result<(String, String)> =
+            if pw.write_type == ZoteroPendingWriteType::Annotation.as_str() {
+                match serde_json::from_str::<PendingAnnotationPayload>(&pw.payload_json) {
+                    Ok(p) => insert_annotation_in_tx(&zot_conn, &p),
+                    Err(e) => Err(anyhow!("无效的批注 JSON: {e}")),
+                }
+            } else if pw.write_type == ZoteroPendingWriteType::DeleteAnnotation.as_str() {
+                match serde_json::from_str::<PendingDeleteAnnotationPayload>(&pw.payload_json) {
+                    Ok(p) => delete_annotation_in_tx(&zot_conn, &p.key)
+                        .map(|_| (p.key, now_zotero_utc())),
+                    Err(e) => Err(anyhow!("无效的删除批注 JSON: {e}")),
+                }
+            } else {
+                match serde_json::from_str::<PendingNotePayload>(&pw.payload_json) {
+                    Ok(p) => insert_note_in_tx(&zot_conn, &p),
+                    Err(e) => Err(anyhow!("无效的笔记 JSON: {e}")),
+                }
+            };
 
         match res {
             Ok((key, _)) => succeeded.push((pw.id.clone(), key)),
@@ -1320,6 +1560,11 @@ mod tests {
              );
              CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, nameNormalized TEXT);
              CREATE TABLE itemTags (itemID INT NOT NULL, tagID INT NOT NULL, type INT NOT NULL, PRIMARY KEY(itemID, tagID));
+             CREATE TABLE deletedItems (
+               itemID INTEGER PRIMARY KEY,
+               dateDeleted TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               FOREIGN KEY (itemID) REFERENCES items(itemID) ON DELETE CASCADE
+             );
 
              INSERT INTO libraries VALUES (1, 'user');
              INSERT INTO itemTypes VALUES (1, 'annotation'), (3, 'attachment'), (22, 'journalArticle'), (28, 'note');
@@ -1429,6 +1674,71 @@ mod tests {
             .unwrap();
         assert_eq!((n_ver, n_synced, n_parent), (0, 0, 10));
         assert!(n_html.contains("zotero-note znv1"));
+
+        drop(conn);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_delete_annotation_in_tx_local_vs_synced() {
+        let (path, conn) = create_temp_zotero_db();
+
+        let local_payload = PendingAnnotationPayload {
+            parent_item_key: "PAPER001".to_string(),
+            parent_attachment_key: "PDFATT01".to_string(),
+            annotation_type: "highlight".to_string(),
+            text: Some("Local draft highlight".to_string()),
+            comment: None,
+            color: "#ffd400".to_string(),
+            page_label: "1".to_string(),
+            sort_index: "00000|000000|00100".to_string(),
+            position: ZoteroAnnotationPosition {
+                page_index: 0,
+                rects: vec![[50.0, 680.0, 300.0, 692.0]],
+            },
+            tags: vec![],
+        };
+
+        conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (local_key, _) = insert_annotation_in_tx(&conn, &local_payload).unwrap();
+        conn.execute(
+            "INSERT INTO items (itemID, itemTypeID, dateAdded, dateModified, clientDateModified, libraryID, key, version, synced, clientVersion)
+             VALUES (25, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 1, 'SYNCED01', 12, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO itemAnnotations (itemID, parentItemID, type, text, color, pageLabel, sortIndex, position, isExternal)
+             VALUES (25, 11, 1, 'Synced text', '#5fb236', '2', '00001|000000|00100', '{\"pageIndex\":1,\"rects\":[]}', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("COMMIT;").unwrap();
+
+        conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        assert!(delete_annotation_in_tx(&conn, &local_key).unwrap());
+        assert!(delete_annotation_in_tx(&conn, "SYNCED01").unwrap());
+        assert!(!delete_annotation_in_tx(&conn, "SYNCED01").unwrap());
+        conn.execute_batch("COMMIT;").unwrap();
+
+        let local_remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE key = ?1",
+                params![&local_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_remaining, 0);
+
+        let (synced_flag, deleted_count): (i64, i64) = conn
+            .query_row(
+                "SELECT i.synced, (SELECT COUNT(*) FROM deletedItems WHERE itemID = i.itemID)
+                 FROM items i WHERE i.key = 'SYNCED01'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((synced_flag, deleted_count), (0, 1));
 
         drop(conn);
         let _ = fs::remove_file(path);

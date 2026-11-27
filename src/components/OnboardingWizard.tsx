@@ -24,7 +24,7 @@ import { OrionLogo } from "./OrionLogo";
 import { AiModelSelector } from "./AiModelSelector";
 import { CodexLoginPanel } from "./CodexLoginPanel";
 import { CustomApiConfigPanel } from "./CustomApiConfigPanel";
-import { ORION_EASE_OUT_EXPO, ORION_SPRING_PILL, SpringModal } from "./Motion";
+import { ActivePill, ORION_EASE_OUT_EXPO, ORION_SPRING_PILL, SpringModal } from "./Motion";
 import { Badge, cn, getErrorMessage } from "./SharedUi";
 import { useTheme } from "./ThemeContext";
 import { useToast } from "./ToastContext";
@@ -134,7 +134,7 @@ export function OnboardingWizard({
       window.dispatchEvent(new Event("orion:ai-updated"));
       onCompleted(next);
       toast.success(
-        skipped ? "已跳过初始引导，可随时在设置中心调整" : "科研工作台配置完成！",
+        skipped ? "已跳过初始引导，可随时在设置中心调整" : "配置完成",
       );
     } catch (err) {
       toast.error(getErrorMessage(err), "保存配置失败");
@@ -182,11 +182,8 @@ export function OnboardingWizard({
               className="text-[16px] font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
             >
-              欢迎使用 Orion Studio v1.3
+              欢迎使用 Orion Studio v1.5
             </h2>
-            <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-              配置科研署名、外观主题与 AI 推理引擎（ChatGPT 登录或自定义 API）
-            </p>
           </div>
         </div>
 
@@ -220,10 +217,10 @@ export function OnboardingWizard({
               <button
                 key={item.idx}
                 type="button"
+                data-ripple="true"
                 onClick={() => setStep(item.idx)}
-                className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors"
+                className="relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors"
                 style={{
-                  backgroundColor: active ? "var(--accent-soft)" : "transparent",
                   color: active
                     ? "var(--accent)"
                     : passed
@@ -231,13 +228,22 @@ export function OnboardingWizard({
                       : "var(--text-muted)",
                 }}
               >
-                {passed && <Check className="h-3.5 w-3.5" />}
-                <span>{item.label}</span>
-                {i === 0 && (
-                  <span className="ml-1 opacity-35" aria-hidden="true">
-                    /
-                  </span>
+                {active && (
+                  <ActivePill
+                    layoutId="onboarding-step-pill"
+                    className="pointer-events-none absolute inset-0 rounded-lg"
+                    style={{ backgroundColor: "var(--accent-soft)" }}
+                  />
                 )}
+                <span className="relative z-10 flex items-center gap-1.5">
+                  {passed && <Check className="h-3.5 w-3.5" />}
+                  <span>{item.label}</span>
+                  {i === 0 && (
+                    <span className="ml-1 opacity-35" aria-hidden="true">
+                      /
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}
@@ -298,9 +304,6 @@ export function OnboardingWizard({
                     className="orion-input w-full px-3 py-2 text-[13px]"
                     autoFocus
                   />
-                  <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    直接显示在总看板顶部，随时可点击修改
-                  </p>
                 </div>
 
                 <div>
@@ -541,7 +544,7 @@ export function OnboardingWizard({
                     关闭窗口时最小化到系统托盘
                   </div>
                   <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    退居任务栏后台运行不中断 AI 任务，双击托盘图标恢复，右键可彻底退出
+                    隐藏至系统托盘，点击托盘图标恢复
                   </p>
                 </div>
                 <label className="relative inline-flex cursor-pointer items-center">
@@ -568,17 +571,17 @@ export function OnboardingWizard({
 
               {/* Built-in open-source capabilities note */}
               <div
-                className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-[12px]"
+                className="flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12px]"
                 style={{
                   backgroundColor: "var(--emerald-soft)",
                   border: "1px solid var(--emerald-border)",
                   color: "var(--emerald)",
                 }}
               >
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  内置零登录多源学术搜索引擎（<strong>PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv</strong>）、OA PDF 瀑布流下载、多格式引用导出与 12 份通用湿/干实验 SOP 模板。
-                </div>
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>
+                  内置多源学术搜索、OA PDF 下载与 12 份实验 SOP 模板。
+                </span>
               </div>
             </motion.div>
           )}

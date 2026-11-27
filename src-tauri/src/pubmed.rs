@@ -208,6 +208,9 @@ impl PubMedScholarCandidate {
             topics: self.topics,
             recent_journals: self.recent_journals,
             sample_papers: formatted_samples,
+            avatar_url: String::new(),
+            match_reason: String::new(),
+            chinese_name: String::new(),
         }
     }
 }
@@ -2470,7 +2473,79 @@ fn names_likely_same_person(a: &str, b: &str) -> bool {
     ta.len() == 2 && tb.len() == 2 && ta[0] == tb[1] && ta[1] == tb[0]
 }
 
-fn merge_pubmed_and_openalex(
+/// Executes a raw AI-constructed PubMed boolean term (plus optional Europe PMC query)
+/// and clusters the retrieved publications into deduplicated scholar candidates.
+pub async fn search_scholars_by_raw_query(
+    raw_pubmed_term: &str,
+    europepmc_query: Option<&str>,
+    author_name_hint: &str,
+    affiliation_hint: Option<&str>,
+    opts: &PubMedOptions,
+) -> Result<Vec<PubMedScholarCandidate>> {
+    let pm_term = raw_pubmed_term.trim();
+    if pm_term.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let epmc_q = europepmc_query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let (pm_res, epmc_res) = tokio::join!(
+        search_pubmed_papers(pm_term, None, 20, opts),
+        async {
+            if let Some(ref q) = epmc_q {
+                search_europepmc_papers(q, None, 20, Some("CITED desc"), opts).await
+            } else {
+                Ok((0, Vec::new()))
+            }
+        }
+    );
+
+    let mut combined_works = Vec::new();
+    let mut pm_count = 0i64;
+    let mut epmc_count = 0i64;
+    let mut pm_err: Option<anyhow::Error> = None;
+
+    match pm_res {
+        Ok((cnt, works)) => {
+            pm_count = cnt;
+            combined_works.extend(works);
+        }
+        Err(e) => pm_err = Some(e),
+    }
+    if let Ok((cnt, works)) = epmc_res {
+        epmc_count = cnt;
+        combined_works.extend(works);
+    }
+
+    if combined_works.is_empty() {
+        if let Some(e) = pm_err {
+            return Err(e);
+        }
+        return Ok(Vec::new());
+    }
+
+    let parsed = ParsedScholarQuery {
+        raw: pm_term.to_string(),
+        orcid: extract_orcid(pm_term),
+        is_raw_pubmed_syntax: true,
+        author_name: author_name_hint.trim().to_string(),
+        affiliation_hint: affiliation_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        topic_hint: None,
+    };
+
+    let deduped = dedupe_works(combined_works);
+    Ok(cluster_scholars_from_works(
+        deduped, &parsed, pm_count, epmc_count,
+    ))
+}
+
+pub fn merge_pubmed_and_openalex(
     pm_candidates: Vec<PubMedScholarCandidate>,
     oa_candidates: Vec<OpenAlexAuthorEnriched>,
 ) -> Vec<ScholarSearchCandidate> {
@@ -2565,6 +2640,9 @@ fn merge_pubmed_and_openalex(
                 topics: cand.topics,
                 recent_journals: Vec::new(),
                 sample_papers: Vec::new(),
+                avatar_url: String::new(),
+                match_reason: String::new(),
+                chinese_name: String::new(),
             });
         }
     }
@@ -2630,7 +2708,7 @@ pub async fn search_unified_scholars(
         }
     };
 
-    // For CJK scholar names (e.g. "钟南山", "张长青", "欧阳宏伟"), query OpenAlex first to discover
+    // For CJK scholar names (e.g. "朱军", "施一公"), query OpenAlex first to discover
     // ORCID / Romanized English names, then bridge into PubMed/Europe PMC automatically!
     if contains_cjk(trimmed) && extract_orcid(trimmed).is_none() {
         let oa_res = openalex::search_authors_enhanced(trimmed, affiliation, openalex_email).await;

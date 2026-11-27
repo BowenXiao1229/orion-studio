@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
 import {
   AlertTriangle,
   CalendarRange,
   CheckCircle2,
+  GitBranch,
   Loader2,
   MapPin,
   Plus,
@@ -20,6 +20,7 @@ import {
   timelineDelete,
   timelineList,
   timelineUpsert,
+  topicList,
 } from "../lib/tauri";
 import {
   Badge,
@@ -34,7 +35,16 @@ import {
   parseLocalDate,
   todayIsoDate,
 } from "../components/SharedUi";
-import { AnimatedNumber, ORION_SPRING_PILL } from "../components/Motion";
+import {
+  AnimatePresence,
+  AnimatedNumber,
+  CheckBounce,
+  EASE_OUT_EXPO,
+  ORION_SPRING_PILL,
+  SPRING_FLOAT,
+  StaggerItem,
+  motion,
+} from "../components/Motion";
 import { useToast } from "../components/ToastContext";
 
 type TimelineSubTab = "mine" | "milestones" | "submissions";
@@ -159,7 +169,7 @@ function CountdownRing({ event }: { event: TimelineEvent }) {
           stroke="var(--border-subtle)"
           strokeWidth="3.2"
         />
-        <circle
+        <motion.circle
           cx="28"
           cy="28"
           r={radius}
@@ -168,8 +178,9 @@ function CountdownRing({ event }: { event: TimelineEvent }) {
           strokeWidth="3.2"
           strokeLinecap="round"
           strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
-          style={{ transition: "stroke-dashoffset 250ms ease" }}
+          initial={{ strokeDashoffset: circumference }}
+          animate={{ strokeDashoffset: dashOffset }}
+          transition={{ duration: 0.65, ease: EASE_OUT_EXPO }}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
@@ -441,44 +452,49 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
       </svg>
 
       {/* Rich Hover Tooltip */}
-      {hovered && (
-        <div
-          className="pointer-events-none absolute z-30 w-64 rounded-xl p-3 text-[12px] shadow-xl"
-          style={{
-            left: Math.min(Math.max(12, hovered.x - 120), Math.max(12, width - 268)),
-            top: Math.max(0, hovered.y - 108),
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-          }}
-        >
-          <div className="font-semibold" style={{ color: "var(--text-primary)" }}>
-            {hovered.event.title}
-          </div>
-          {hovered.event.subtitle && (
-            <div className="mt-0.5 truncate text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-              {hovered.event.subtitle}
+      <AnimatePresence>
+        {hovered && (
+          <motion.div
+            key={hovered.event.id}
+            initial={{ opacity: 0, y: 6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 4, scale: 0.97 }}
+            transition={SPRING_FLOAT}
+            className="orion-glass-popover pointer-events-none absolute z-30 w-64 rounded-xl p-3 text-[12px]"
+            style={{
+              left: Math.min(Math.max(12, hovered.x - 120), Math.max(12, width - 268)),
+              top: Math.max(0, hovered.y - 108),
+            }}
+          >
+            <div className="font-semibold" style={{ color: "var(--text-primary)" }}>
+              {hovered.event.title}
             </div>
-          )}
-          <div
-            className="mt-2 flex items-center justify-between text-[11.5px] tabular-nums"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <span>{formatSlashDate(hovered.event.targetDate)}</span>
-            <span>
-              {daysUntil(hovered.event.targetDate) < 0
-                ? `已逾期 ${Math.abs(daysUntil(hovered.event.targetDate))} 天`
-                : `剩余 ${daysUntil(hovered.event.targetDate)} 天`}
-            </span>
-          </div>
-          <div
-            className="mt-1 flex items-center justify-between text-[11px]"
-            style={{ color: "var(--text-muted)" }}
-          >
-            <span>{STATUS_LABELS[hovered.event.status]}</span>
-            <span className="tabular-nums">进度 {hovered.event.progress}%</span>
-          </div>
-        </div>
-      )}
+            {hovered.event.subtitle && (
+              <div className="mt-0.5 truncate text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                {hovered.event.subtitle}
+              </div>
+            )}
+            <div
+              className="mt-2 flex items-center justify-between text-[11.5px] tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <span>{formatSlashDate(hovered.event.targetDate)}</span>
+              <span>
+                {daysUntil(hovered.event.targetDate) < 0
+                  ? `已逾期 ${Math.abs(daysUntil(hovered.event.targetDate))} 天`
+                  : `剩余 ${daysUntil(hovered.event.targetDate)} 天`}
+              </span>
+            </div>
+            <div
+              className="mt-1 flex items-center justify-between text-[11px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <span>{STATUS_LABELS[hovered.event.status]}</span>
+              <span className="tabular-nums">进度 {hovered.event.progress}%</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -490,6 +506,7 @@ export default function TimelinePage(_props: PageProps) {
   const toast = useToast();
 
   const [events, setEvents] = useState<TimelineEvent[]>([]);
+  const [topicNames, setTopicNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [subTab, setSubTab] = useState<TimelineSubTab>("mine");
   const [selectedLine, setSelectedLine] = useState<string>("__all__");
@@ -511,8 +528,12 @@ export default function TimelinePage(_props: PageProps) {
     }
     if (!silent) setLoading(true);
     try {
-      const list = await timelineList();
+      const [list, topics] = await Promise.all([
+        timelineList(),
+        topicList().catch(() => []),
+      ]);
       setEvents(list);
+      setTopicNames(topics.map((t) => t.name).filter(Boolean));
     } catch (err) {
       toast.error(getErrorMessage(err), "加载时间轴失败");
     } finally {
@@ -522,15 +543,18 @@ export default function TimelinePage(_props: PageProps) {
 
   useEffect(() => {
     void loadEvents();
+    const onTopicsUpdated = () => void loadEvents(true);
+    window.addEventListener("orion:research-lines-updated", onTopicsUpdated);
+    return () => window.removeEventListener("orion:research-lines-updated", onTopicsUpdated);
   }, [loadEvents]);
 
   const researchLines = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(topicNames);
     for (const ev of events) {
       if (ev.researchLine.trim()) set.add(ev.researchLine.trim());
     }
     return Array.from(set);
-  }, [events]);
+  }, [events, topicNames]);
 
   const metrics = useMemo(() => {
     const within180 = events.filter((ev) => {
@@ -817,7 +841,7 @@ export default function TimelinePage(_props: PageProps) {
           </div>
 
           <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            <AnimatedNumber value={metrics.within180} /> 个节点在未来 180 天内 · 点击标记可编辑
+            <AnimatedNumber value={metrics.within180} /> 个节点 · 点击编辑
           </span>
         </div>
 
@@ -841,10 +865,10 @@ export default function TimelinePage(_props: PageProps) {
           <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
             {urgentEvents.length > 0 ? (
               <>
-                <AnimatedNumber value={urgentEvents.length} /> 个节点已逾期或 14 天内到期
+                <AnimatedNumber value={urgentEvents.length} /> 个节点 14 天内到期或已逾期
               </>
             ) : (
-              "未来 14 天节奏充裕，暂无紧急或逾期节点"
+              "暂无紧急或逾期节点"
             )}
           </span>
         </div>
@@ -962,6 +986,15 @@ export default function TimelinePage(_props: PageProps) {
 
           <button
             type="button"
+            onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+            className="orion-btn-ghost h-8 px-2.5 text-[12px]"
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            管理研究线
+          </button>
+
+          <button
+            type="button"
             onClick={() => setStarredOnly((v) => !v)}
             className={cn(
               starredOnly ? "orion-btn-primary" : "orion-btn-secondary",
@@ -988,8 +1021,7 @@ export default function TimelinePage(_props: PageProps) {
           <div className="orion-card">
             <EmptyState
               icon={<CalendarRange className="h-5 w-5" />}
-              title="暂无科研时间节点"
-              description="添加论文投稿截止日、动物实验终点、组会汇报或基金节点，直观掌握未来 180 天倒计时。"
+              title="暂无时间轴节点"
               action={
                 <button
                   type="button"
@@ -997,21 +1029,21 @@ export default function TimelinePage(_props: PageProps) {
                   className="orion-btn-primary px-3.5 py-1.5 text-[13px]"
                 >
                   <Plus className="h-4 w-4" />
-                  新建首个节点
+                  新建节点
                 </button>
               }
             />
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-4">
-            {filteredEvents.map((ev) => {
+            {filteredEvents.map((ev, idx) => {
               const typeMeta = EVENT_TYPE_META[ev.eventType] ?? EVENT_TYPE_META.milestone;
               return (
-                <article
-                  key={ev.id}
-                  onClick={() => openEditModal(ev)}
-                  className="orion-card orion-card-hover flex cursor-pointer flex-col justify-between p-4"
-                >
+                <StaggerItem key={ev.id} index={idx}>
+                  <article
+                    onClick={() => openEditModal(ev)}
+                    className="orion-card orion-card-interactive flex h-full cursor-pointer flex-col justify-between p-4"
+                  >
                   <div>
                     {/* Top Row: Title + Type Pill + Star Toggle */}
                     <div className="flex items-start justify-between gap-2">
@@ -1035,13 +1067,15 @@ export default function TimelinePage(_props: PageProps) {
                         className="-mr-1 -mt-0.5 rounded p-1 transition-transform hover:scale-110"
                         aria-label={ev.starred ? "取消星标" : "设为重点关注"}
                       >
-                        <Star
-                          className="h-4 w-4"
-                          style={{
-                            color: ev.starred ? "var(--amber)" : "var(--text-muted)",
-                            fill: ev.starred ? "var(--amber)" : "none",
-                          }}
-                        />
+                        <CheckBounce checked={ev.starred}>
+                          <Star
+                            className="h-4 w-4"
+                            style={{
+                              color: ev.starred ? "var(--amber)" : "var(--text-muted)",
+                              fill: ev.starred ? "var(--amber)" : "none",
+                            }}
+                          />
+                        </CheckBounce>
                       </button>
                     </div>
 
@@ -1110,10 +1144,17 @@ export default function TimelinePage(_props: PageProps) {
                       className="shrink-0 tabular-nums text-[12px] font-medium"
                       style={{ color: "var(--text-secondary)" }}
                     >
-                      {ev.acceptanceRate ? `录用 ${ev.acceptanceRate}` : `进度 ${ev.progress}%`}
+                      {ev.acceptanceRate ? (
+                        `录用 ${ev.acceptanceRate}`
+                      ) : (
+                        <>
+                          进度 <AnimatedNumber value={ev.progress} suffix="%" />
+                        </>
+                      )}
                     </span>
                   </div>
-                </article>
+                  </article>
+                </StaggerItem>
               );
             })}
           </div>
@@ -1259,19 +1300,35 @@ export default function TimelinePage(_props: PageProps) {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label
-                className="mb-1 block text-[12px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                所属研究线
-              </label>
+              <div className="mb-1 flex items-center justify-between">
+                <label
+                  className="text-[12px] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  所属研究线
+                </label>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+                  className="text-[11px] hover:underline"
+                  style={{ color: "var(--accent)" }}
+                >
+                  管理
+                </button>
+              </div>
               <input
                 type="text"
+                list="timeline-research-lines"
                 value={form.researchLine}
                 onChange={(e) => setForm({ ...form, researchLine: e.target.value })}
                 placeholder="如 机器学习 / 基因组学"
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
               />
+              <datalist id="timeline-research-lines">
+                {researchLines.map((line) => (
+                  <option key={line} value={line} />
+                ))}
+              </datalist>
             </div>
 
             <div>

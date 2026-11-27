@@ -6,7 +6,10 @@ use rusqlite::{params, Connection, Row};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::core_models::{LabLog, LabLogInput, LabLogStepCheck, LabSop, LabSopInput, LabSopStep};
+use crate::core_models::{
+    LabDailyNote, LabDailyNoteInput, LabLog, LabLogInput, LabLogStepCheck, LabMentionRef, LabSop,
+    LabSopInput, LabSopStep,
+};
 use crate::db;
 use crate::lab_seed_sops::{self, LabSopSeedReport};
 use crate::state::AppState;
@@ -55,6 +58,21 @@ fn map_log_row(row: &Row<'_>) -> rusqlite::Result<LabLog> {
     })
 }
 
+fn map_daily_note_row(row: &Row<'_>) -> rusqlite::Result<LabDailyNote> {
+    let mentions_json: String = row.get(3)?;
+    let mentions: Vec<LabMentionRef> = serde_json::from_str(&mentions_json).unwrap_or_default();
+    Ok(LabDailyNote {
+        id: row.get(0)?,
+        date: row.get(1)?,
+        content: row.get(2)?,
+        mentions,
+        research_line: row.get(4)?,
+        mood_tag: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
 fn lab_sop_get_by_id(conn: &Connection, id: &str) -> Result<LabSop> {
     conn.query_row(
         "SELECT id, category, group_name, title, tags_json, summary, objective, principle,
@@ -78,6 +96,16 @@ fn lab_log_get_by_id(conn: &Connection, id: &str) -> Result<LabLog> {
         map_log_row,
     )
     .map_err(|e| anyhow!("Lab log not found ({id}): {e}"))
+}
+
+fn lab_daily_note_get_by_id(conn: &Connection, id: &str) -> Result<LabDailyNote> {
+    conn.query_row(
+        "SELECT id, date, content, mentions_json, research_line, mood_tag, created_at, updated_at
+         FROM lab_daily_notes WHERE id = ?1",
+        params![id],
+        map_daily_note_row,
+    )
+    .map_err(|e| anyhow!("Lab daily note not found ({id}): {e}"))
 }
 
 pub fn lab_sop_list_inner(
@@ -251,10 +279,11 @@ pub fn lab_sop_import_markdown_inner(
     Ok(imported)
 }
 
-pub fn lab_log_list_inner(
+pub fn lab_log_list_filtered_inner(
     conn: &Connection,
     sop_id: Option<&str>,
     status: Option<&str>,
+    date: Option<&str>,
 ) -> Result<Vec<LabLog>> {
     let mut sql = String::from(
         "SELECT l.id, l.sop_id, s.title, l.title, l.date, l.research_line, l.step_checks_json,
@@ -274,6 +303,10 @@ pub fn lab_log_list_inner(
         sql.push_str(" AND l.status = ?");
         values.push(rusqlite::types::Value::Text(st.to_string()));
     }
+    if let Some(dt) = date.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+        sql.push_str(" AND l.date = ?");
+        values.push(rusqlite::types::Value::Text(dt.to_string()));
+    }
 
     sql.push_str(" ORDER BY l.date DESC, l.updated_at DESC");
 
@@ -284,6 +317,14 @@ pub fn lab_log_list_inner(
         out.push(r?);
     }
     Ok(out)
+}
+
+pub fn lab_log_list_inner(
+    conn: &Connection,
+    sop_id: Option<&str>,
+    status: Option<&str>,
+) -> Result<Vec<LabLog>> {
+    lab_log_list_filtered_inner(conn, sop_id, status, None)
 }
 
 pub fn lab_log_upsert_inner(conn: &Connection, payload: LabLogInput) -> Result<LabLog> {
@@ -387,6 +428,117 @@ pub fn lab_log_delete_inner(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn lab_daily_note_list_inner(
+    conn: &Connection,
+    date: Option<&str>,
+    limit: Option<u32>,
+) -> Result<Vec<LabDailyNote>> {
+    let mut sql = String::from(
+        "SELECT id, date, content, mentions_json, research_line, mood_tag, created_at, updated_at
+         FROM lab_daily_notes
+         WHERE 1=1",
+    );
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(dt) = date.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+        sql.push_str(" AND date = ?");
+        values.push(rusqlite::types::Value::Text(dt.to_string()));
+    }
+
+    let lim = limit.unwrap_or(200).clamp(1, 500) as i64;
+    sql.push_str(" ORDER BY date DESC, created_at DESC LIMIT ?");
+    values.push(rusqlite::types::Value::Integer(lim));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), map_daily_note_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn lab_daily_note_upsert_inner(
+    conn: &Connection,
+    payload: LabDailyNoteInput,
+) -> Result<LabDailyNote> {
+    let date = payload.date.trim().to_string();
+    if date.is_empty() {
+        return Err(anyhow!("Lab daily note date cannot be empty"));
+    }
+    let content = payload.content.trim().to_string();
+    if content.is_empty() {
+        return Err(anyhow!("Lab daily note content cannot be empty"));
+    }
+
+    let now = db::now_iso();
+    let mentions: Vec<LabMentionRef> = payload
+        .mentions
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| !m.id.trim().is_empty() && !m.title.trim().is_empty())
+        .map(|m| LabMentionRef {
+            kind: match m.kind.trim() {
+                "sop" => "sop".to_string(),
+                _ => "log".to_string(),
+            },
+            id: m.id.trim().to_string(),
+            title: m.title.trim().to_string(),
+        })
+        .collect();
+    let mentions_json = serde_json::to_string(&mentions)?;
+    let research_line = payload.research_line.unwrap_or_default().trim().to_string();
+    let mood_tag = payload.mood_tag.unwrap_or_default().trim().to_string();
+
+    let target_id = payload
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    if let Some(ref existing_id) = target_id {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lab_daily_notes WHERE id = ?1)",
+            params![existing_id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            conn.execute(
+                "UPDATE lab_daily_notes
+                 SET date = ?1, content = ?2, mentions_json = ?3, research_line = ?4,
+                     mood_tag = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![
+                    date,
+                    content,
+                    mentions_json,
+                    research_line,
+                    mood_tag,
+                    now,
+                    existing_id
+                ],
+            )?;
+            return lab_daily_note_get_by_id(conn, existing_id);
+        }
+    }
+
+    let id = target_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    conn.execute(
+        "INSERT INTO lab_daily_notes (
+            id, date, content, mentions_json, research_line, mood_tag, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![id, date, content, mentions_json, research_line, mood_tag, now],
+    )?;
+
+    lab_daily_note_get_by_id(conn, &id)
+}
+
+pub fn lab_daily_note_delete_inner(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM lab_daily_notes WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn lab_sop_list(
     state: State<'_, AppState>,
@@ -434,9 +586,11 @@ pub fn lab_log_list(
     state: State<'_, AppState>,
     sop_id: Option<String>,
     status: Option<String>,
+    date: Option<String>,
 ) -> Result<Vec<LabLog>, String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
-    lab_log_list_inner(&conn, sop_id.as_deref(), status.as_deref()).map_err(|e| e.to_string())
+    lab_log_list_filtered_inner(&conn, sop_id.as_deref(), status.as_deref(), date.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -452,4 +606,108 @@ pub fn lab_log_upsert(
 pub fn lab_log_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
     lab_log_delete_inner(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn lab_daily_note_list(
+    state: State<'_, AppState>,
+    date: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<LabDailyNote>, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    lab_daily_note_list_inner(&conn, date.as_deref(), limit).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn lab_daily_note_upsert(
+    state: State<'_, AppState>,
+    payload: LabDailyNoteInput,
+) -> Result<LabDailyNote, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    lab_daily_note_upsert_inner(&conn, payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn lab_daily_note_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    lab_daily_note_delete_inner(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_lab_daily_note_crud_and_date_filter() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let log_today = lab_log_upsert_inner(
+            &conn,
+            LabLogInput {
+                title: "Protein Quantification".into(),
+                date: "2026-11-28".into(),
+                status: Some("running".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _log_other = lab_log_upsert_inner(
+            &conn,
+            LabLogInput {
+                title: "qPCR Assay".into(),
+                date: "2026-11-27".into(),
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let only_today = lab_log_list_filtered_inner(&conn, None, None, Some("2026-11-28")).unwrap();
+        assert_eq!(only_today.len(), 1);
+        assert_eq!(only_today[0].id, log_today.id);
+
+        let created = lab_daily_note_upsert_inner(
+            &conn,
+            LabDailyNoteInput {
+                id: None,
+                date: "2026-11-28".into(),
+                content: "Finished @《Protein Quantification》 standard curve R2=0.998".into(),
+                mentions: Some(vec![LabMentionRef {
+                    kind: "log".into(),
+                    id: log_today.id.clone(),
+                    title: log_today.title.clone(),
+                }]),
+                research_line: Some("Proteomics".into()),
+                mood_tag: Some("正常推进".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.mentions.len(), 1);
+        assert_eq!(created.mentions[0].id, log_today.id);
+
+        let updated = lab_daily_note_upsert_inner(
+            &conn,
+            LabDailyNoteInput {
+                id: Some(created.id.clone()),
+                date: "2026-11-28".into(),
+                content: "Updated note".into(),
+                mentions: Some(created.mentions.clone()),
+                research_line: Some("Proteomics".into()),
+                mood_tag: Some("发现现象".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.content, "Updated note");
+        assert_eq!(updated.mood_tag, "发现现象");
+
+        let list_today = lab_daily_note_list_inner(&conn, Some("2026-11-28"), None).unwrap();
+        assert_eq!(list_today.len(), 1);
+        let list_other = lab_daily_note_list_inner(&conn, Some("2026-11-27"), None).unwrap();
+        assert!(list_other.is_empty());
+
+        lab_daily_note_delete_inner(&conn, &created.id).unwrap();
+        assert!(lab_daily_note_list_inner(&conn, None, None).unwrap().is_empty());
+    }
 }

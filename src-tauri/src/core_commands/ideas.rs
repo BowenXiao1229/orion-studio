@@ -22,15 +22,16 @@ fn map_idea_row(row: &Row<'_>) -> rusqlite::Result<Idea> {
         linked_zotero_key: row.get(8)?,
         linked_lab_id: row.get(9)?,
         organized_markdown: row.get(10)?,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
+        image_path: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
     })
 }
 
 fn idea_get_by_id(conn: &Connection, id: &str) -> Result<Idea> {
     conn.query_row(
         "SELECT id, title, content, status, research_line, tags_json, source, priority,
-                linked_zotero_key, linked_lab_id, organized_markdown, created_at, updated_at
+                linked_zotero_key, linked_lab_id, organized_markdown, image_path, created_at, updated_at
          FROM ideas WHERE id = ?1",
         params![id],
         map_idea_row,
@@ -46,7 +47,7 @@ pub fn idea_list_inner(
 ) -> Result<Vec<Idea>> {
     let mut sql = String::from(
         "SELECT id, title, content, status, research_line, tags_json, source, priority,
-                linked_zotero_key, linked_lab_id, organized_markdown, created_at, updated_at
+                linked_zotero_key, linked_lab_id, organized_markdown, image_path, created_at, updated_at
          FROM ideas
          WHERE 1=1",
     );
@@ -104,12 +105,18 @@ pub fn idea_create_inner(conn: &Connection, payload: IdeaInput) -> Result<Idea> 
         .filter(|s| !s.is_empty())
         .unwrap_or("medium");
     let tags_json = serde_json::to_string(&payload.tags.unwrap_or_default())?;
+    let image_path = payload
+        .image_path
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
 
     conn.execute(
         "INSERT INTO ideas (
             id, title, content, status, research_line, tags_json, source, priority,
-            linked_zotero_key, linked_lab_id, organized_markdown, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?11)",
+            linked_zotero_key, linked_lab_id, organized_markdown, image_path, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?12, ?12)",
         params![
             id,
             title,
@@ -129,6 +136,7 @@ pub fn idea_create_inner(conn: &Connection, payload: IdeaInput) -> Result<Idea> 
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
+            image_path,
             now
         ],
     )?;
@@ -174,14 +182,18 @@ pub fn idea_update_inner(conn: &Connection, id: &str, payload: IdeaPatch) -> Res
     let organized_markdown = payload
         .organized_markdown
         .unwrap_or(existing.organized_markdown);
+    let image_path = payload
+        .image_path
+        .map(|s| s.trim().to_string())
+        .unwrap_or(existing.image_path);
     let now = db::now_iso();
 
     conn.execute(
         "UPDATE ideas
          SET title = ?1, content = ?2, status = ?3, research_line = ?4, tags_json = ?5,
              source = ?6, priority = ?7, linked_zotero_key = ?8, linked_lab_id = ?9,
-             organized_markdown = ?10, updated_at = ?11
-         WHERE id = ?12",
+             organized_markdown = ?10, image_path = ?11, updated_at = ?12
+         WHERE id = ?13",
         params![
             title,
             content,
@@ -193,6 +205,7 @@ pub fn idea_update_inner(conn: &Connection, id: &str, payload: IdeaPatch) -> Res
             linked_zotero_key,
             linked_lab_id,
             organized_markdown,
+            image_path,
             now,
             id
         ],
@@ -243,4 +256,52 @@ pub fn idea_update(
 pub fn idea_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
     idea_delete_inner(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_idea_image_path_roundtrip_and_clear() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let created = idea_create_inner(
+            &conn,
+            IdeaInput {
+                title: "Figure 2 clip".into(),
+                image_path: Some("C:/cache/clips/fig2.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(created.image_path, "C:/cache/clips/fig2.png");
+
+        let listed = idea_list_inner(&conn, None, None, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].image_path, "C:/cache/clips/fig2.png");
+
+        let preserved = idea_update_inner(
+            &conn,
+            &created.id,
+            IdeaPatch {
+                status: Some("kept".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(preserved.image_path, "C:/cache/clips/fig2.png");
+
+        let cleared = idea_update_inner(
+            &conn,
+            &created.id,
+            IdeaPatch {
+                image_path: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cleared.image_path, "");
+    }
 }

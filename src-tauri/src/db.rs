@@ -36,6 +36,8 @@ pub struct AppSettings {
     pub custom_api_key_set: bool,
     pub custom_api_model: String,
     pub custom_api_saved_models: Vec<String>,
+    // v1.5 UI layout preferences
+    pub nav_order: Vec<String>,
 }
 
 pub fn now_iso() -> String {
@@ -251,6 +253,25 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // v1.5 migration: add scholars.avatar_url, ideas.image_path, zotero_messages.quoted_image_path
+    if !table_has_column(conn, "scholars", "avatar_url")? {
+        conn.execute(
+            "ALTER TABLE scholars ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "ideas", "image_path")? {
+        conn.execute(
+            "ALTER TABLE ideas ADD COLUMN image_path TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "zotero_messages", "quoted_image_path")? {
+        conn.execute(
+            "ALTER TABLE zotero_messages ADD COLUMN quoted_image_path TEXT",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -329,6 +350,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     let codex_saved_models = parse_string_list_setting(&get("codex_saved_models_json", "[]"));
     let custom_api_saved_models =
         parse_string_list_setting(&get("custom_api_saved_models_json", "[]"));
+    let nav_order = parse_string_list_setting(&get("nav_order", "[]"));
     let ai_provider_mode = match get("ai_provider_mode", "codex_cli")
         .trim()
         .to_ascii_lowercase()
@@ -363,6 +385,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
         custom_api_key_set: is_secret_set("custom_api_key"),
         custom_api_model: get("custom_api_model", ""),
         custom_api_saved_models,
+        nav_order,
     })
 }
 
@@ -374,7 +397,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
     let codex_path = detect_default_codex_path();
     let codex_model = detect_default_codex_model();
 
-    let defaults: [(&str, &str); 24] = [
+    let defaults: [(&str, &str); 25] = [
         ("theme", "dark"),
         ("zotero_dir", &zotero_dir),
         ("codex_path", &codex_path),
@@ -399,6 +422,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         ("custom_api_key", ""),
         ("custom_api_model", ""),
         ("custom_api_saved_models_json", "[]"),
+        ("nav_order", "[]"),
     ];
 
     let mut stmt = conn.prepare(
@@ -428,6 +452,7 @@ CREATE TABLE IF NOT EXISTS scholars (
   openalex_id TEXT NOT NULL DEFAULT '',
   google_scholar_id TEXT NOT NULL DEFAULT '',
   pubmed_query TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT NOT NULL DEFAULT '',
   h_index INTEGER NOT NULL DEFAULT 0,
   works_count INTEGER NOT NULL DEFAULT 0,
   citations_count INTEGER NOT NULL DEFAULT 0,
@@ -503,6 +528,7 @@ CREATE TABLE IF NOT EXISTS ideas (
   linked_zotero_key TEXT,
   linked_lab_id TEXT,
   organized_markdown TEXT NOT NULL DEFAULT '',
+  image_path TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -558,6 +584,7 @@ CREATE TABLE IF NOT EXISTS zotero_messages (
   content TEXT NOT NULL,
   quoted_text TEXT,
   quoted_page INTEGER,
+  quoted_image_path TEXT,
   usage_json TEXT,
   created_at TEXT NOT NULL
 );
@@ -579,7 +606,7 @@ CREATE INDEX IF NOT EXISTS idx_zotero_pending_status ON zotero_pending_writes(st
 CREATE INDEX IF NOT EXISTS idx_zotero_pending_target ON zotero_pending_writes(target_item_key);
 
 -- ============================================================
--- MODULE 5: LAB SOPs & EXPERIMENT LOGS (实验协议与记录)
+-- MODULE 5: LAB SOPs, EXPERIMENT LOGS & DAILY NOTES (实验协议与记录)
 -- ============================================================
 CREATE TABLE IF NOT EXISTS lab_sops (
   id TEXT PRIMARY KEY,
@@ -617,6 +644,18 @@ CREATE TABLE IF NOT EXISTS lab_logs (
 CREATE INDEX IF NOT EXISTS idx_lab_logs_date ON lab_logs(date DESC);
 CREATE INDEX IF NOT EXISTS idx_lab_logs_sop ON lab_logs(sop_id);
 
+CREATE TABLE IF NOT EXISTS lab_daily_notes (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  mentions_json TEXT NOT NULL DEFAULT '[]',
+  research_line TEXT NOT NULL DEFAULT '',
+  mood_tag TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lab_daily_notes_date ON lab_daily_notes(date DESC, created_at DESC);
+
 -- ============================================================
 -- MODULE 6: APP SETTINGS (应用配置)
 -- ============================================================
@@ -645,7 +684,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 12, "Expected exactly 12 tables");
+        assert_eq!(table_count, 13, "Expected exactly 13 tables");
 
         let wet_count: i64 = conn
             .query_row(
@@ -686,6 +725,7 @@ mod tests {
         assert!(!settings.custom_api_key_set);
         assert!(settings.custom_api_model.is_empty());
         assert!(settings.custom_api_saved_models.is_empty());
+        assert!(settings.nav_order.is_empty());
 
         set_setting(&conn, "zotero_api_key", "secret-dummy-value").unwrap();
         set_setting(&conn, "ncbi_api_key", "ncbi-secret-key").unwrap();
@@ -708,6 +748,89 @@ mod tests {
         assert!(serialized.contains("\"semanticScholarApiKeySet\":true"));
         assert!(serialized.contains("\"customApiKeySet\":true"));
         assert!(serialized.contains("\"aiProviderMode\":\"custom_api\""));
+    }
+
+    #[test]
+    fn test_v15_migrations_idempotent() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE scholars (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    pubmed_query TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO scholars (id, name, created_at, updated_at)
+                VALUES ('s1', 'Alice', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                CREATE TABLE ideas (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'inbox',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO ideas (id, title, created_at, updated_at)
+                VALUES ('i1', 'Legacy Idea', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                CREATE TABLE zotero_sessions (
+                    id TEXT PRIMARY KEY,
+                    zotero_item_key TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO zotero_sessions (id, zotero_item_key, created_at, updated_at)
+                VALUES ('zs1', 'ITEM1234', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                CREATE TABLE zotero_messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    quoted_text TEXT,
+                    quoted_page INTEGER,
+                    usage_json TEXT,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO zotero_messages (id, session_id, role, content, created_at)
+                VALUES ('m1', 'zs1', 'user', 'Hello', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+
+        assert!(!table_has_column(&legacy, "scholars", "avatar_url").unwrap());
+        assert!(!table_has_column(&legacy, "ideas", "image_path").unwrap());
+        assert!(!table_has_column(&legacy, "zotero_messages", "quoted_image_path").unwrap());
+
+        init_db(&legacy).unwrap();
+        init_db(&legacy).unwrap();
+
+        assert!(table_has_column(&legacy, "scholars", "avatar_url").unwrap());
+        assert!(table_has_column(&legacy, "ideas", "image_path").unwrap());
+        assert!(table_has_column(&legacy, "zotero_messages", "quoted_image_path").unwrap());
+
+        let avatar: String = legacy
+            .query_row("SELECT avatar_url FROM scholars WHERE id = 's1'", [], |r| r.get(0))
+            .unwrap();
+        let img: String = legacy
+            .query_row("SELECT image_path FROM ideas WHERE id = 'i1'", [], |r| r.get(0))
+            .unwrap();
+        let quoted_img: Option<String> = legacy
+            .query_row(
+                "SELECT quoted_image_path FROM zotero_messages WHERE id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let daily_notes_exists: i64 = legacy
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'lab_daily_notes'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(avatar, "");
+        assert_eq!(img, "");
+        assert_eq!(quoted_img, None);
+        assert_eq!(daily_notes_exists, 1);
     }
 
     #[test]

@@ -2,7 +2,8 @@ use tauri::State;
 
 use crate::state::AppState;
 use crate::zotero_models::{
-    CreateAnnotationInput, CreateNoteInput, UpdateAnnotationInput, ZoteroAnnotation,
+    CreateAnnotationInput, CreateNoteInput, DeleteAnnotationInput, DeleteAnnotationResult,
+    SaveClipImageInput, SaveClipImageResult, UpdateAnnotationInput, ZoteroAnnotation,
     ZoteroCollection, ZoteroFlushResult, ZoteroItemDetail, ZoteroItemFilter, ZoteroItemSummary,
     ZoteroNote, ZoteroPendingWrite, ZoteroStatus,
 };
@@ -72,6 +73,24 @@ pub async fn zotero_update_annotation(
     zotero_writeback::update_annotation(&state, payload)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn zotero_delete_annotation(
+    state: State<'_, AppState>,
+    payload: DeleteAnnotationInput,
+) -> Result<DeleteAnnotationResult, String> {
+    zotero_writeback::delete_annotation(&state, payload)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn zotero_save_clip_image(
+    state: State<'_, AppState>,
+    payload: SaveClipImageInput,
+) -> Result<SaveClipImageResult, String> {
+    zotero_service::save_clip_image(&state, payload).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

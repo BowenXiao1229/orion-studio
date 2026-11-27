@@ -1,11 +1,13 @@
-import { useState } from "react";
-import { motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Building2,
+  Camera,
   Check,
   Edit3,
   FileText,
+  Image as ImageIcon,
+  Link2,
   Loader2,
   Plus,
   Search,
@@ -18,17 +20,27 @@ import {
 import type {
   ResearchTopic,
   Scholar,
+  ScholarAiSearchResponse,
+  ScholarAvatarCandidate,
   ScholarInput,
   ScholarSearchCandidate,
 } from "../../types/orion";
 import {
+  aiGetStatus,
+  isTauriRuntime,
+  pickFile,
+  scholarAiSearch,
   scholarDelete,
+  scholarResolveAvatar,
   scholarSearchAuthors,
+  scholarSetAvatar,
   scholarUpsert,
   topicDelete,
   topicUpsert,
 } from "../../lib/tauri";
-import { AnimatedNumber, ORION_SPRING_PILL, SpringModal } from "../Motion";
+import { AiModelSelector } from "../AiModelSelector";
+import { ActivePill, AnimatedNumber, MotionCollapse, SpringModal } from "../Motion";
+import { ScholarAvatar } from "./ScholarAvatar";
 import { formatNumberCompact } from "./useOrionTheme";
 
 interface ScholarManageModalProps {
@@ -37,8 +49,11 @@ interface ScholarManageModalProps {
   scholars: Scholar[];
   topics: ResearchTopic[];
   onChanged: () => Promise<void>;
+  initialSearchMode?: "ai" | "standard";
+  onAvatarUpdated?: (scholarId: string) => void;
 }
 
+type SearchMode = "ai" | "standard";
 type SearchSourceFilter = "all" | "pubmed" | "openalex";
 
 const EMPTY_SCHOLAR: ScholarInput = {
@@ -51,6 +66,7 @@ const EMPTY_SCHOLAR: ScholarInput = {
   openalexId: "",
   pubmedQuery: "",
   googleScholarId: "",
+  avatarUrl: "",
   hIndex: 0,
   worksCount: 0,
   citationsCount: 0,
@@ -60,12 +76,15 @@ const EMPTY_SCHOLAR: ScholarInput = {
 
 const TOPIC_COLORS = ["#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#eab308"];
 
-const SOURCE_META: Record<
-  string,
-  { label: string; className: string }
-> = {
+const AI_EXAMPLE_QUERIES = [
+  "清华大学 人工智能 朱军",
+  "UC Berkeley CRISPR Jennifer Doudna",
+  "NYU 深度学习 Yann LeCun",
+];
+
+const SOURCE_META: Record<string, { label: string; className: string }> = {
   pubmed: {
-    label: "PubMed 医学",
+    label: "PubMed",
     className: "border-emerald-500/35 bg-emerald-500/12 text-[var(--emerald,#10b981)]",
   },
   europepmc: {
@@ -77,10 +96,19 @@ const SOURCE_META: Record<
     className: "border-blue-500/35 bg-blue-500/12 text-[var(--accent)]",
   },
   merged: {
-    label: "PubMed + OpenAlex",
+    label: "PubMed + OA",
     className: "border-purple-500/35 bg-purple-500/12 text-[var(--purple,#a855f7)]",
   },
 };
+
+function candidateKey(cand: ScholarSearchCandidate, idx: number): string {
+  return (
+    cand.openalexId ||
+    cand.pubmedQuery ||
+    cand.orcid ||
+    `${cand.displayName}-${cand.affiliation}-${idx}`
+  );
+}
 
 export function ScholarManageModal({
   open,
@@ -88,10 +116,20 @@ export function ScholarManageModal({
   scholars,
   topics,
   onChanged,
+  initialSearchMode = "ai",
+  onAvatarUpdated,
 }: ScholarManageModalProps) {
   const [tab, setTab] = useState<"scholars" | "topics">("scholars");
+  const [searchMode, setSearchMode] = useState<SearchMode>(initialSearchMode);
 
-  // Multi-source scholar search state (PubMed + Europe PMC + OpenAlex)
+  // AI Natural-Language Search state
+  const [aiQuery, setAiQuery] = useState("");
+  const [aiModel, setAiModel] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResponse, setAiResponse] = useState<ScholarAiSearchResponse | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Standard Multi-Source Search state
   const [searchQuery, setSearchQuery] = useState("");
   const [affiliationFilter, setAffiliationFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>("all");
@@ -99,11 +137,27 @@ export function ScholarManageModal({
   const [searchResults, setSearchResults] = useState<ScholarSearchCandidate[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  // Per-candidate lazy avatar resolution & quick-add state
+  const [candidateAvatars, setCandidateAvatars] = useState<Record<string, string>>({});
+  const [resolvingCandKeys, setResolvingCandKeys] = useState<Set<string>>(new Set());
+  const [quickAddingKey, setQuickAddingKey] = useState<string | null>(null);
+  const [quickAddedKeys, setQuickAddedKeys] = useState<Set<string>>(new Set());
+  const searchRunRef = useRef(0);
+
   // Scholar form state
   const [form, setForm] = useState<ScholarInput>(EMPTY_SCHOLAR);
+  const [formChineseName, setFormChineseName] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [savingScholar, setSavingScholar] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Form avatar controls
+  const [resolvingFormAvatar, setResolvingFormAvatar] = useState(false);
+  const [avatarCandidates, setAvatarCandidates] = useState<ScholarAvatarCandidate[]>([]);
+  const [avatarNote, setAvatarNote] = useState<string | null>(null);
+  const [avatarUrlOpen, setAvatarUrlOpen] = useState(false);
+  const [avatarUrlDraft, setAvatarUrlDraft] = useState("");
+  const [formAvatarBust, setFormAvatarBust] = useState(0);
 
   // Topic form state
   const [topicId, setTopicId] = useState<string | null>(null);
@@ -113,9 +167,120 @@ export function ScholarManageModal({
   const [topicColor, setTopicColor] = useState(TOPIC_COLORS[0]);
   const [savingTopic, setSavingTopic] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    setTab("scholars");
+    setSearchMode(initialSearchMode);
+    if (!isTauriRuntime()) return;
+    let active = true;
+    const syncModel = () => {
+      void aiGetStatus()
+        .then((st) => {
+          if (!active) return;
+          setAiModel(st.activeModel || "");
+        })
+        .catch(() => {});
+    };
+    syncModel();
+    window.addEventListener("orion:ai-updated", syncModel);
+    return () => {
+      active = false;
+      window.removeEventListener("orion:ai-updated", syncModel);
+    };
+  }, [open, initialSearchMode]);
+
+  async function resolveCandidateAvatarsInBg(
+    list: ScholarSearchCandidate[],
+    runId: number,
+  ) {
+    if (!isTauriRuntime()) return;
+    const targets = list
+      .slice(0, 4)
+      .map((cand, idx) => ({ cand, key: candidateKey(cand, idx) }))
+      .filter(({ cand }) => !cand.avatarUrl?.trim());
+
+    if (targets.length === 0) return;
+
+    const queue = [...targets];
+    const workerCount = Math.min(2, queue.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        if (searchRunRef.current !== runId) return;
+        const item = queue.shift();
+        if (!item) return;
+        setResolvingCandKeys((prev) => new Set(prev).add(item.key));
+        try {
+          const res = await scholarResolveAvatar({
+            name: item.cand.displayName,
+            chineseName: item.cand.chineseName || undefined,
+            affiliation: item.cand.affiliation || undefined,
+            researchFocus:
+              item.cand.topics.slice(0, 3).join(", ") ||
+              item.cand.recentJournals.slice(0, 2).join(", ") ||
+              undefined,
+            orcid: item.cand.orcid || undefined,
+            openalexId: item.cand.openalexId || undefined,
+            useAiVerify: false,
+            forceRefresh: false,
+          });
+          if (searchRunRef.current !== runId) return;
+          if (res.resolved && res.avatarPath) {
+            setCandidateAvatars((prev) => ({ ...prev, [item.key]: res.avatarPath! }));
+          }
+        } catch {
+          // Non-fatal fallback to initials
+        } finally {
+          setResolvingCandKeys((prev) => {
+            const next = new Set(prev);
+            next.delete(item.key);
+            return next;
+          });
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  async function handleAiSearch(queryOverride?: string) {
+    const q = (queryOverride ?? aiQuery).trim();
+    if (!q) return;
+    if (queryOverride !== undefined) setAiQuery(q);
+    if (!isTauriRuntime()) {
+      setAiError("需在桌面端运行");
+      return;
+    }
+
+    const runId = ++searchRunRef.current;
+    setAiLoading(true);
+    setAiError(null);
+    setAiResponse(null);
+    try {
+      const res = await scholarAiSearch({
+        query: q,
+        model: aiModel.trim() || undefined,
+        limit: 12,
+      });
+      if (searchRunRef.current !== runId) return;
+      setAiResponse(res);
+      if (res.candidates.length === 0) {
+        setAiError("未匹配到学者，可补充机构或英文姓名重试。");
+      } else {
+        void resolveCandidateAvatarsInBg(res.candidates, runId);
+      }
+    } catch (err) {
+      if (searchRunRef.current !== runId) return;
+      setAiError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (searchRunRef.current === runId) {
+        setAiLoading(false);
+      }
+    }
+  }
+
   async function handleSearchAuthors() {
     const q = searchQuery.trim();
     if (!q) return;
+    const runId = ++searchRunRef.current;
     setSearchLoading(true);
     setSearchError(null);
     try {
@@ -131,26 +296,41 @@ export function ScholarManageModal({
         sources,
         affiliation: affiliationFilter.trim() || undefined,
       });
+      if (searchRunRef.current !== runId) return;
       setSearchResults(list);
       if (list.length === 0) {
-        setSearchError(
-          sourceFilter === "pubmed"
-            ? "未在 PubMed / Europe PMC 匹配到医学学者，建议尝试英文拼音（如 Zhang Wei / Wang Y）并搭配医院或科室关键词。"
-            : "未找到匹配的学者，可尝试切换至「PubMed 医学」或输入英文姓名 + 机构关键词。",
-        );
+        setSearchError("未匹配到学者，可切换来源或尝试「AI 自然语言」检索。");
+      } else {
+        void resolveCandidateAvatarsInBg(list, runId);
       }
     } catch (err) {
+      if (searchRunRef.current !== runId) return;
       setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSearchLoading(false);
+      if (searchRunRef.current === runId) {
+        setSearchLoading(false);
+      }
     }
   }
 
-  function applyCandidate(cand: ScholarSearchCandidate) {
+  function isAlreadyTracked(cand: ScholarSearchCandidate): boolean {
+    const oa = cand.openalexId.trim().toLowerCase();
+    const orcid = cand.orcid.trim().toLowerCase();
+    const name = cand.displayName.trim().toLowerCase();
+    return scholars.some((s) => {
+      if (oa && s.openalexId.trim().toLowerCase() === oa) return true;
+      if (orcid && s.orcid.trim().toLowerCase() === orcid) return true;
+      if (name && s.name.trim().toLowerCase() === name) return true;
+      return false;
+    });
+  }
+
+  function applyCandidate(cand: ScholarSearchCandidate, key: string) {
     const focusParts =
       cand.topics.length > 0
         ? cand.topics.slice(0, 3)
         : cand.recentJournals.slice(0, 2);
+    const resolvedAvatar = candidateAvatars[key] || cand.avatarUrl || "";
 
     setForm((prev) => ({
       ...prev,
@@ -159,23 +339,77 @@ export function ScholarManageModal({
       openalexId: cand.openalexId || prev.openalexId || "",
       pubmedQuery: cand.pubmedQuery || prev.pubmedQuery || "",
       orcid: cand.orcid || prev.orcid || "",
+      avatarUrl: resolvedAvatar || prev.avatarUrl || "",
       hIndex: cand.hIndex || prev.hIndex || 0,
       worksCount: cand.worksCount || prev.worksCount || 0,
       citationsCount: cand.citationsCount || prev.citationsCount || 0,
       researchFocus: focusParts.join(" / ") || prev.researchFocus || "",
       active: true,
     }));
+    setFormChineseName(cand.chineseName || "");
+    setAvatarCandidates([]);
+    setAvatarNote(null);
 
     const autoTags =
       cand.topics.length > 0
         ? cand.topics.slice(0, 4)
         : cand.source === "pubmed" || cand.source === "europepmc"
-          ? ["PubMed 医学", ...cand.recentJournals.slice(0, 2)]
+          ? ["PubMed", ...cand.recentJournals.slice(0, 2)]
           : [];
     if (autoTags.length > 0) {
       setTagsText(autoTags.join(", "));
     }
-    setSearchResults([]);
+  }
+
+  async function handleQuickTrackCandidate(cand: ScholarSearchCandidate, key: string) {
+    setQuickAddingKey(key);
+    setFormError(null);
+    try {
+      const focusParts =
+        cand.topics.length > 0
+          ? cand.topics.slice(0, 3)
+          : cand.recentJournals.slice(0, 2);
+      const autoTags =
+        cand.topics.length > 0
+          ? cand.topics.slice(0, 4)
+          : cand.source === "pubmed" || cand.source === "europepmc"
+            ? ["PubMed", ...cand.recentJournals.slice(0, 2)]
+            : [];
+      const resolvedAvatar = candidateAvatars[key] || cand.avatarUrl || "";
+
+      const saved = await scholarUpsert({
+        id: null,
+        name: cand.displayName,
+        affiliation: cand.affiliation || "",
+        researchFocus: focusParts.join(" / "),
+        homepageUrl: "",
+        orcid: cand.orcid || "",
+        openalexId: cand.openalexId || "",
+        pubmedQuery: cand.pubmedQuery || "",
+        googleScholarId: "",
+        avatarUrl: resolvedAvatar,
+        hIndex: cand.hIndex || 0,
+        worksCount: cand.worksCount || 0,
+        citationsCount: cand.citationsCount || 0,
+        tags: autoTags,
+        active: true,
+      });
+
+      if (resolvedAvatar && /^https?:/i.test(resolvedAvatar)) {
+        try {
+          await scholarSetAvatar({ scholarId: saved.id, avatarSource: resolvedAvatar });
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      setQuickAddedKeys((prev) => new Set(prev).add(key));
+      await onChanged();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickAddingKey(null);
+    }
   }
 
   function startEditScholar(s: Scholar) {
@@ -189,20 +423,131 @@ export function ScholarManageModal({
       openalexId: s.openalexId,
       pubmedQuery: s.pubmedQuery ?? "",
       googleScholarId: s.googleScholarId,
+      avatarUrl: s.avatarUrl ?? "",
       hIndex: s.hIndex,
       worksCount: s.worksCount,
       citationsCount: s.citationsCount,
       tags: s.tags,
       active: s.active,
     });
+    setFormChineseName("");
     setTagsText(s.tags.join(", "));
+    setAvatarCandidates([]);
+    setAvatarNote(null);
+    setAvatarUrlOpen(false);
+    setAvatarUrlDraft("");
     setFormError(null);
   }
 
   function resetScholarForm() {
     setForm(EMPTY_SCHOLAR);
+    setFormChineseName("");
     setTagsText("");
+    setAvatarCandidates([]);
+    setAvatarNote(null);
+    setAvatarUrlOpen(false);
+    setAvatarUrlDraft("");
     setFormError(null);
+  }
+
+  async function handleResolveFormAvatar() {
+    const name = form.name.trim();
+    if (!name) {
+      setAvatarNote("请先填写学者姓名");
+      return;
+    }
+    if (!isTauriRuntime()) return;
+    setResolvingFormAvatar(true);
+    setAvatarNote(null);
+    try {
+      const res = await scholarResolveAvatar({
+        scholarId: form.id || undefined,
+        name,
+        chineseName: formChineseName.trim() || undefined,
+        affiliation: form.affiliation?.trim() || undefined,
+        researchFocus: form.researchFocus?.trim() || undefined,
+        orcid: form.orcid?.trim() || undefined,
+        openalexId: form.openalexId?.trim() || undefined,
+        homepageUrl: form.homepageUrl?.trim() || undefined,
+        useAiVerify: true,
+        forceRefresh: true,
+      });
+      setAvatarCandidates(res.candidates.slice(0, 4));
+      if (res.resolved && res.avatarPath) {
+        setForm((prev) => ({ ...prev, avatarUrl: res.avatarPath! }));
+        setFormAvatarBust((v) => v + 1);
+        setAvatarNote(
+          res.candidates.length > 1
+            ? `已匹配 (${res.source}) · 共 ${Math.min(4, res.candidates.length)} 个候选`
+            : `已匹配 (${res.source})`,
+        );
+        if (form.id) {
+          onAvatarUpdated?.(form.id);
+          await onChanged();
+        }
+      } else {
+        setAvatarNote(res.message || "未找到匹配照片");
+      }
+    } catch (err) {
+      setAvatarNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResolvingFormAvatar(false);
+    }
+  }
+
+  async function applyAvatarSourceToForm(source: string) {
+    const trimmed = source.trim();
+    if (!trimmed) return;
+    if (form.id && isTauriRuntime()) {
+      setResolvingFormAvatar(true);
+      setAvatarNote(null);
+      try {
+        const updated = await scholarSetAvatar({
+          scholarId: form.id,
+          avatarSource: trimmed,
+        });
+        setForm((prev) => ({ ...prev, avatarUrl: updated.avatarUrl }));
+        setFormAvatarBust((v) => v + 1);
+        setAvatarNote("头像已更新");
+        onAvatarUpdated?.(form.id);
+        await onChanged();
+      } catch (err) {
+        setAvatarNote(err instanceof Error ? err.message : String(err));
+      } finally {
+        setResolvingFormAvatar(false);
+      }
+    } else {
+      setForm((prev) => ({ ...prev, avatarUrl: trimmed }));
+      setFormAvatarBust((v) => v + 1);
+      setAvatarNote("已选定，保存学者后生效");
+    }
+  }
+
+  async function handlePickLocalAvatar() {
+    const picked = await pickFile({
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
+    });
+    if (!picked) return;
+    await applyAvatarSourceToForm(picked);
+  }
+
+  async function handleClearFormAvatar() {
+    if (form.id && isTauriRuntime()) {
+      setResolvingFormAvatar(true);
+      try {
+        await scholarSetAvatar({ scholarId: form.id, avatarSource: "" });
+        setForm((prev) => ({ ...prev, avatarUrl: "" }));
+        setFormAvatarBust((v) => v + 1);
+        onAvatarUpdated?.(form.id);
+        await onChanged();
+      } catch (err) {
+        setAvatarNote(err instanceof Error ? err.message : String(err));
+      } finally {
+        setResolvingFormAvatar(false);
+      }
+    } else {
+      setForm((prev) => ({ ...prev, avatarUrl: "" }));
+    }
   }
 
   async function handleSaveScholar(e: React.FormEvent) {
@@ -218,12 +563,33 @@ export function ScholarManageModal({
         .split(/[,，/]/)
         .map((s) => s.trim())
         .filter(Boolean);
-      await scholarUpsert({
+      const pendingAvatar = form.avatarUrl?.trim() || "";
+      const saved = await scholarUpsert({
         ...form,
         name: form.name.trim(),
         pubmedQuery: form.pubmedQuery?.trim() || "",
+        avatarUrl: pendingAvatar,
         tags: parsedTags,
       });
+
+      if (
+        !form.id &&
+        pendingAvatar &&
+        isTauriRuntime() &&
+        !pendingAvatar.toLowerCase().includes("cache\\avatars") &&
+        !pendingAvatar.toLowerCase().includes("cache/avatars")
+      ) {
+        try {
+          await scholarSetAvatar({
+            scholarId: saved.id,
+            avatarSource: pendingAvatar,
+          });
+        } catch {
+          // Keep saved avatarUrl if caching fails
+        }
+      }
+
+      onAvatarUpdated?.(saved.id);
       resetScholarForm();
       await onChanged();
     } catch (err) {
@@ -265,6 +631,7 @@ export function ScholarManageModal({
       setTopicKeywords("");
       setTopicDesc("");
       await onChanged();
+      window.dispatchEvent(new Event("orion:research-lines-updated"));
     } finally {
       setSavingTopic(false);
     }
@@ -287,7 +654,11 @@ export function ScholarManageModal({
       setTopicDesc("");
     }
     await onChanged();
+    window.dispatchEvent(new Event("orion:research-lines-updated"));
   }
+
+  const activeCandidates =
+    searchMode === "ai" ? (aiResponse?.candidates ?? []) : searchResults;
 
   return (
     <SpringModal
@@ -299,12 +670,12 @@ export function ScholarManageModal({
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
         <div className="flex items-center gap-3">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
-            管理追踪名单与研究主题
+            学者与主题管理
           </h2>
           <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
             <button
               type="button"
-              data-ripple="true"
+              data-ripple=""
               onClick={() => setTab("scholars")}
               className={`relative rounded-md px-3 py-1 font-medium transition-colors ${
                 tab === "scholars"
@@ -313,9 +684,8 @@ export function ScholarManageModal({
               }`}
             >
               {tab === "scholars" && (
-                <motion.span
-                  layoutId="scholar-manage-tab"
-                  transition={ORION_SPRING_PILL}
+                <ActivePill
+                  layoutId="scholar-manage-tab-pill"
                   className="pointer-events-none absolute inset-0 rounded-md bg-[var(--accent)]"
                 />
               )}
@@ -325,7 +695,7 @@ export function ScholarManageModal({
             </button>
             <button
               type="button"
-              data-ripple="true"
+              data-ripple=""
               onClick={() => setTab("topics")}
               className={`relative rounded-md px-3 py-1 font-medium transition-colors ${
                 tab === "topics"
@@ -334,9 +704,8 @@ export function ScholarManageModal({
               }`}
             >
               {tab === "topics" && (
-                <motion.span
-                  layoutId="scholar-manage-tab"
-                  transition={ORION_SPRING_PILL}
+                <ActivePill
+                  layoutId="scholar-manage-tab-pill"
                   className="pointer-events-none absolute inset-0 rounded-md bg-[var(--accent)]"
                 />
               )}
@@ -346,36 +715,74 @@ export function ScholarManageModal({
             </button>
           </div>
         </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
-          {tab === "scholars" ? (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              {/* Left: Multi-Source Biomedical & Academic Search + Editor Form */}
-              <div className="space-y-4 lg:col-span-7">
-                {/* Multi-Source Live Search */}
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                      <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      多源学者搜索（PubMed 医学 + Europe PMC + OpenAlex）
-                    </div>
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-5">
+        {tab === "scholars" ? (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Left: AI / Standard Scholar Search + Editor Form */}
+            <div className="space-y-4 lg:col-span-7">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+                {/* Search Mode Switcher Row */}
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
+                    {(
+                      [
+                        { id: "ai" as SearchMode, label: "AI 自然语言", icon: Sparkles },
+                        { id: "standard" as SearchMode, label: "标准检索", icon: Search },
+                      ] as const
+                    ).map((mode) => {
+                      const active = searchMode === mode.id;
+                      const Icon = mode.icon;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          data-ripple=""
+                          onClick={() => setSearchMode(mode.id)}
+                          className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                            active
+                              ? "text-white"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {active && (
+                            <ActivePill
+                              layoutId="scholar-search-mode-pill"
+                              className="pointer-events-none absolute inset-0 rounded-md bg-[var(--accent)]"
+                            />
+                          )}
+                          <Icon className="relative z-10 h-3 w-3" />
+                          <span className="relative z-10">{mode.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                    {/* Source Selector Chips */}
+                  {searchMode === "ai" ? (
+                    <AiModelSelector
+                      variant="inline"
+                      align="right"
+                      value={aiModel}
+                      onChange={setAiModel}
+                      disabled={aiLoading}
+                      placeholder="默认模型"
+                    />
+                  ) : (
                     <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
                       {(
                         [
-                          { id: "all" as SearchSourceFilter, label: "全部来源" },
-                          { id: "pubmed" as SearchSourceFilter, label: "PubMed 医学" },
-                          { id: "openalex" as SearchSourceFilter, label: "OpenAlex 综合" },
+                          { id: "all" as SearchSourceFilter, label: "全部" },
+                          { id: "pubmed" as SearchSourceFilter, label: "PubMed" },
+                          { id: "openalex" as SearchSourceFilter, label: "OpenAlex" },
                         ] as const
                       ).map((src) => {
                         const active = sourceFilter === src.id;
@@ -383,360 +790,623 @@ export function ScholarManageModal({
                           <button
                             key={src.id}
                             type="button"
+                            data-ripple=""
                             onClick={() => setSourceFilter(src.id)}
-                            className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                            className={`relative rounded-md px-2 py-0.5 font-medium transition-colors ${
                               active
-                                ? "bg-[var(--accent)] text-white"
+                                ? "text-white"
                                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                             }`}
                           >
-                            {src.label}
+                            {active && (
+                              <ActivePill
+                                layoutId="scholar-source-pill"
+                                className="pointer-events-none absolute inset-0 rounded-md bg-[var(--accent)]"
+                              />
+                            )}
+                            <span className="relative z-10">{src.label}</span>
                           </button>
                         );
                       })}
                     </div>
-                  </div>
-
-                  {/* Query + Optional Affiliation Filter */}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                    <div className="relative sm:col-span-6">
-                      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                      <input
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleSearchAuthors();
-                          }
-                        }}
-                        placeholder="学者姓名 / ORCID，如 Jennifer Doudna / Yann LeCun"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div className="relative sm:col-span-4">
-                      <Building2 className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                      <input
-                        type="text"
-                        value={affiliationFilter}
-                        onChange={(e) => setAffiliationFilter(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleSearchAuthors();
-                          }
-                        }}
-                        placeholder="机构/医院筛选（可选）"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={searchLoading || !searchQuery.trim()}
-                      onClick={() => void handleSearchAuthors()}
-                      className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 sm:col-span-2"
-                    >
-                      {searchLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Search className="h-3.5 w-3.5" />
-                      )}
-                      搜索
-                    </button>
-                  </div>
-
-                  {searchError && (
-                    <p className="mt-2 text-xs text-[var(--amber,#f59e0b)]">{searchError}</p>
                   )}
+                </div>
 
-                  {searchResults.length > 0 && (
-                    <div className="mt-2.5 max-h-64 space-y-2 overflow-y-auto pr-1">
-                      {searchResults.map((cand, idx) => {
-                        const meta = SOURCE_META[cand.source] ?? {
-                          label: cand.source,
-                          className:
-                            "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]",
-                        };
-                        const isPubmedOnly =
-                          cand.source === "pubmed" || cand.source === "europepmc";
-                        const key =
-                          cand.openalexId ||
-                          cand.pubmedQuery ||
-                          cand.orcid ||
-                          `${cand.displayName}-${idx}`;
+                {/* Mode-specific Search Inputs */}
+                {searchMode === "ai" ? (
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <div className="relative flex-1">
+                        <Sparkles className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--accent)]" />
+                        <input
+                          type="text"
+                          value={aiQuery}
+                          onChange={(e) => setAiQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleAiSearch();
+                            }
+                          }}
+                          placeholder="如：清华大学 人工智能 朱军 / Stanford CRISPR Jennifer"
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        data-ripple=""
+                        disabled={aiLoading || !aiQuery.trim()}
+                        onClick={() => void handleAiSearch()}
+                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                      >
+                        {aiLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5" />
+                        )}
+                        {aiLoading ? "检索中" : "检索"}
+                      </button>
+                    </div>
 
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => applyCandidate(cand)}
-                            className="flex w-full flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-left transition-colors hover:border-[var(--accent)]"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                    {cand.displayName}
-                                  </span>
-                                  <span
-                                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}
-                                  >
-                                    {(cand.source === "pubmed" ||
-                                      cand.source === "europepmc" ||
-                                      cand.source === "merged") && (
-                                      <Stethoscope className="h-2.5 w-2.5" />
-                                    )}
-                                    {meta.label}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                                  {cand.affiliation || "未知机构"}
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                                  {cand.orcid && <span>ORCID: {cand.orcid}</span>}
-                                  {cand.openalexId && <span>OpenAlex: {cand.openalexId}</span>}
-                                  {cand.pubmedQuery && (
-                                    <span className="max-w-[260px] truncate" title={cand.pubmedQuery}>
-                                      PubMed: {cand.pubmedQuery}
-                                    </span>
+                    {/* Quick Example Chips */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {AI_EXAMPLE_QUERIES.map((example) => (
+                        <button
+                          key={example}
+                          type="button"
+                          disabled={aiLoading}
+                          onClick={() => void handleAiSearch(example)}
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {example}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Compact Parsed Plan Strip */}
+                    {aiResponse && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                        {(aiResponse.plan.personNameZh || aiResponse.plan.openalexName) && (
+                          <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">
+                            {[aiResponse.plan.personNameZh, aiResponse.plan.openalexName]
+                              .filter(Boolean)
+                              .join(" / ")}
+                          </span>
+                        )}
+                        {(aiResponse.plan.institutionZh || aiResponse.plan.openalexInstitution) && (
+                          <span className="max-w-[200px] truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5">
+                            {aiResponse.plan.institutionZh || aiResponse.plan.openalexInstitution}
+                          </span>
+                        )}
+                        {(aiResponse.plan.departmentOrFieldZh ||
+                          aiResponse.plan.departmentOrFieldEn[0]) && (
+                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
+                            {aiResponse.plan.departmentOrFieldZh ||
+                              aiResponse.plan.departmentOrFieldEn[0]}
+                          </span>
+                        )}
+                        <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)]">
+                          {aiResponse.model} · {(aiResponse.durationMs / 1000).toFixed(1)}s
+                        </span>
+                      </div>
+                    )}
+
+                    {aiResponse && aiResponse.warnings.length > 0 && (
+                      <p className="text-[11px] text-[var(--amber,#f59e0b)]">
+                        {aiResponse.warnings.join("；")}
+                      </p>
+                    )}
+
+                    {aiError && (
+                      <p className="text-xs text-[var(--amber,#f59e0b)]">{aiError}</p>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                      <div className="relative sm:col-span-6">
+                        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSearchAuthors();
+                            }
+                          }}
+                          placeholder="姓名 / ORCID，如 Jennifer Doudna / Yann LeCun"
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+                      <div className="relative sm:col-span-4">
+                        <Building2 className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                          type="text"
+                          value={affiliationFilter}
+                          onChange={(e) => setAffiliationFilter(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSearchAuthors();
+                            }
+                          }}
+                          placeholder="机构/院校（可选）"
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        data-ripple=""
+                        disabled={searchLoading || !searchQuery.trim()}
+                        onClick={() => void handleSearchAuthors()}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 sm:col-span-2"
+                      >
+                        {searchLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5" />
+                        )}
+                        搜索
+                      </button>
+                    </div>
+                    {searchError && (
+                      <p className="mt-2 text-xs text-[var(--amber,#f59e0b)]">{searchError}</p>
+                    )}
+                  </div>
+                )}
+
+                {/* Shared Candidate Results List */}
+                {activeCandidates.length > 0 && (
+                  <div className="mt-2.5 max-h-72 space-y-2 overflow-y-auto pr-1">
+                    {activeCandidates.map((cand, idx) => {
+                      const meta = SOURCE_META[cand.source] ?? {
+                        label: cand.source,
+                        className:
+                          "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]",
+                      };
+                      const isPubmedOnly =
+                        cand.source === "pubmed" || cand.source === "europepmc";
+                      const key = candidateKey(cand, idx);
+                      const resolvedAvatar = candidateAvatars[key] || cand.avatarUrl || "";
+                      const isAvatarLoading = resolvingCandKeys.has(key);
+                      const tracked = isAlreadyTracked(cand) || quickAddedKeys.has(key);
+                      const addingThis = quickAddingKey === key;
+
+                      return (
+                        <div
+                          key={key}
+                          className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 transition-colors hover:border-[var(--accent)]/70"
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <ScholarAvatar
+                              name={cand.displayName}
+                              avatarUrl={resolvedAvatar}
+                              loading={isAvatarLoading}
+                              size="md"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                  {cand.chineseName
+                                    ? `${cand.chineseName} · ${cand.displayName}`
+                                    : cand.displayName}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}
+                                >
+                                  {(cand.source === "pubmed" ||
+                                    cand.source === "europepmc" ||
+                                    cand.source === "merged") && (
+                                    <Stethoscope className="h-2.5 w-2.5" />
                                   )}
-                                </div>
+                                  {meta.label}
+                                </span>
+                                {cand.matchReason && (
+                                  <span className="truncate rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
+                                    {cand.matchReason}
+                                  </span>
+                                )}
                               </div>
-
-                              <div className="shrink-0 text-right text-[11px] tabular-nums text-[var(--text-secondary)]">
-                                {cand.citationsCount > 0 ? (
-                                  <div>被引 {formatNumberCompact(cand.citationsCount)}</div>
-                                ) : null}
-                                <div className="text-[var(--text-muted)]">
-                                  {!isPubmedOnly && cand.hIndex > 0 ? `h=${cand.hIndex} · ` : ""}
-                                  {cand.worksCount > 0 ? `${cand.worksCount} 篇` : "医学作者"}
-                                </div>
+                              <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                                {cand.affiliation || "未知机构"}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                {cand.orcid && <span>ORCID: {cand.orcid}</span>}
+                                {cand.openalexId && <span>OA: {cand.openalexId}</span>}
+                                {cand.pubmedQuery && (
+                                  <span className="max-w-[230px] truncate" title={cand.pubmedQuery}>
+                                    PubMed: {cand.pubmedQuery}
+                                  </span>
+                                )}
                               </div>
                             </div>
 
-                            {/* Recent Journals Chips */}
-                            {cand.recentJournals && cand.recentJournals.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1">
-                                <BookOpen className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                                {cand.recentJournals.slice(0, 3).map((j) => (
-                                  <span
-                                    key={j}
-                                    className="max-w-[160px] truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                                  >
-                                    {j}
-                                  </span>
-                                ))}
+                            <div className="shrink-0 text-right text-[11px] tabular-nums text-[var(--text-secondary)]">
+                              {cand.citationsCount > 0 ? (
+                                <div>被引 {formatNumberCompact(cand.citationsCount)}</div>
+                              ) : null}
+                              <div className="text-[var(--text-muted)]">
+                                {!isPubmedOnly && cand.hIndex > 0 ? `h=${cand.hIndex} · ` : ""}
+                                {cand.worksCount > 0 ? `${cand.worksCount} 篇` : "学者"}
                               </div>
-                            )}
+                            </div>
+                          </div>
 
-                            {/* Sample Papers (helps disambiguate homonymous medical authors!) */}
-                            {cand.samplePapers && cand.samplePapers.length > 0 && (
-                              <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-1.5">
-                                {cand.samplePapers.slice(0, 2).map((paperTitle, pIdx) => (
-                                  <div
-                                    key={`${pIdx}-${paperTitle.slice(0, 20)}`}
-                                    className="flex items-start gap-1 text-[10.5px] text-[var(--text-muted)]"
-                                  >
-                                    <FileText className="mt-0.5 h-2.5 w-2.5 shrink-0 opacity-70" />
-                                    <span className="line-clamp-1">{paperTitle}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                          {cand.recentJournals && cand.recentJournals.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1 pl-12">
+                              <BookOpen className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                              {cand.recentJournals.slice(0, 3).map((j) => (
+                                <span
+                                  key={j}
+                                  className="max-w-[160px] truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                                >
+                                  {j}
+                                </span>
+                              ))}
+                            </div>
+                          )}
 
-                {/* Scholar upsert form */}
-                <form
-                  onSubmit={(e) => void handleSaveScholar(e)}
-                  className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                      <UserPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      {form.id ? "编辑学者信息" : "新增追踪学者"}
-                    </span>
-                    {form.id && (
-                      <button
-                        type="button"
-                        onClick={resetScholarForm}
-                        className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      >
-                        切换为新增
-                      </button>
-                    )}
+                          {cand.samplePapers && cand.samplePapers.length > 0 && (
+                            <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-1.5">
+                              {cand.samplePapers.slice(0, 2).map((paperTitle, pIdx) => (
+                                <div
+                                  key={`${pIdx}-${paperTitle.slice(0, 20)}`}
+                                  className="flex items-start gap-1 text-[10.5px] text-[var(--text-muted)]"
+                                >
+                                  <FileText className="mt-0.5 h-2.5 w-2.5 shrink-0 opacity-70" />
+                                  <span className="line-clamp-1">{paperTitle}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-end gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => applyCandidate(cand, key)}
+                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                            >
+                              填入表单
+                            </button>
+                            <button
+                              type="button"
+                              disabled={tracked || addingThis}
+                              onClick={() => void handleQuickTrackCandidate(cand, key)}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                tracked
+                                  ? "border border-emerald-500/35 bg-emerald-500/10 text-[var(--emerald,#10b981)]"
+                                  : "bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-50"
+                              }`}
+                            >
+                              {addingThis ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : tracked ? (
+                                <Check className="h-3 w-3" />
+                              ) : (
+                                <Plus className="h-3 w-3" />
+                              )}
+                              {tracked ? "已追踪" : "直接追踪"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        学者姓名 *
-                      </label>
-                      <input
-                        value={form.name}
-                        onChange={(e) => setForm({ ...form, name: e.target.value })}
-                        placeholder="如 Jennifer Doudna / Fabian Theis"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        所属机构 / 医院 / 课题组
-                      </label>
-                      <input
-                        value={form.affiliation ?? ""}
-                        onChange={(e) => setForm({ ...form, affiliation: e.target.value })}
-                        placeholder="MIT / Stanford / 清华大学"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        OpenAlex ID
-                      </label>
-                      <input
-                        value={form.openalexId ?? ""}
-                        onChange={(e) => setForm({ ...form, openalexId: e.target.value })}
-                        placeholder="A5023888391（医学学者可留空）"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        ORCID
-                      </label>
-                      <input
-                        value={form.orcid ?? ""}
-                        onChange={(e) => setForm({ ...form, orcid: e.target.value })}
-                        placeholder="0000-0002-..."
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                        <span className="inline-flex items-center gap-1">
-                          <Stethoscope className="h-3 w-3 text-[var(--emerald,#10b981)]" />
-                          PubMed 检索式（医学学者同步专用，选中上方 PubMed 候选自动填充）
-                        </span>
-                      </label>
-                      <input
-                        value={form.pubmedQuery ?? ""}
-                        onChange={(e) => setForm({ ...form, pubmedQuery: e.target.value })}
-                        placeholder='例如 Doudna J[Author] AND Berkeley[Affiliation]（留空则按姓名+机构自动检索）'
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        研究方向描述
-                      </label>
-                      <input
-                        value={form.researchFocus ?? ""}
-                        onChange={(e) => setForm({ ...form, researchFocus: e.target.value })}
-                        placeholder="Machine learning, Genomics, Computational biology"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div className="col-span-2 grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                          总被引
-                        </label>
-                        <input
-                          type="number"
-                          value={form.citationsCount ?? 0}
-                          onChange={(e) =>
-                            setForm({ ...form, citationsCount: Number(e.target.value) || 0 })
-                          }
-                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                          h-index
-                        </label>
-                        <input
-                          type="number"
-                          value={form.hIndex ?? 0}
-                          onChange={(e) =>
-                            setForm({ ...form, hIndex: Number(e.target.value) || 0 })
-                          }
-                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                          论文总数
-                        </label>
-                        <input
-                          type="number"
-                          value={form.worksCount ?? 0}
-                          onChange={(e) =>
-                            setForm({ ...form, worksCount: Number(e.target.value) || 0 })
-                          }
-                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-                    </div>
-                    <div className="col-span-2">
-                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        标签（逗号分隔）
-                      </label>
-                      <input
-                        value={tagsText}
-                        onChange={(e) => setTagsText(e.target.value)}
-                        placeholder="Machine learning, Bioinformatics, CRISPR"
-                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                  </div>
-
-                  {formError && (
-                    <p className="text-xs text-[var(--danger,#ef4444)]">{formError}</p>
-                  )}
-
-                  <div className="flex justify-end gap-2 pt-1">
-                    {form.id && (
-                      <button
-                        type="button"
-                        onClick={resetScholarForm}
-                        className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        取消编辑
-                      </button>
-                    )}
-                    <button
-                      type="submit"
-                      disabled={savingScholar}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-                    >
-                      {savingScholar ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Check className="h-3.5 w-3.5" />
-                      )}
-                      {form.id ? "保存修改" : "添加到追踪名单"}
-                    </button>
-                  </div>
-                </form>
+                )}
               </div>
 
-              {/* Right: Current Tracked Scholars List */}
-              <div className="space-y-2 lg:col-span-5">
-                <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                  已追踪学者 ({scholars.length})
-                </div>
-                <div className="max-h-[540px] space-y-2 overflow-y-auto pr-1">
-                  {scholars.map((s) => (
-                    <div
-                      key={s.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5"
+              {/* Scholar Upsert Form + Avatar Picker */}
+              <form
+                onSubmit={(e) => void handleSaveScholar(e)}
+                className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <UserPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    {form.id ? "编辑学者" : "新增追踪学者"}
+                  </span>
+                  {form.id && (
+                    <button
+                      type="button"
+                      onClick={resetScholarForm}
+                      className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     >
+                      切换为新增
+                    </button>
+                  )}
+                </div>
+
+                {/* Avatar Preview & Controls Row */}
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                  <ScholarAvatar
+                    name={form.name || "学者"}
+                    avatarUrl={form.avatarUrl}
+                    cacheBust={formAvatarBust}
+                    loading={resolvingFormAvatar}
+                    size="lg"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={resolvingFormAvatar || !form.name.trim()}
+                        onClick={() => void handleResolveFormAvatar()}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-45"
+                      >
+                        {resolvingFormAvatar ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Camera className="h-3 w-3" />
+                        )}
+                        匹配真人头像
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resolvingFormAvatar}
+                        onClick={() => void handlePickLocalAvatar()}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        <ImageIcon className="h-3 w-3" />
+                        本地图片
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAvatarUrlOpen((v) => !v)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        <Link2 className="h-3 w-3" />
+                        图片链接
+                      </button>
+                      {form.avatarUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearFormAvatar()}
+                          className="h-7 rounded-md px-2 text-[11px] text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
+                        >
+                          清除
+                        </button>
+                      )}
+                    </div>
+                    {avatarNote && (
+                      <p className="text-[11px] text-[var(--text-muted)]">{avatarNote}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Custom URL Input */}
+                <MotionCollapse open={avatarUrlOpen}>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={avatarUrlDraft}
+                      onChange={(e) => setAvatarUrlDraft(e.target.value)}
+                      placeholder="https://... 图片链接"
+                      className="h-8 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!avatarUrlDraft.trim() || resolvingFormAvatar}
+                      onClick={() => {
+                        void applyAvatarSourceToForm(avatarUrlDraft);
+                        setAvatarUrlDraft("");
+                        setAvatarUrlOpen(false);
+                      }}
+                      className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white disabled:opacity-45"
+                    >
+                      应用
+                    </button>
+                  </div>
+                </MotionCollapse>
+
+                {/* Portrait Candidates Picker */}
+                {avatarCandidates.length > 1 && (
+                  <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">候选照片</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {avatarCandidates.map((cand, idx) => (
+                        <button
+                          key={`${cand.imageUrl}-${idx}`}
+                          type="button"
+                          title={cand.title || cand.source}
+                          disabled={resolvingFormAvatar}
+                          onClick={() => void applyAvatarSourceToForm(cand.imageUrl)}
+                          className="group relative h-9 w-9 overflow-hidden rounded-full border border-[var(--border-subtle)] transition-all hover:scale-105 hover:border-[var(--accent)]"
+                        >
+                          <img
+                            src={cand.thumbnailUrl || cand.imageUrl}
+                            alt={cand.title || `候选 ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover object-top"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      学者姓名 *
+                    </label>
+                    <input
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      placeholder="Jennifer Doudna / Fabian Theis"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      所属机构 / 院校
+                    </label>
+                    <input
+                      value={form.affiliation ?? ""}
+                      onChange={(e) => setForm({ ...form, affiliation: e.target.value })}
+                      placeholder="MIT / Stanford / 清华大学"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      OpenAlex ID
+                    </label>
+                    <input
+                      value={form.openalexId ?? ""}
+                      onChange={(e) => setForm({ ...form, openalexId: e.target.value })}
+                      placeholder="A5023888391"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      ORCID
+                    </label>
+                    <input
+                      value={form.orcid ?? ""}
+                      onChange={(e) => setForm({ ...form, orcid: e.target.value })}
+                      placeholder="0000-0002-..."
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="mb-1 flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                      <Stethoscope className="h-3 w-3 text-[var(--emerald,#10b981)]" />
+                      PubMed 检索式
+                    </label>
+                    <input
+                      value={form.pubmedQuery ?? ""}
+                      onChange={(e) => setForm({ ...form, pubmedQuery: e.target.value })}
+                      placeholder="Doudna J[Author] AND Berkeley[Affiliation]"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      研究方向
+                    </label>
+                    <input
+                      value={form.researchFocus ?? ""}
+                      onChange={(e) => setForm({ ...form, researchFocus: e.target.value })}
+                      placeholder="Machine learning, Genomics"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      个人主页
+                    </label>
+                    <input
+                      value={form.homepageUrl ?? ""}
+                      onChange={(e) => setForm({ ...form, homepageUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div className="col-span-2 grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        总被引
+                      </label>
+                      <input
+                        type="number"
+                        value={form.citationsCount ?? 0}
+                        onChange={(e) =>
+                          setForm({ ...form, citationsCount: Number(e.target.value) || 0 })
+                        }
+                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        h-index
+                      </label>
+                      <input
+                        type="number"
+                        value={form.hIndex ?? 0}
+                        onChange={(e) =>
+                          setForm({ ...form, hIndex: Number(e.target.value) || 0 })
+                        }
+                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        论文总数
+                      </label>
+                      <input
+                        type="number"
+                        value={form.worksCount ?? 0}
+                        onChange={(e) =>
+                          setForm({ ...form, worksCount: Number(e.target.value) || 0 })
+                        }
+                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      标签（逗号分隔）
+                    </label>
+                    <input
+                      value={tagsText}
+                      onChange={(e) => setTagsText(e.target.value)}
+                      placeholder="Machine learning, Bioinformatics, CRISPR"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                </div>
+
+                {formError && (
+                  <p className="text-xs text-[var(--danger,#ef4444)]">{formError}</p>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  {form.id && (
+                    <button
+                      type="button"
+                      onClick={resetScholarForm}
+                      className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      取消编辑
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingScholar}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  >
+                    {savingScholar ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    {form.id ? "保存修改" : "添加到追踪名单"}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Right: Current Tracked Scholars List */}
+            <div className="space-y-2 lg:col-span-5">
+              <div className="text-xs font-semibold text-[var(--text-secondary)]">
+                已追踪学者 ({scholars.length})
+              </div>
+              <div className="max-h-[580px] space-y-2 overflow-y-auto pr-1">
+                {scholars.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ScholarAvatar
+                        name={s.name}
+                        avatarUrl={s.avatarUrl}
+                        cacheBust={form.id === s.id ? formAvatarBust : undefined}
+                        size="sm"
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
@@ -755,181 +1425,186 @@ export function ScholarManageModal({
                         </div>
                         <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
                           {s.affiliation || "未填机构"}
-                          {s.hIndex > 0 ? ` · h=${s.hIndex}` : s.worksCount > 0 ? ` · ${s.worksCount} 篇` : ""}
+                          {s.hIndex > 0
+                            ? ` · h=${s.hIndex}`
+                            : s.worksCount > 0
+                              ? ` · ${s.worksCount} 篇`
+                              : ""}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEditScholar(s)}
+                        title="编辑"
+                        className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteScholar(s.id)}
+                        title="移除"
+                        className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {scholars.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--text-muted)]">
+                    暂未添加追踪学者
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <form
+              onSubmit={(e) => void handleSaveTopic(e)}
+              className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 lg:col-span-6"
+            >
+              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                {topicId ? "编辑研究主题" : "新增研究主题"}
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  主题名称 *
+                </label>
+                <input
+                  value={topicName}
+                  onChange={(e) => setTopicName(e.target.value)}
+                  placeholder="基础模型推理 / 单细胞多组学"
+                  className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  关键词（逗号分隔）
+                </label>
+                <textarea
+                  rows={3}
+                  value={topicKeywords}
+                  onChange={(e) => setTopicKeywords(e.target.value)}
+                  placeholder="machine learning, genomics, single-cell, foundation models"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  课题说明
+                </label>
+                <input
+                  value={topicDesc}
+                  onChange={(e) => setTopicDesc(e.target.value)}
+                  placeholder="研究方向简述"
+                  className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-[var(--text-muted)]">主题色:</span>
+                {TOPIC_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setTopicColor(c)}
+                    className={`h-5 w-5 rounded-full transition-transform ${
+                      topicColor === c
+                        ? "scale-110 ring-2 ring-[var(--text-primary)] ring-offset-1 ring-offset-[var(--bg-canvas)]"
+                        : "opacity-75"
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                {topicId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopicId(null);
+                      setTopicName("");
+                      setTopicKeywords("");
+                      setTopicDesc("");
+                    }}
+                    className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                  >
+                    取消
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={savingTopic}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {topicId ? "保存主题" : "添加主题"}
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-2 lg:col-span-6">
+              <div className="text-xs font-semibold text-[var(--text-secondary)]">
+                已配置主题 ({topics.length})
+              </div>
+              <div className="max-h-[400px] space-y-2 overflow-y-auto pr-1">
+                {topics.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: t.color || "#f97316" }}
+                        />
+                        <span className="text-xs font-semibold text-[var(--text-primary)]">
+                          {t.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => startEditScholar(s)}
-                          title="编辑"
-                          className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          onClick={() => startEditTopic(t)}
+                          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteScholar(s.id)}
-                          title="移除"
-                          className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
+                          onClick={() => void handleDeleteTopic(t.id)}
+                          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
-                  ))}
-                  {scholars.length === 0 && (
-                    <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--text-muted)]">
-                      暂未添加追踪学者
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {t.keywords.map((kw) => (
+                        <span
+                          key={kw}
+                          className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                        >
+                          {kw}
+                        </span>
+                      ))}
                     </div>
-                  )}
-                </div>
+                  </div>
+                ))}
+                {topics.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--text-muted)]">
+                    暂未配置研究主题
+                  </div>
+                )}
               </div>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              <form
-                onSubmit={(e) => void handleSaveTopic(e)}
-                className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 lg:col-span-6"
-              >
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  {topicId ? "编辑研究主题" : "新增研究主题（用于自动命中「触及我的课题」）"}
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                    主题名称 *
-                  </label>
-                  <input
-                    value={topicName}
-                    onChange={(e) => setTopicName(e.target.value)}
-                    placeholder="如 基础模型推理 / 单细胞多组学分析"
-                    className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                    匹配关键词（逗号分隔，中英文均可）
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={topicKeywords}
-                    onChange={(e) => setTopicKeywords(e.target.value)}
-                    placeholder="machine learning, genomics, single-cell, foundation models"
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                    课题说明
-                  </label>
-                  <input
-                    value={topicDesc}
-                    onChange={(e) => setTopicDesc(e.target.value)}
-                    placeholder="用于指导 Codex 巡检与相关性打分"
-                    className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-[var(--text-muted)]">主题色:</span>
-                  {TOPIC_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setTopicColor(c)}
-                      className={`h-5 w-5 rounded-full transition-transform ${
-                        topicColor === c
-                          ? "scale-110 ring-2 ring-[var(--text-primary)] ring-offset-1 ring-offset-[var(--bg-canvas)]"
-                          : "opacity-75"
-                      }`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
-                <div className="flex justify-end gap-2 pt-1">
-                  {topicId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTopicId(null);
-                        setTopicName("");
-                        setTopicKeywords("");
-                        setTopicDesc("");
-                      }}
-                      className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
-                    >
-                      取消
-                    </button>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={savingTopic}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {topicId ? "保存主题" : "添加主题"}
-                  </button>
-                </div>
-              </form>
-
-              <div className="space-y-2 lg:col-span-6">
-                <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                  已配置主题 ({topics.length})
-                </div>
-                <div className="max-h-[400px] space-y-2 overflow-y-auto pr-1">
-                  {topics.map((t) => (
-                    <div
-                      key={t.id}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 rounded-full"
-                            style={{ backgroundColor: t.color || "#f97316" }}
-                          />
-                          <span className="text-xs font-semibold text-[var(--text-primary)]">
-                            {t.name}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditTopic(t)}
-                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteTopic(t.id)}
-                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {t.keywords.map((kw) => (
-                          <span
-                            key={kw}
-                            className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                          >
-                            {kw}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  {topics.length === 0 && (
-                    <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--text-muted)]">
-                      暂未配置研究主题
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
+      </div>
     </SpringModal>
   );
 }

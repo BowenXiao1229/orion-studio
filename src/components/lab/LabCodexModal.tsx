@@ -21,7 +21,7 @@ import {
   settingsGetAll,
 } from "../../lib/tauri";
 import { AiModelSelector } from "../AiModelSelector";
-import { SpringModal } from "../Motion";
+import { PulseDot, SpringModal } from "../Motion";
 import { renderMarkdownHtml } from "../scholars/useOrionTheme";
 
 interface LabCodexModalProps {
@@ -116,7 +116,7 @@ export function LabCodexModal({ open, sop, onClose }: LabCodexModalProps) {
           setOutput(ev.text);
           setStatusText(null);
         } else if (ev.kind === "thinking") {
-          setStatusText("Codex 正在深度评估 SOP 步骤与参数...");
+          setStatusText("正在评估 SOP 步骤与参数...");
         } else if (ev.kind === "status" && ev.status) {
           setStatusText(ev.status);
         }
@@ -168,7 +168,7 @@ export function LabCodexModal({ open, sop, onClose }: LabCodexModalProps) {
     if (!sop || running) return;
     setOutput("");
     setErrorMsg(null);
-    setStatusText(`正在调用 ${selectedModel || "Codex"} 审阅 SOP...`);
+    setStatusText(`正在调用 ${selectedModel || "AI"} 审阅 SOP...`);
     setRunning(true);
 
     const stepsText = sop.steps
@@ -246,8 +246,9 @@ ${stepsText || "（暂无步骤）"}
             <div className="flex min-w-0 items-center gap-2">
               <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent)]" />
               <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                AI 实验方案优化 · {activeSop.title}
+                SOP 方案审阅 · {activeSop.title}
               </h3>
+              {running && <PulseDot color="var(--accent)" size={6} />}
             </div>
 
             <div className="flex items-center gap-2">
@@ -351,8 +352,8 @@ ${stepsText || "（暂无步骤）"}
               dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(output) }}
             />
           ) : (
-            <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
-              选择预设角度或输入关注点，点击「开始分析」调用当前 AI 引擎（{selectedModel || "默认模型"}）审阅本 SOP。
+            <div className="flex h-44 items-center justify-center text-xs text-[var(--text-muted)]">
+              选择预设或输入关注点，点击「开始分析」审阅本 SOP。
             </div>
           )}
         </div>

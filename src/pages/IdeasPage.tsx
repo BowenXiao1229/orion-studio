@@ -7,6 +7,8 @@ import {
   Copy,
   Edit3,
   FileText,
+  GitBranch,
+  Image as ImageIcon,
   Layers,
   Lightbulb,
   Loader2,
@@ -25,6 +27,7 @@ import type {
 } from "../types/orion";
 import {
   codexCancel,
+  convertAssetUrl,
   ideaAiOrganize,
   ideaCreate,
   ideaDelete,
@@ -48,7 +51,15 @@ import {
   formatShortDateTime,
   getErrorMessage,
 } from "../components/SharedUi";
-import { AnimatedNumber, ORION_SPRING_PILL } from "../components/Motion";
+import {
+  AnimatedNumber,
+  AnimatedProgressBar,
+  CheckBounce,
+  MotionCollapse,
+  ORION_SPRING_PILL,
+  SpringModal,
+  StaggerItem,
+} from "../components/Motion";
 import { useToast } from "../components/ToastContext";
 
 type StatusTab = "pending" | "organized" | "discarded" | "all";
@@ -135,9 +146,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
   const [form, setForm] = useState<IdeaFormState>(EMPTY_FORM);
   const [savingForm, setSavingForm] = useState(false);
 
-  // Delete confirmation
+  // Delete confirmation & Image clip preview lightbox
   const [deleteTarget, setDeleteTarget] = useState<Idea | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [previewImagePath, setPreviewImagePath] = useState<string | null>(null);
 
   // AI Organize & Organized Note Modal
   const [organizeIdea, setOrganizeIdea] = useState<Idea | null>(null);
@@ -173,9 +185,13 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
 
   useEffect(() => {
     void loadData();
-    const onCreated = () => void loadData(true);
-    window.addEventListener("orion:idea-created", onCreated);
-    return () => window.removeEventListener("orion:idea-created", onCreated);
+    const onRefresh = () => void loadData(true);
+    window.addEventListener("orion:idea-created", onRefresh);
+    window.addEventListener("orion:research-lines-updated", onRefresh);
+    return () => {
+      window.removeEventListener("orion:idea-created", onRefresh);
+      window.removeEventListener("orion:research-lines-updated", onRefresh);
+    };
   }, [loadData]);
 
   // If navigated with a specific ideaId, open its note or focus it
@@ -213,7 +229,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           setOrganizeStatusText(ev.status);
         } else if (ev.kind === "thinking") {
           setOrganizeStatusText(
-            ev.text ? `推理：${ev.text.slice(0, 64)}` : "Codex 正在梳理假设与验证方案...",
+            ev.text ? `推理：${ev.text.slice(0, 64)}` : "AI 正在整理假设与验证方案...",
           );
         } else if (ev.kind === "tool_start") {
           setOrganizeStatusText(`调用工具：${ev.toolName || "学术检索"}...`);
@@ -269,7 +285,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         if (payload.cancelled) {
           setOrganizeStatusText("已取消整理");
         } else {
-          setOrganizeError(payload.message || "Codex 整理失败");
+          setOrganizeError(payload.message || "AI 整理失败");
           setOrganizeStatusText("");
         }
       }),
@@ -675,7 +691,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
 
   const startAiOrganize = async (idea: Idea, instruction: string) => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以使用 Codex 整理功能");
+      toast.warning("请在桌面端运行以使用 AI 整理功能");
       return;
     }
     setOrganizeStreaming(true);
@@ -683,7 +699,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
     setOrganizeMarkdown("");
     setOrganizeMode("preview");
     setOrganizeUsage(null);
-    setOrganizeStatusText("正在启动 Codex 整理结构化科研假设与验证笔记...");
+    setOrganizeStatusText("正在整理结构化笔记...");
 
     try {
       const handle = await ideaAiOrganize(
@@ -770,7 +786,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           type="text"
           value={quickInput}
           onChange={(e) => setQuickInput(e.target.value)}
-          placeholder="一句话记下 Idea，回车保存（任何页面也可以按 Ctrl+I）"
+          placeholder="记下 Idea，回车保存（Ctrl+I）"
           className="orion-input h-11 flex-1 px-4 text-[13.5px]"
         />
         <button
@@ -801,18 +817,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                 记下
               </span>
-              <div
-                className="h-2 overflow-hidden rounded-full"
-                style={{ backgroundColor: "var(--bg-hover)" }}
-              >
-                <div
-                  className="h-full rounded-full transition-all duration-300"
-                  style={{
-                    width: analytics.activeCaptured > 0 ? "100%" : "0%",
-                    backgroundColor: "var(--accent)",
-                  }}
-                />
-              </div>
+              <AnimatedProgressBar
+                value={analytics.activeCaptured > 0 ? 100 : 0}
+                className="h-2 rounded-full"
+                barStyle={{ backgroundColor: "var(--accent)" }}
+              />
               <div className="flex items-baseline justify-end gap-1.5 tabular-nums">
                 <span className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
                   <AnimatedNumber value={analytics.activeCaptured} />
@@ -828,18 +837,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                 保留
               </span>
-              <div
-                className="h-2 overflow-hidden rounded-full"
-                style={{ backgroundColor: "var(--bg-hover)" }}
-              >
-                <div
-                  className="h-full rounded-full transition-all duration-300"
-                  style={{
-                    width: `${Math.round((analytics.keptOrOrg / funnelBase) * 100)}%`,
-                    backgroundColor: "var(--accent)",
-                  }}
-                />
-              </div>
+              <AnimatedProgressBar
+                value={Math.round((analytics.keptOrOrg / funnelBase) * 100)}
+                className="h-2 rounded-full"
+                barStyle={{ backgroundColor: "var(--accent)" }}
+              />
               <div className="flex items-baseline justify-end gap-1.5 tabular-nums">
                 <span className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
                   <AnimatedNumber value={analytics.keptOrOrg} />
@@ -855,18 +857,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                 已整理
               </span>
-              <div
-                className="h-2 overflow-hidden rounded-full"
-                style={{ backgroundColor: "var(--bg-hover)" }}
-              >
-                <div
-                  className="h-full rounded-full transition-all duration-300"
-                  style={{
-                    width: `${Math.round((analytics.organized / funnelBase) * 100)}%`,
-                    backgroundColor: "var(--emerald)",
-                  }}
-                />
-              </div>
+              <AnimatedProgressBar
+                value={Math.round((analytics.organized / funnelBase) * 100)}
+                className="h-2 rounded-full"
+                barStyle={{ backgroundColor: "var(--emerald)" }}
+              />
               <div className="flex items-baseline justify-end gap-1.5 tabular-nums">
                 <span className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
                   <AnimatedNumber value={analytics.organized} />
@@ -1031,6 +1026,16 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+            title="管理研究线"
+            className="orion-btn-ghost h-8 px-2.5 text-[12px]"
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            管理研究线
+          </button>
         </div>
 
         {/* Right: Search + Merge Mode Button */}
@@ -1107,7 +1112,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       )}
 
       {/* Merge Action Banner */}
-      {mergeMode && (
+      <MotionCollapse open={mergeMode}>
         <div
           className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-[12.5px]"
           style={{
@@ -1138,7 +1143,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
             </button>
           </div>
         </div>
-      )}
+      </MotionCollapse>
 
       {/* 2-Column Idea Card Grid (Exact Ref 5 Feel) */}
       <div className="mt-4">
@@ -1150,12 +1155,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <div className="orion-card">
             <EmptyState
               icon={<Lightbulb className="h-5 w-5" />}
-              title={ideas.length === 0 ? "还没有记下任何 Idea" : "当前筛选条件下没有匹配的 Idea"}
-              description={
-                ideas.length === 0
-                  ? "在上方输入框写下一句话灵感按回车，或在任意页面按下 Ctrl+I 随时捕捉。"
-                  : "尝试切换状态标签、研究线或清除关键词搜索。"
-              }
+              title={ideas.length === 0 ? "暂无 Idea" : "没有匹配的 Idea"}
               action={
                 ideas.length === 0 ? (
                   <button
@@ -1185,47 +1185,49 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-            {filteredIdeas.map((idea) => {
+            {filteredIdeas.map((idea, idx) => {
               const stMeta = STATUS_BADGE[idea.status] ?? STATUS_BADGE.inbox;
               const isSelected = selectedIds.includes(idea.id);
               const isHighlighted = navContext?.ideaId === idea.id;
 
               return (
-                <article
-                  key={idea.id}
-                  onClick={() => {
-                    if (!mergeMode) return;
-                    setSelectedIds((prev) =>
-                      prev.includes(idea.id)
-                        ? prev.filter((id) => id !== idea.id)
-                        : [...prev, idea.id],
-                    );
-                  }}
-                  className={cn(
-                    "orion-card orion-card-hover flex flex-col justify-between p-4",
-                    mergeMode && "cursor-pointer",
-                  )}
-                  style={{
-                    borderColor:
-                      isSelected || isHighlighted ? "var(--accent)" : undefined,
-                    opacity: idea.status === "discarded" ? 0.72 : 1,
-                  }}
-                >
+                <StaggerItem key={idea.id} index={idx}>
+                  <article
+                    onClick={() => {
+                      if (!mergeMode) return;
+                      setSelectedIds((prev) =>
+                        prev.includes(idea.id)
+                          ? prev.filter((id) => id !== idea.id)
+                          : [...prev, idea.id],
+                      );
+                    }}
+                    className={cn(
+                      "orion-card orion-card-interactive flex h-full flex-col justify-between p-4",
+                      mergeMode && "cursor-pointer",
+                    )}
+                    style={{
+                      borderColor:
+                        isSelected || isHighlighted ? "var(--accent)" : undefined,
+                      opacity: idea.status === "discarded" ? 0.72 : 1,
+                    }}
+                  >
                   <div>
                     {/* Card Top Metadata Row */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
                         {mergeMode && (
-                          <span
-                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
-                            style={{
-                              backgroundColor: isSelected ? "var(--accent)" : "transparent",
-                              borderColor: isSelected ? "var(--accent)" : "var(--border-strong)",
-                              color: "#ffffff",
-                            }}
-                          >
-                            {isSelected && <Check className="h-3 w-3" />}
-                          </span>
+                          <CheckBounce checked={isSelected}>
+                            <span
+                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
+                              style={{
+                                backgroundColor: isSelected ? "var(--accent)" : "transparent",
+                                borderColor: isSelected ? "var(--accent)" : "var(--border-strong)",
+                                color: "#ffffff",
+                              }}
+                            >
+                              {isSelected && <Check className="h-3 w-3" />}
+                            </span>
+                          </CheckBounce>
                         )}
                         <Badge variant={stMeta.variant} size="xs">
                           {stMeta.label}
@@ -1281,6 +1283,38 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                         >
                           {idea.content}
                         </p>
+                      )}
+                      {idea.imagePath && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreviewImagePath(idea.imagePath ?? null);
+                          }}
+                          className="group/clip relative mt-2.5 block w-full overflow-hidden rounded-xl border text-left transition-colors hover:border-[var(--accent)]"
+                          style={{
+                            borderColor: "var(--border-subtle)",
+                            backgroundColor: "var(--bg-canvas)",
+                          }}
+                          title="点击查看大图"
+                        >
+                          <img
+                            src={convertAssetUrl(idea.imagePath)}
+                            alt={idea.title}
+                            loading="lazy"
+                            className="max-h-44 w-full object-contain transition-transform duration-200 group-hover/clip:scale-[1.015]"
+                          />
+                          <span
+                            className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium opacity-0 transition-opacity group-hover/clip:opacity-100"
+                            style={{
+                              backgroundColor: "rgba(0,0,0,0.65)",
+                              color: "#ffffff",
+                            }}
+                          >
+                            <ImageIcon className="h-2.5 w-2.5" />
+                            查看大图
+                          </span>
+                        </button>
                       )}
                     </div>
 
@@ -1471,7 +1505,8 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                       {idea.organizedMarkdown ? "Idea 笔记" : "整理成 Idea 笔记"}
                     </button>
                   </div>
-                </article>
+                  </article>
+                </StaggerItem>
               );
             })}
           </div>
@@ -1643,7 +1678,6 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         onClose={() => setMergeModalOpen(false)}
         size="md"
         title={`合并 ${selectedIds.length} 条 Idea`}
-        subtitle="将多条零散灵感整合为一条完整研究构想"
         footer={
           <>
             <button
@@ -1826,7 +1860,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              {organizeMarkdown ? "Codex 重新整理" : "Codex 生成结构化笔记"}
+              {organizeMarkdown ? "AI 重新整理" : "AI 生成笔记"}
             </button>
 
             <div className="orion-segment">
@@ -1863,7 +1897,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                   style={{ color: "var(--accent)" }}
                 />
               )}
-              <span>{organizeStatusText || "正在与 Codex 通讯..."}</span>
+              <span>{organizeStatusText || "正在连接 AI..."}</span>
             </div>
           )}
 
@@ -1902,8 +1936,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 <EmptyState
                   compact
                   icon={<Sparkles className="h-5 w-5" />}
-                  title={organizeStreaming ? "Codex 正在生成结构化 Idea 笔记..." : "尚无结构化笔记"}
-                  description="点击上方「Codex 生成结构化笔记」，自动拆解核心假设、创新点、实验验证步骤与潜在风险。"
+                  title={organizeStreaming ? "正在生成笔记..." : "尚无结构化笔记"}
                 />
               )}
             </div>
@@ -1920,6 +1953,31 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         description={`确定永久删除「${deleteTarget?.title ?? ""}」？此操作不可撤销。`}
         confirmText="确认删除"
       />
+
+      {/* Image Clip Lightbox Preview */}
+      <SpringModal
+        open={Boolean(previewImagePath)}
+        onClose={() => setPreviewImagePath(null)}
+        panelClassName="relative max-h-[88vh] max-w-[88vw] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2 shadow-2xl"
+      >
+        {previewImagePath && (
+          <div className="relative flex items-center justify-center">
+            <img
+              src={convertAssetUrl(previewImagePath)}
+              alt="文献截图预览"
+              className="max-h-[82vh] max-w-[84vw] rounded-xl object-contain"
+            />
+            <button
+              type="button"
+              onClick={() => setPreviewImagePath(null)}
+              aria-label="关闭预览"
+              className="absolute top-2 right-2 rounded-full bg-black/65 p-1.5 text-white hover:bg-black/85"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </SpringModal>
     </div>
   );
 }

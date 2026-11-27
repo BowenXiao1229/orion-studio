@@ -1,4 +1,4 @@
-/* Scoped pdf.js v6 TextLayer & selection rules for Orion Studio PDF Reader */
+/* Scoped pdf.js v6 TextLayer, direct box-selection & highlight animations for Orion Studio */
 .orion-pdf-page .textLayer {
   color-scheme: only light;
   position: absolute;
@@ -15,6 +15,8 @@
   transform-origin: 0 0;
   caret-color: transparent;
   z-index: 2;
+  /* Visual affordance: empty/figure regions use crosshair for direct box-selection */
+  cursor: crosshair;
   --scale-round-x: 1px;
   --scale-round-y: 1px;
   --min-font-size: 1;
@@ -56,10 +58,86 @@
   position: absolute;
   inset: 100% 0 0;
   z-index: 0;
-  cursor: default;
+  cursor: crosshair;
   user-select: none;
 }
 
 .orion-pdf-page .textLayer.selecting .endOfContent {
   top: 0;
+}
+
+/* While dragging a marquee box, suppress text selection across labels inside figures */
+.orion-pdf-page.orion-box-selecting,
+.orion-pdf-page.orion-box-selecting .textLayer,
+.orion-pdf-page.orion-box-selecting .textLayer * {
+  cursor: crosshair !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+/* Live box-selection marquee rectangle */
+.orion-marquee-box {
+  position: absolute;
+  border: 1.5px solid var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 13%, transparent);
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.65) inset,
+    0 4px 14px rgba(15, 23, 42, 0.16);
+  pointer-events: none;
+}
+
+.orion-marquee-handle {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 1.5px solid var(--accent, #3b82f6);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* Subtle bloom when a new highlight appears */
+@keyframes orion-ann-bloom {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.86);
+  }
+  100% {
+    opacity: 0.36;
+    transform: scaleY(1);
+  }
+}
+
+.orion-ann-rect {
+  animation: orion-ann-bloom 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Highlight focus ring when jumping from Highlights Outline */
+@keyframes orion-ann-focus-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.72);
+    opacity: 0.68;
+  }
+  45% {
+    box-shadow: 0 0 0 6px rgba(59, 130, 246, 0.24);
+    opacity: 0.56;
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(59, 130, 246, 0);
+    opacity: 0.36;
+  }
+}
+
+.orion-ann-rect--focused {
+  animation: orion-ann-focus-ring 1.5s cubic-bezier(0.16, 1, 0.3, 1) 1 !important;
+  outline: 2px solid var(--accent, #3b82f6);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orion-ann-rect,
+  .orion-ann-rect--focused {
+    animation: none !important;
+  }
 }

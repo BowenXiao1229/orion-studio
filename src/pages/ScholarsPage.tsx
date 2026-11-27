@@ -3,8 +3,10 @@ import { motion } from "motion/react";
 import {
   AlertCircle,
   BookOpen,
+  Camera,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -54,9 +56,11 @@ import {
   openExternalUrl,
   patrolListRuns,
   pickDirectory,
+  scholarBatchUpdatePaperFlags,
   scholarCapturePaper,
   scholarList,
   scholarListPapers,
+  scholarResolveAvatar,
   scholarSyncOpenAlex,
   scholarTranslateAbstract,
   scholarUpdatePaperFlags,
@@ -66,6 +70,7 @@ import {
 import { AiModelSelector } from "../components/AiModelSelector";
 import {
   AnimatedNumber,
+  FloatingToolbar,
   MotionCollapse,
   MotionPopover,
   ORION_SPRING_PILL,
@@ -78,7 +83,6 @@ import {
   extractMonthKey,
   formatNumberCompact,
   formatRelativeDateZh,
-  getInitials,
   getLast12Months,
   getPaperGrade,
   parsePaperTimestamp,
@@ -91,6 +95,7 @@ import {
   ScholarAnalytics,
   type TimeWindowKey,
 } from "../components/scholars/ScholarAnalytics";
+import { ScholarAvatar } from "../components/scholars/ScholarAvatar";
 import { ScholarPaperCard } from "../components/scholars/ScholarPaperCard";
 import { ScholarManageModal } from "../components/scholars/ScholarManageModal";
 import { PatrolStreamDrawer } from "../components/scholars/PatrolStreamDrawer";
@@ -206,15 +211,6 @@ function detectRetractedPaper(paper: ScholarPaper, extra?: PreviewPaperMeta | nu
   return title.includes("retracted:") || title.includes("[retracted]") || venue.includes("retracted");
 }
 
-const AVATAR_GRADIENTS = [
-  "from-blue-500/25 to-indigo-500/25 text-blue-400 border-blue-500/35",
-  "from-emerald-500/25 to-teal-500/25 text-emerald-400 border-emerald-500/35",
-  "from-amber-500/25 to-orange-500/25 text-amber-400 border-amber-500/35",
-  "from-violet-500/25 to-purple-500/25 text-violet-400 border-violet-500/35",
-  "from-cyan-500/25 to-sky-500/25 text-cyan-400 border-cyan-500/35",
-  "from-rose-500/25 to-pink-500/25 text-rose-400 border-rose-500/35",
-];
-
 export function ScholarsPage({ onNavigate }: PageProps) {
   const theme = useOrionTheme();
   const toast = useToast();
@@ -249,9 +245,24 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
   // Modals & Drawers
   const [manageOpen, setManageOpen] = useState(false);
+  const [manageSearchMode, setManageSearchMode] = useState<"ai" | "standard">("ai");
   const [patrolDrawerOpen, setPatrolDrawerOpen] = useState(false);
   const [previewPaper, setPreviewPaper] = useState<ScholarPaper | null>(null);
   const [previewMeta, setPreviewMeta] = useState<PreviewPaperMeta | null>(null);
+
+  // Batch Paper Selection (Req 1)
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedPaperIds, setSelectedPaperIds] = useState<Set<string>>(new Set());
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const lastSelectedPaperIdRef = useRef<string | null>(null);
+
+  // Scholar Avatar Refresh / Backfill (Req 5)
+  const [avatarBustMap, setAvatarBustMap] = useState<Record<string, number>>({});
+  const [refreshingAvatarId, setRefreshingAvatarId] = useState<string | null>(null);
+  const [backfillingAvatars, setBackfillingAvatars] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const lastPreviewPaperRef = useRef<ScholarPaper | null>(null);
   if (previewPaper) {
     lastPreviewPaperRef.current = previewPaper;
@@ -380,11 +391,18 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     void loadAll();
     void loadDefaultModel();
     const onModelRefresh = () => void loadDefaultModel();
+    const onTopicsRefresh = () => {
+      void topicList()
+        .then(setTopics)
+        .catch(() => {});
+    };
     window.addEventListener("orion:ai-updated", onModelRefresh);
     window.addEventListener("orion:settings-updated", onModelRefresh);
+    window.addEventListener("orion:research-lines-updated", onTopicsRefresh);
     return () => {
       window.removeEventListener("orion:ai-updated", onModelRefresh);
       window.removeEventListener("orion:settings-updated", onModelRefresh);
+      window.removeEventListener("orion:research-lines-updated", onTopicsRefresh);
     };
   }, [loadAll, loadDefaultModel]);
 
@@ -420,9 +438,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     }
 
     const activeCount = scholars.filter((s) => s.active).length;
+    const unreadTotal = papers.filter((p) => !p.isRead).length;
     return {
       scholarTotal: scholars.length,
       activeCount,
+      unreadTotal,
       count30,
       count90,
       activeScholars90Count: activeScholars90.size,
@@ -431,6 +451,23 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       hits90Count,
     };
   }, [scholars, papers]);
+
+  const scholarAvatarLookup = useMemo(() => {
+    const byId = new Map<string, string>();
+    const byName = new Map<string, string>();
+    for (const s of scholars) {
+      if (s.avatarUrl?.trim()) {
+        byId.set(s.id, s.avatarUrl);
+        byName.set(s.name.trim().toLowerCase(), s.avatarUrl);
+      }
+    }
+    return { byId, byName };
+  }, [scholars]);
+
+  const missingAvatarScholars = useMemo(
+    () => scholars.filter((s) => !s.avatarUrl?.trim()),
+    [scholars],
+  );
 
   // Precompute per-scholar sparklines & recent counts
   const scholarCards = useMemo(() => {
@@ -530,6 +567,241 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     searchQuery,
   ]);
 
+  // Keep selection aligned with currently visible filtered papers
+  useEffect(() => {
+    setSelectedPaperIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visibleIds = new Set(filteredPapers.map((p) => p.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [filteredPapers]);
+
+  // Esc exits batch selection when no modal/drawer is open
+  useEffect(() => {
+    if (!selectionMode && selectedPaperIds.size === 0) return;
+    if (manageOpen || patrolDrawerOpen || previewPaper) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedPaperIds(new Set());
+        setSelectionMode(false);
+        lastSelectedPaperIdRef.current = null;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectionMode, selectedPaperIds.size, manageOpen, patrolDrawerOpen, previewPaper]);
+
+  function openManageModal(mode: "ai" | "standard") {
+    setManageSearchMode(mode);
+    setManageOpen(true);
+  }
+
+  function handleBumpAvatarBust(scholarId: string) {
+    setAvatarBustMap((prev) => ({
+      ...prev,
+      [scholarId]: (prev[scholarId] ?? 0) + 1,
+    }));
+  }
+
+  const handleToggleSelectPaper = useCallback(
+    (paper: ScholarPaper, shiftKey: boolean) => {
+      setSelectedPaperIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastSelectedPaperIdRef.current) {
+          const anchorIdx = filteredPapers.findIndex(
+            (p) => p.id === lastSelectedPaperIdRef.current,
+          );
+          const targetIdx = filteredPapers.findIndex((p) => p.id === paper.id);
+          if (anchorIdx !== -1 && targetIdx !== -1) {
+            const [start, end] =
+              anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+            for (let i = start; i <= end; i += 1) {
+              next.add(filteredPapers[i].id);
+            }
+            lastSelectedPaperIdRef.current = paper.id;
+            return next;
+          }
+        }
+        if (next.has(paper.id)) {
+          next.delete(paper.id);
+        } else {
+          next.add(paper.id);
+        }
+        lastSelectedPaperIdRef.current = paper.id;
+        return next;
+      });
+    },
+    [filteredPapers],
+  );
+
+  const allFilteredSelected =
+    filteredPapers.length > 0 && selectedPaperIds.size === filteredPapers.length;
+  const unreadFilteredIds = useMemo(
+    () => filteredPapers.filter((p) => !p.isRead).map((p) => p.id),
+    [filteredPapers],
+  );
+
+  function handleSelectAllFiltered() {
+    if (allFilteredSelected) {
+      setSelectedPaperIds(new Set());
+      lastSelectedPaperIdRef.current = null;
+    } else {
+      setSelectedPaperIds(new Set(filteredPapers.map((p) => p.id)));
+      setSelectionMode(true);
+    }
+  }
+
+  function handleSelectUnreadFiltered() {
+    if (unreadFilteredIds.length === 0) return;
+    setSelectedPaperIds(new Set(unreadFilteredIds));
+    setSelectionMode(true);
+  }
+
+  function handleClearSelection() {
+    setSelectedPaperIds(new Set());
+    setSelectionMode(false);
+    lastSelectedPaperIdRef.current = null;
+  }
+
+  async function handleBatchUpdateFlags(opts: { isRead?: boolean; isStarred?: boolean }) {
+    const ids = Array.from(selectedPaperIds);
+    if (ids.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      const updated = await scholarBatchUpdatePaperFlags({
+        ids,
+        isRead: opts.isRead,
+        isStarred: opts.isStarred,
+      });
+      const idSet = new Set(ids);
+      setPapers((prev) =>
+        prev.map((p) => {
+          if (!idSet.has(p.id)) return p;
+          return {
+            ...p,
+            isRead: opts.isRead !== undefined ? opts.isRead : p.isRead,
+            isStarred: opts.isStarred !== undefined ? opts.isStarred : p.isStarred,
+          };
+        }),
+      );
+      setPreviewPaper((curr) => {
+        if (!curr || !idSet.has(curr.id)) return curr;
+        return {
+          ...curr,
+          isRead: opts.isRead !== undefined ? opts.isRead : curr.isRead,
+          isStarred: opts.isStarred !== undefined ? opts.isStarred : curr.isStarred,
+        };
+      });
+      handleClearSelection();
+      if (opts.isRead === true) {
+        toast.success(`已标为已读 (${updated} 篇)`);
+      } else if (opts.isRead === false) {
+        toast.success(`已标为未读 (${updated} 篇)`);
+      } else if (opts.isStarred === true) {
+        toast.success(`已批量星标 (${updated} 篇)`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err), "批量更新失败");
+    } finally {
+      setBatchUpdating(false);
+    }
+  }
+
+  async function handleRefreshScholarAvatar(e: React.MouseEvent, scholar: Scholar) {
+    e.stopPropagation();
+    if (!isTauriRuntime() || refreshingAvatarId) return;
+    setRefreshingAvatarId(scholar.id);
+    try {
+      const res = await scholarResolveAvatar({
+        scholarId: scholar.id,
+        name: scholar.name,
+        affiliation: scholar.affiliation || undefined,
+        researchFocus: scholar.researchFocus || undefined,
+        orcid: scholar.orcid || undefined,
+        openalexId: scholar.openalexId || undefined,
+        homepageUrl: scholar.homepageUrl || undefined,
+        useAiVerify: true,
+        forceRefresh: true,
+      });
+      if (res.resolved && res.avatarPath) {
+        setScholars((prev) =>
+          prev.map((s) =>
+            s.id === scholar.id ? { ...s, avatarUrl: res.avatarPath! } : s,
+          ),
+        );
+        handleBumpAvatarBust(scholar.id);
+        toast.success(`已更新 ${scholar.name} 头像`);
+      } else {
+        toast.info(res.message || `未找到 ${scholar.name} 的匹配照片`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err), "头像匹配失败");
+    } finally {
+      setRefreshingAvatarId(null);
+    }
+  }
+
+  async function handleBackfillAvatars() {
+    if (!isTauriRuntime() || backfillingAvatars || missingAvatarScholars.length === 0) return;
+    const queue = [...missingAvatarScholars];
+    const total = queue.length;
+    let done = 0;
+    let matched = 0;
+    setBackfillingAvatars({ done: 0, total });
+
+    const workerCount = Math.min(2, total);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const scholar = queue.shift();
+        if (!scholar) return;
+        try {
+          const res = await scholarResolveAvatar({
+            scholarId: scholar.id,
+            name: scholar.name,
+            affiliation: scholar.affiliation || undefined,
+            researchFocus: scholar.researchFocus || undefined,
+            orcid: scholar.orcid || undefined,
+            openalexId: scholar.openalexId || undefined,
+            homepageUrl: scholar.homepageUrl || undefined,
+            useAiVerify: true,
+            forceRefresh: false,
+          });
+          if (res.resolved && res.avatarPath) {
+            matched += 1;
+            setScholars((prev) =>
+              prev.map((s) =>
+                s.id === scholar.id ? { ...s, avatarUrl: res.avatarPath! } : s,
+              ),
+            );
+            handleBumpAvatarBust(scholar.id);
+          }
+        } catch {
+          // Non-fatal per-scholar error
+        } finally {
+          done += 1;
+          setBackfillingAvatars({ done, total });
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    setBackfillingAvatars(null);
+    if (matched > 0) {
+      toast.success(`已补全 ${matched}/${total} 位学者头像`);
+    } else {
+      toast.info("暂未匹配到可替换照片");
+    }
+  }
+
   async function handleQuickCapture(e: React.FormEvent) {
     e.preventDefault();
     const raw = captureInput.trim();
@@ -626,7 +898,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     const rawAbstract = paper.abstractText?.trim() || "";
     if (!rawAbstract) return;
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以调用本地 Codex GPT 翻译摘要");
+      toast.warning("请在桌面端运行以使用 AI 翻译摘要");
       return;
     }
 
@@ -997,7 +1269,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             </div>
           )}
 
-          {/* Quick Capture Bar (Ref 1 exact pill bar) */}
+          {/* Quick Capture Bar */}
           <form
             onSubmit={(e) => void handleQuickCapture(e)}
             className="flex flex-col gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xs md:flex-row md:items-center"
@@ -1008,7 +1280,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 type="text"
                 value={captureInput}
                 onChange={(e) => setCaptureInput(e.target.value)}
-                placeholder="捕捉：粘贴 PMID / PubMed / arXiv / DOI 链接，或输入论文标题"
+                placeholder="粘贴 PMID / DOI / arXiv 链接或论文标题"
                 className="h-8 w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
             </div>
@@ -1018,7 +1290,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 type="text"
                 value={captureWhy}
                 onChange={(e) => setCaptureWhy(e.target.value)}
-                placeholder="为什么要读（一句话）"
+                placeholder="阅读备注（可选）"
                 className="h-8 w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
             </div>
@@ -1040,7 +1312,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <button
                   type="button"
                   data-ripple="true"
-                  onClick={() => setManageOpen(true)}
+                  onClick={() => openManageModal("standard")}
                   className="orion-card-hover flex h-full w-full flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left"
                 >
                   <span className="text-2xl font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
@@ -1050,7 +1322,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     追踪的学者
                   </span>
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                    <AnimatedNumber value={kpi.activeCount} /> 位活跃 · 点击管理
+                    <AnimatedNumber value={kpi.activeCount} /> 位活跃
                   </span>
                 </button>
               </StaggerItem>
@@ -1077,7 +1349,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     近 30 天新论文
                   </span>
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                    去重后，含 arXiv / 期刊
+                    未读 <AnimatedNumber value={kpi.unreadTotal} /> 篇
                   </span>
                 </button>
               </StaggerItem>
@@ -1179,18 +1451,13 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           {/* SUBTAB 1: OVERVIEW (Top Scholars Grid + Analytics + Papers) */}
           {!loading && subTab === "overview" && (
             <>
-              {/* Top Scholars Section (Ref 1 4-col grid) */}
+              {/* Top Scholars Section */}
               <section className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                      领域 Top {scholars.length} 学者
-                    </h2>
-                    <span className="text-xs text-[var(--text-muted)]">
-                      按被引排序 · 点卡片按学者筛选下方图表与论文
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    领域 Top {scholars.length} 学者
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     {selectedScholarId && (
                       <button
                         type="button"
@@ -1198,6 +1465,23 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         className="text-[var(--amber,#f97316)] hover:underline"
                       >
                         清除学者筛选
+                      </button>
+                    )}
+                    {(missingAvatarScholars.length > 0 || backfillingAvatars) && (
+                      <button
+                        type="button"
+                        disabled={Boolean(backfillingAvatars)}
+                        onClick={() => void handleBackfillAvatars()}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-60"
+                      >
+                        {backfillingAvatars ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                        ) : (
+                          <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        )}
+                        {backfillingAvatars
+                          ? `补全中 (${backfillingAvatars.done}/${backfillingAvatars.total})`
+                          : `补全头像 (${missingAvatarScholars.length})`}
                       </button>
                     )}
                     <button
@@ -1209,11 +1493,20 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setManageOpen(true)}
+                      data-ripple="true"
+                      onClick={() => openManageModal("ai")}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      AI 搜学者
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openManageModal("standard")}
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      管理学者 / + 添加
+                      管理学者
                     </button>
                   </div>
                 </div>
@@ -1223,23 +1516,29 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <p className="text-sm font-medium text-[var(--text-primary)]">
                       尚未添加追踪学者
                     </p>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      支持 PubMed 医学 + Europe PMC + OpenAlex 多源自动检索学者并持续抓取近期论文
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setManageOpen(true)}
-                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      添加第一位学者
-                    </button>
+                    <div className="mt-4 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openManageModal("ai")}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        AI 搜学者
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openManageModal("standard")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        手动添加
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
                     {scholarCards.map(({ scholar, rank, stats }) => {
                       const active = selectedScholarId === scholar.id;
-                      const avatarStyle = AVATAR_GRADIENTS[(rank - 1) % AVATAR_GRADIENTS.length];
                       return (
                         <div
                           key={scholar.id}
@@ -1252,12 +1551,26 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                           }`}
                         >
-                          {/* Top row: Avatar + Name/Affiliation + #Rank */}
+                          {/* Top row: Real Avatar + Name/Affiliation + #Rank */}
                           <div className="flex items-start gap-3">
-                            <div
-                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border bg-gradient-to-br text-xs font-bold ${avatarStyle}`}
-                            >
-                              {getInitials(scholar.name)}
+                            <div className="relative shrink-0">
+                              <ScholarAvatar
+                                name={scholar.name}
+                                avatarUrl={scholar.avatarUrl}
+                                rankIndex={rank - 1}
+                                cacheBust={avatarBustMap[scholar.id]}
+                                loading={refreshingAvatarId === scholar.id}
+                                size="md"
+                              />
+                              <button
+                                type="button"
+                                disabled={refreshingAvatarId === scholar.id}
+                                onClick={(e) => void handleRefreshScholarAvatar(e, scholar)}
+                                title="重新匹配头像"
+                                className="absolute -right-1 -bottom-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-0 shadow-xs transition-opacity group-hover:opacity-100 hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                              >
+                                <Camera className="h-2.5 w-2.5" />
+                              </button>
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-1">
@@ -1370,7 +1683,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 filteredCount={filteredPapers.length}
               />
 
-              {/* Paper Cards Grid (Ref 3) */}
+              {/* Paper Cards Grid */}
               <PaperListSection
                 papers={filteredPapers}
                 searchQuery={searchQuery}
@@ -1385,6 +1698,23 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 onSaveAsIdea={(p) => void handleSaveAsIdea(p)}
                 savingIdeaId={savingIdeaId}
                 savedIdeaIds={savedIdeaIds}
+                selectedIds={selectedPaperIds}
+                selectionMode={selectionMode}
+                onToggleSelectionMode={() => {
+                  if (selectionMode) {
+                    handleClearSelection();
+                  } else {
+                    setSelectionMode(true);
+                  }
+                }}
+                onToggleSelect={handleToggleSelectPaper}
+                onSelectAll={handleSelectAllFiltered}
+                onSelectUnread={handleSelectUnreadFiltered}
+                allSelected={allFilteredSelected}
+                unreadFilteredCount={unreadFilteredIds.length}
+                scholarAvatarById={scholarAvatarLookup.byId}
+                scholarAvatarByName={scholarAvatarLookup.byName}
+                avatarBustMap={avatarBustMap}
               />
             </>
           )}
@@ -1427,23 +1757,35 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               onSaveAsIdea={(p) => void handleSaveAsIdea(p)}
               savingIdeaId={savingIdeaId}
               savedIdeaIds={savedIdeaIds}
+              selectedIds={selectedPaperIds}
+              selectionMode={selectionMode}
+              onToggleSelectionMode={() => {
+                if (selectionMode) {
+                  handleClearSelection();
+                } else {
+                  setSelectionMode(true);
+                }
+              }}
+              onToggleSelect={handleToggleSelectPaper}
+              onSelectAll={handleSelectAllFiltered}
+              onSelectUnread={handleSelectUnreadFiltered}
+              allSelected={allFilteredSelected}
+              unreadFilteredCount={unreadFilteredIds.length}
+              scholarAvatarById={scholarAvatarLookup.byId}
+              scholarAvatarByName={scholarAvatarLookup.byName}
+              avatarBustMap={avatarBustMap}
             />
           )}
 
-          {/* SUBTAB 4: BUILT-IN ZERO-LOGIN MULTI-SOURCE ACADEMIC SEARCH */}
+          {/* SUBTAB 4: BUILT-IN MULTI-SOURCE ACADEMIC SEARCH */}
           {!loading && subTab === "search" && (
             <section className="space-y-4">
               <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                      <Globe className="h-4 w-4 text-[var(--accent)]" />
-                      内置零登录多源学术搜索
-                    </h2>
-                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                      原生并发聚合 PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv · medRxiv · Semantic Scholar，自动跨源去重、OA PDF 解析与引用导出
-                    </p>
-                  </div>
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                    <Globe className="h-4 w-4 text-[var(--accent)]" />
+                    多源文献检索
+                  </h2>
                 </div>
 
                 {/* Search Form */}
@@ -1540,11 +1882,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   </div>
                 </div>
 
-                {/* Optional Explicit Source Chips (including bioRxiv / medRxiv) */}
+                {/* Optional Explicit Source Chips */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    指定来源（留空则按领域自动路由）:
-                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)]">来源:</span>
                   {ACADEMIC_SOURCE_CHIPS.map((src) => {
                     const active = liveSources.includes(src.id);
                     return (
@@ -1729,14 +2069,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           {!loading && subTab === "patrols" && (
             <section className="space-y-3">
               <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    历史巡检与同步记录
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                    记录所有 PubMed + OpenAlex 定时/手动同步与 Codex 深度文献巡检报告
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  巡检与同步记录
+                </h2>
                 <button
                   type="button"
                   onClick={() => setPatrolDrawerOpen(true)}
@@ -1749,7 +2084,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
               {patrolRuns.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
-                  暂无巡检记录，点击右上角「同步数据」或「Codex 立即巡检」开始。
+                  暂无巡检记录
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -1917,7 +2252,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <div className="rounded-xl border border-orange-500/30 bg-orange-500/8 p-3.5">
                   <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--amber,#f97316)]">
                     <Sparkles className="h-3.5 w-3.5" />
-                    核心要点 / 阅读动机
+                    要点
                   </div>
                   <p className="text-xs leading-relaxed text-[var(--text-primary)]">
                     {drawerPaper.keyTakeaway}
@@ -1928,7 +2263,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               {drawerPaper.aiSummary && (
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
                   <div className="mb-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    AI 结构化速览
+                    速览
                   </div>
                   <div
                     className="orion-markdown text-xs"
@@ -1943,7 +2278,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                     <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    原文摘要 (Abstract)
+                    摘要
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <AiModelSelector
@@ -2398,12 +2733,87 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       </SpringDrawer>
 
       {/* Modals */}
+      {/* Floating Batch Selection Action Dock */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
+        <FloatingToolbar
+          open={selectedPaperIds.size > 0 && (subTab === "overview" || subTab === "papers")}
+          placement="bottom"
+          className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3.5 py-2 shadow-2xl backdrop-blur-md"
+        >
+          <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-medium text-[var(--text-primary)]">
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-white tabular-nums">
+              <AnimatedNumber value={selectedPaperIds.size} />
+            </span>
+            <span>已选</span>
+          </span>
+          <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            onClick={handleSelectAllFiltered}
+            className="rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {allFilteredSelected ? "取消全选" : `全选 (${filteredPapers.length})`}
+          </button>
+          {unreadFilteredIds.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSelectUnreadFiltered}
+              className="rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              仅选未读 ({unreadFilteredIds.length})
+            </button>
+          )}
+          <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            data-ripple="true"
+            disabled={batchUpdating}
+            onClick={() => void handleBatchUpdateFlags({ isRead: true })}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {batchUpdating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            )}
+            标为已读
+          </button>
+          <button
+            type="button"
+            disabled={batchUpdating}
+            onClick={() => void handleBatchUpdateFlags({ isRead: false })}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-50"
+          >
+            标为未读
+          </button>
+          <button
+            type="button"
+            disabled={batchUpdating}
+            onClick={() => void handleBatchUpdateFlags({ isStarred: true })}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-xs text-amber-400 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            <Star className="h-3 w-3" />
+            批量星标
+          </button>
+          <button
+            type="button"
+            onClick={handleClearSelection}
+            title="取消选择 (Esc)"
+            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </FloatingToolbar>
+      </div>
+
       <ScholarManageModal
         open={manageOpen}
         onClose={() => setManageOpen(false)}
         scholars={scholars}
         topics={topics}
         onChanged={loadAll}
+        initialSearchMode={manageSearchMode}
+        onAvatarUpdated={handleBumpAvatarBust}
       />
 
       <PatrolStreamDrawer
@@ -2430,6 +2840,17 @@ interface PaperListSectionProps {
   onSaveAsIdea: (paper: ScholarPaper) => void;
   savingIdeaId: string | null;
   savedIdeaIds: Set<string>;
+  selectedIds: Set<string>;
+  selectionMode: boolean;
+  onToggleSelectionMode: () => void;
+  onToggleSelect: (paper: ScholarPaper, shiftKey: boolean) => void;
+  onSelectAll: () => void;
+  onSelectUnread: () => void;
+  allSelected: boolean;
+  unreadFilteredCount: number;
+  scholarAvatarById: Map<string, string>;
+  scholarAvatarByName: Map<string, string>;
+  avatarBustMap: Record<string, number>;
 }
 
 function PaperListSection({
@@ -2446,14 +2867,26 @@ function PaperListSection({
   onSaveAsIdea,
   savingIdeaId,
   savedIdeaIds,
+  selectedIds,
+  selectionMode,
+  onToggleSelectionMode,
+  onToggleSelect,
+  onSelectAll,
+  onSelectUnread,
+  allSelected,
+  unreadFilteredCount,
+  scholarAvatarById,
+  scholarAvatarByName,
+  avatarBustMap,
 }: PaperListSectionProps) {
   const [visibleLimit, setVisibleLimit] = useState(24);
   const visiblePapers = papers.slice(0, visibleLimit);
   const unreadCount = useMemo(() => papers.filter((p) => !p.isRead).length, [papers]);
   const starredCount = useMemo(() => papers.filter((p) => p.isStarred).length, [papers]);
+  const activeSelectUi = selectionMode || selectedIds.size > 0;
 
   return (
-    <section className="space-y-3.5">
+    <section className="space-y-3.5 pb-12">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">论文卡片</h2>
@@ -2470,7 +2903,7 @@ function PaperListSection({
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
               placeholder="检索标题 / 作者 / 期刊..."
-              className="h-8 w-56 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              className="h-8 w-52 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
           </div>
           <button
@@ -2504,28 +2937,83 @@ function PaperListSection({
               (<AnimatedNumber value={starredCount} />)
             </span>
           </button>
+          {papers.length > 0 && (
+            <>
+              <button
+                type="button"
+                data-ripple="true"
+                onClick={onToggleSelectionMode}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs transition-colors ${
+                  activeSelectUi
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                {activeSelectUi ? "退出多选" : "多选"}
+              </button>
+              {activeSelectUi && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onSelectAll}
+                    className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                  >
+                    {allSelected ? "取消全选" : `全选 (${papers.length})`}
+                  </button>
+                  {unreadFilteredCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onSelectUnread}
+                      className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                    >
+                      仅选未读 ({unreadFilteredCount})
+                    </button>
+                  )}
+                </>
+              )}
+            </>
+          )}
         </div>
       </div>
 
       {papers.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
-          当前筛选条件下暂无论文，可放宽时间窗口或点击「同步数据 (PubMed + OA)」拉取最新文献。
+          当前筛选条件下暂无论文
         </div>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {visiblePapers.map((paper) => (
-              <ScholarPaperCard
-                key={paper.id}
-                paper={paper}
-                onPreview={onPreview}
-                onToggleStar={onToggleStar}
-                onToggleRead={onToggleRead}
-                onSaveAsIdea={onSaveAsIdea}
-                savingIdeaId={savingIdeaId}
-                savedIdeaIds={savedIdeaIds}
-              />
-            ))}
+            {visiblePapers.map((paper, idx) => {
+              const scholarAvatarUrl =
+                (paper.scholarId ? scholarAvatarById.get(paper.scholarId) : undefined) ||
+                (paper.scholarName
+                  ? scholarAvatarByName.get(paper.scholarName.trim().toLowerCase())
+                  : undefined) ||
+                null;
+              const scholarAvatarBust = paper.scholarId
+                ? avatarBustMap[paper.scholarId]
+                : undefined;
+
+              return (
+                <StaggerItem key={paper.id} index={idx}>
+                  <ScholarPaperCard
+                    paper={paper}
+                    onPreview={onPreview}
+                    onToggleStar={onToggleStar}
+                    onToggleRead={onToggleRead}
+                    onSaveAsIdea={onSaveAsIdea}
+                    savingIdeaId={savingIdeaId}
+                    savedIdeaIds={savedIdeaIds}
+                    selected={selectedIds.has(paper.id)}
+                    selectionMode={activeSelectUi}
+                    onToggleSelect={onToggleSelect}
+                    scholarAvatarUrl={scholarAvatarUrl}
+                    scholarAvatarBust={scholarAvatarBust}
+                  />
+                </StaggerItem>
+              );
+            })}
           </div>
 
           {papers.length > visibleLimit && (

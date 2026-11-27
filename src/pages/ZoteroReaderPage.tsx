@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
+import {
+  ArrowLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+} from "lucide-react";
 import type {
+  ZoteroAnnotation,
   ZoteroCollection,
   ZoteroItemDetail,
   ZoteroItemSummary,
@@ -16,16 +23,20 @@ import {
   zoteroListPendingWrites,
 } from "../lib/tauri";
 import type { PageProps } from "../components/scholars/useOrionTheme";
+import { CollapsiblePane } from "../components/Motion";
 import { ZoteroLibraryPane } from "../components/zotero/ZoteroLibraryPane";
 import { PdfReaderPane, type PdfQuotePayload } from "../components/zotero/PdfReaderPane";
 import { CodexChatPane } from "../components/zotero/CodexChatPane";
 
 export function ZoteroReaderPage({ navContext }: PageProps) {
-  // Panes visibility & resizable Codex pane width
+  // Panes visibility & resizable right pane width
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightWidth, setRightWidth] = useState(410);
   const draggingRef = useRef(false);
+
+  // Left sidebar mode: library list vs double-clicked highlights outline
+  const [sidebarMode, setSidebarMode] = useState<"library" | "outline">("library");
 
   // Zotero Library state
   const [status, setStatus] = useState<ZoteroStatus | null>(null);
@@ -48,16 +59,24 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
   const [itemDetail, setItemDetail] = useState<ZoteroItemDetail | null>(null);
   const [pendingWrites, setPendingWrites] = useState<ZoteroPendingWrite[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const itemDetailRef = useRef<ZoteroItemDetail | null>(null);
+  itemDetailRef.current = itemDetail;
 
-  // Cross-pane PDF -> Codex quote
+  // Live synced reader <-> outline state
+  const [liveAnnotations, setLiveAnnotations] = useState<ZoteroAnnotation[]>([]);
+  const [currentPdfPage, setCurrentPdfPage] = useState(1);
+  const [activeAnnKey, setActiveAnnKey] = useState<string | null>(null);
+  const [deletingAnnKey, setDeletingAnnKey] = useState<string | null>(null);
+  const [jumpAnnReq, setJumpAnnReq] = useState<{ key: string; nonce: number } | null>(null);
+  const [editAnnReq, setEditAnnReq] = useState<{ key: string; nonce: number } | null>(null);
+  const [deleteAnnReq, setDeleteAnnReq] = useState<{ key: string; nonce: number } | null>(null);
+
+  // Cross-pane PDF -> AI quote (text or cropped image region)
   const [pendingQuote, setPendingQuote] = useState<PdfQuotePayload | null>(null);
 
   const loadStatusAndCollections = useCallback(async () => {
     try {
-      const [st, cols] = await Promise.all([
-        zoteroGetStatus(),
-        zoteroListCollections(),
-      ]);
+      const [st, cols] = await Promise.all([zoteroGetStatus(), zoteroListCollections()]);
       setStatus(st);
       setCollections(cols);
     } catch {
@@ -65,51 +84,69 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
     }
   }, []);
 
-  const loadItems = useCallback(async () => {
-    setLoadingLib(true);
-    try {
-      const list = await zoteroListItems({
-        collectionKey: selectedCollectionKey,
-        tag: selectedTag,
-        search: searchQuery.trim() || null,
-        pdfOnly,
-      });
-      setItems(list);
-      // Auto-select first PDF item on initial load if none selected
-      setSelectedItemKey((curr) => {
-        if (curr) return curr;
-        if (navContext?.zoteroItemKey) return navContext.zoteroItemKey;
-        const firstWithPdf = list.find((i) => i.primaryPdfKey);
-        return firstWithPdf?.key ?? list[0]?.key ?? null;
-      });
-    } catch {
-      setItems([]);
-    } finally {
-      setLoadingLib(false);
-    }
-  }, [selectedCollectionKey, selectedTag, searchQuery, pdfOnly, navContext?.zoteroItemKey]);
+  const loadItems = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingLib(true);
+      try {
+        const list = await zoteroListItems({
+          collectionKey: selectedCollectionKey,
+          tag: selectedTag,
+          search: searchQuery.trim() || null,
+          pdfOnly,
+        });
+        setItems(list);
+        setSelectedItemKey((curr) => {
+          if (curr) return curr;
+          if (navContext?.zoteroItemKey) return navContext.zoteroItemKey;
+          const firstWithPdf = list.find((i) => i.primaryPdfKey);
+          return firstWithPdf?.key ?? list[0]?.key ?? null;
+        });
+      } catch {
+        setItems([]);
+      } finally {
+        if (!silent) setLoadingLib(false);
+      }
+    },
+    [selectedCollectionKey, selectedTag, searchQuery, pdfOnly, navContext?.zoteroItemKey],
+  );
 
-  const loadSelectedDetail = useCallback(async (key: string | null) => {
-    if (!key) {
-      setItemDetail(null);
-      setPendingWrites([]);
-      return;
-    }
-    setLoadingDetail(true);
-    try {
-      const [det, pending] = await Promise.all([
-        zoteroGetItemDetail(key),
-        zoteroListPendingWrites(key),
-      ]);
-      setItemDetail(det);
-      setPendingWrites(pending.filter((p) => p.status === "pending"));
-    } catch {
-      setItemDetail(null);
-      setPendingWrites([]);
-    } finally {
-      setLoadingDetail(false);
-    }
-  }, []);
+  // Zero-jump detail loader: ONLY sets loadingDetail=true when switching to a DIFFERENT paper
+  const loadSelectedDetail = useCallback(
+    async (key: string | null, options?: { silent?: boolean }) => {
+      if (!key) {
+        setItemDetail(null);
+        setLiveAnnotations([]);
+        setPendingWrites([]);
+        setLoadingDetail(false);
+        return;
+      }
+      const isSamePaper = itemDetailRef.current?.summary.key === key;
+      const shouldShowLoading = !options?.silent && !isSamePaper;
+      if (shouldShowLoading) {
+        setLoadingDetail(true);
+      }
+      try {
+        const [det, pending] = await Promise.all([
+          zoteroGetItemDetail(key),
+          zoteroListPendingWrites(key),
+        ]);
+        setItemDetail(det);
+        setLiveAnnotations(det.annotations);
+        setPendingWrites(pending.filter((p) => p.status === "pending"));
+      } catch {
+        if (!isSamePaper) {
+          setItemDetail(null);
+          setLiveAnnotations([]);
+          setPendingWrites([]);
+        }
+      } finally {
+        if (shouldShowLoading) {
+          setLoadingDetail(false);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     void loadStatusAndCollections();
@@ -117,7 +154,7 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadItems();
+      void loadItems(false);
     }, 150);
     return () => window.clearTimeout(timer);
   }, [loadItems]);
@@ -129,13 +166,22 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
   }, [navContext?.zoteroItemKey]);
 
   useEffect(() => {
-    void loadSelectedDetail(selectedItemKey);
+    void loadSelectedDetail(selectedItemKey, { silent: false });
   }, [selectedItemKey, loadSelectedDetail]);
 
-  const handleRefreshAll = useCallback(async () => {
-    await Promise.all([loadStatusAndCollections(), loadItems()]);
+  // Silent mutation refresh: updates counts & detail WITHOUT unmounting PDF or jumping scroll
+  const handleZoteroMutated = useCallback(async () => {
+    await Promise.all([loadStatusAndCollections(), loadItems(true)]);
     if (selectedItemKey) {
-      await loadSelectedDetail(selectedItemKey);
+      await loadSelectedDetail(selectedItemKey, { silent: true });
+    }
+    window.dispatchEvent(new Event("orion:zotero-updated"));
+  }, [loadStatusAndCollections, loadItems, loadSelectedDetail, selectedItemKey]);
+
+  const handleManualRefresh = useCallback(async () => {
+    await Promise.all([loadStatusAndCollections(), loadItems(false)]);
+    if (selectedItemKey) {
+      await loadSelectedDetail(selectedItemKey, { silent: true });
     }
     window.dispatchEvent(new Event("orion:zotero-updated"));
   }, [loadStatusAndCollections, loadItems, loadSelectedDetail, selectedItemKey]);
@@ -147,32 +193,35 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
       const res = await zoteroFlushPendingWrites();
       if (res.writeModeUsed === "blocked") {
         const blockedMap: Record<string, string> = {
-          zotero_running:
-            "检测到 Zotero 正在运行且未启用 Web API，请关闭 Zotero 后点击「立即写回 Zotero」。",
+          zotero_running: "Zotero 正在运行且未启用 Web API，请关闭 Zotero 后重试写回。",
           sqlite_locked: "本地 Zotero 数据库正被锁定，请稍后重试。",
-          db_missing: "未找到本地 Zotero 数据库文件，请在「设置」中检查目录路径。",
+          db_missing: "未找到本地 Zotero 数据库，请在设置中检查路径。",
         };
         const msg =
           res.errors?.[0] ||
           (res.blockedReason ? blockedMap[res.blockedReason] : null) ||
-          "Zotero 正在运行且未配置 Web API，请关闭 Zotero 后重试安全直写。";
+          "Zotero 正在运行，请关闭后重试写回。";
         setFlushFeedback(msg);
       } else {
         setFlushFeedback(
-          `写回完成：成功 ${res.flushed} 条${res.failed > 0 ? `，失败 ${res.failed} 条` : ""}${
-            res.backupPath ? "（已自动备份 zotero.sqlite）" : ""
-          }`,
+          `写回完成：成功 ${res.flushed} 条${res.failed > 0 ? `，失败 ${res.failed} 条` : ""}`,
         );
       }
-      await handleRefreshAll();
+      await handleZoteroMutated();
     } catch (err) {
       setFlushFeedback(`写回失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setFlushing(false);
     }
-  }, [handleRefreshAll]);
+  }, [handleZoteroMutated]);
 
-  // Drag resize handler for right Codex sidebar
+  const handleEnterItem = useCallback((item: ZoteroItemSummary) => {
+    setSelectedItemKey(item.key);
+    setSidebarMode("outline");
+    setLeftOpen(true);
+  }, []);
+
+  // Drag resize handler for right chat sidebar
   useEffect(() => {
     function onMouseMove(e: MouseEvent) {
       if (!draggingRef.current) return;
@@ -193,14 +242,15 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Compact Workspace Sub-Header for Pane Toggles + Paper Title */}
+      {/* Compact Workspace Header */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
+            data-ripple="true"
             onClick={() => setLeftOpen((v) => !v)}
-            title={leftOpen ? "折叠文库栏" : "展开文库栏"}
-            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            title={leftOpen ? "折叠左侧栏" : "展开左侧栏"}
+            className="orion-btn-ghost rounded-md p-1"
           >
             {leftOpen ? (
               <PanelLeftClose className="h-4 w-4" />
@@ -208,8 +258,24 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
               <PanelLeftOpen className="h-4 w-4" />
             )}
           </button>
+
+          {sidebarMode === "outline" && !leftOpen && (
+            <button
+              type="button"
+              data-ripple="true"
+              onClick={() => {
+                setSidebarMode("library");
+                setLeftOpen(true);
+              }}
+              className="orion-btn-ghost inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs text-[var(--accent)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              文献列表
+            </button>
+          )}
+
           <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            {itemDetail?.summary.title || "Zotero 文献伴读工作台"}
+            {itemDetail?.summary.title || "Zotero 伴读"}
           </span>
           {itemDetail?.summary.year && (
             <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
@@ -220,19 +286,20 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
 
         <button
           type="button"
+          data-ripple="true"
           onClick={() => setRightOpen((v) => !v)}
-          title={rightOpen ? "折叠 Codex 伴读侧栏" : "展开 Codex 伴读侧栏"}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          title={rightOpen ? "隐藏 AI 伴读" : "展开 AI 伴读"}
+          className="orion-btn-ghost shrink-0 px-2 py-1 text-xs"
         >
           {rightOpen ? (
             <>
               <PanelRightClose className="h-4 w-4" />
-              <span className="hidden sm:inline">隐藏 Codex</span>
+              <span className="hidden sm:inline">隐藏伴读</span>
             </>
           ) : (
             <>
               <PanelRightOpen className="h-4 w-4 text-[var(--accent)]" />
-              <span className="hidden sm:inline">展开 Codex</span>
+              <span className="hidden sm:inline">展开伴读</span>
             </>
           )}
         </button>
@@ -240,8 +307,9 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
 
       {/* 3-Pane Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {leftOpen && (
+        <CollapsiblePane open={leftOpen} side="left" width={288} className="h-full">
           <ZoteroLibraryPane
+            mode={sidebarMode}
             status={status}
             collections={collections}
             items={items}
@@ -258,10 +326,37 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
             onPdfOnlyChange={setPdfOnly}
             selectedItemKey={selectedItemKey}
             onSelectItem={(item) => setSelectedItemKey(item.key)}
-            onRefresh={() => void handleRefreshAll()}
+            onEnterItem={handleEnterItem}
+            onExitOutline={() => setSidebarMode("library")}
+            activeDetail={itemDetail}
+            annotations={liveAnnotations}
+            currentPage={currentPdfPage}
+            activeAnnotationKey={activeAnnKey}
+            deletingAnnotationKey={deletingAnnKey}
+            onJumpToAnnotation={(ann) => {
+              setActiveAnnKey(ann.key);
+              setJumpAnnReq({ key: ann.key, nonce: Date.now() });
+            }}
+            onAskAnnotation={(ann) => {
+              if (!ann.text) return;
+              setPendingQuote({
+                kind: "text",
+                text: ann.text,
+                page: (ann.position?.pageIndex ?? 0) + 1,
+              });
+              if (!rightOpen) setRightOpen(true);
+            }}
+            onEditAnnotation={(ann) => {
+              setActiveAnnKey(ann.key);
+              setEditAnnReq({ key: ann.key, nonce: Date.now() });
+            }}
+            onDeleteAnnotation={(ann) => {
+              setDeleteAnnReq({ key: ann.key, nonce: Date.now() });
+            }}
+            onRefresh={() => void handleManualRefresh()}
             onFlushPending={() => void handleFlushPending()}
           />
-        )}
+        </CollapsiblePane>
 
         <PdfReaderPane
           detail={itemDetail}
@@ -271,7 +366,13 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
             setPendingQuote(quote);
             if (!rightOpen) setRightOpen(true);
           }}
-          onZoteroMutated={handleRefreshAll}
+          onZoteroMutated={handleZoteroMutated}
+          onAnnotationsChange={setLiveAnnotations}
+          onCurrentPageChange={setCurrentPdfPage}
+          onDeletingAnnotationChange={setDeletingAnnKey}
+          jumpToAnnotationRequest={jumpAnnReq}
+          editAnnotationRequest={editAnnReq}
+          deleteAnnotationRequest={deleteAnnReq}
         />
 
         {/* Drag Resizer Handle */}
@@ -281,20 +382,20 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
               draggingRef.current = true;
               document.body.style.cursor = "col-resize";
             }}
-            title="拖拽调整 Codex 侧边栏宽度"
+            title="拖拽调整侧栏宽度"
             className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--accent)]/60"
           />
         )}
 
-        {rightOpen && (
+        <CollapsiblePane open={rightOpen} side="right" width={rightWidth} className="h-full">
           <CodexChatPane
             detail={itemDetail}
             pendingQuote={pendingQuote}
             onClearQuote={() => setPendingQuote(null)}
-            onZoteroMutated={handleRefreshAll}
+            onZoteroMutated={handleZoteroMutated}
             widthPx={rightWidth}
           />
-        )}
+        </CollapsiblePane>
       </div>
     </div>
   );
