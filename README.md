@@ -1,119 +1,119 @@
 # Orion Studio
 
-面向日常科研工作的本地优先（Local-First）桌面工作台。把 Zotero 7 PDF 伴读、学者论文追踪、每日实验记录与研究灵感整合在一个原生客户端里，所有数据保存在本机 SQLite。
-
-*A local-first desktop workspace for academic reading, scholar tracking, lab notes, and research ideas. Built with Tauri v2, Rust, React, and SQLite.*
-
-[![Release](https://img.shields.io/badge/release-v1.5.1-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases)
+[![Release](https://img.shields.io/badge/release-v1.5.1-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.1)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.1)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
-![Orion Studio Zotero 7 PDF 伴读](docs/screenshots/zotero-reader.png)
+**English** | [简体中文](README.zh-CN.md)
 
-## 主要工作流
+A local-first desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, it combines Zotero 7 PDF reading, scholar tracking, daily lab logs, and research notes in a single native client with all data stored locally.
 
-### Zotero 7 PDF 伴读与安全回写
+![Orion Studio Zotero 7 PDF reader and highlight outline](docs/screenshots/zotero-reader.png)
 
-- **不锁库读取**：从本地 `zotero.sqlite` 创建独立只读快照，Zotero 运行期间照常浏览目录、标签与全文 PDF（内置 `pdf.js`）。
-- **高亮大纲与图表框选**：双击文献可切换至高亮大纲侧栏，按页码或颜色筛选并跳转定位；在图表或空白区域直接鼠标左键框选（覆盖文字区域时按住 `Alt` 拖动），即可裁剪高清截图发送给视觉模型或存为带图 Idea。
-- **安全回写机制**：新增、编辑或删除高亮时，若 Zotero 正在运行则先进入本地离线待写队列；关闭 Zotero 后自动生成带时间戳的数据库备份再执行原子写回，也支持通过 Zotero Web API v3 同步。
+## Workflows
 
-### 学者追踪、期刊分区与多源检索
+### Zotero 7 PDF Reader & Safe Write-Back
 
-![学者追踪与论文清单](docs/screenshots/scholars.png)
+- **Lock-free library reads**: Reads from an isolated read-only snapshot of your local `zotero.sqlite`, so you can browse collections, tags, and full-text PDFs (via embedded `pdf.js`) while Zotero is running.
+- **Highlight outline & figure capture**: Double-click a paper to open its highlight outline sidebar, filter by page or color, and jump directly to annotations. Drag across a figure or blank region (hold `Alt` when dragging over text) to crop a high-resolution snapshot for a vision model or save it as an illustrated idea.
+- **Safe write-back**: Adding, editing, or deleting highlights queues changes locally whenever Zotero is open. Once Zotero closes, Orion Studio creates a timestamped database backup before applying atomic writes, and also supports syncing via the Zotero Web API v3.
 
-- **期刊分区与影响因子**：内置离线期刊指标字典（覆盖 22,462 本期刊的中科院 2025 分区 / Top 标识与 JCR 2024 影响因子、NLM/PubMed 期刊缩写映射），并结合 SQLite 缓存与 OpenAlex 兜底，预印本不展示虚假指标。
-- **学者头像与批量整理**：支持自然语言描述检索学者（自动拆解机构、方向与中英文姓名查询 PubMed / Europe PMC / OpenAlex），头像解析内置严格身份校验与首字母兜底；论文卡片支持多选、`Shift` 范围选择及批量已读/星标。
-- **免登录多源检索与 OA PDF**：内置 PubMed、Europe PMC、OpenAlex、CrossRef、arXiv、bioRxiv、medRxiv、Semantic Scholar 8 个公开数据源并发检索与去重，支持 OA PDF 解析校验下载及 BibTeX / RIS / EndNote / APA / Nature / IEEE / Vancouver 引用导出。
+### Scholar Tracking, Journal Metrics & Multi-Source Search
 
-### 实验中心：今日实验与 SOP
+![Scholar tracking and publication list](docs/screenshots/scholars.png)
 
-![实验中心今日实验日志](docs/screenshots/lab-daily.png)
+- **Offline journal metrics**: Ships with a built-in journal index covering 22,462 journals with CAS 2025 divisions/Top flags, Clarivate JCR 2024 impact factors, and NLM/PubMed title abbreviations, backed by SQLite caching and OpenAlex fallback. Preprints never display synthetic journal metrics.
+- **Scholar lookup & batch triage**: Search researchers with natural-language queries (parsing affiliation, field, and English/Chinese names across PubMed, Europe PMC, and OpenAlex) with verified avatar lookup and monogram fallbacks. Publication cards support multi-select, `Shift`-click ranges, and batch read/star actions.
+- **Account-free 8-source search & OA PDFs**: Queries and deduplicates across PubMed, Europe PMC, OpenAlex, CrossRef, arXiv, bioRxiv, medRxiv, and Semantic Scholar in parallel, with validated open-access PDF downloads and citation export in BibTeX, RIS, EndNote, APA, Nature, IEEE, and Vancouver formats.
 
-- **按日记录随手记**：默认进入「今日实验」视图，按日期整理实验进展与状态标签；输入 `@` 可直接关联当天实验记录或 SOP 协议，生成可点击跳转的引用标签。
-- **SOP 知识库与步骤核对**：内置 12 份通用湿/干实验 SOP 模板，支持本地 Markdown 导入、按步骤勾选与实际参数记录，以及打印排版导出。
+### Lab Hub: Daily Logs & SOPs
 
-### 总看板与全局研究线
+![Daily lab log and quick notes](docs/screenshots/lab-daily.png)
 
-![总看板与研究线管理](docs/screenshots/dashboard-lines.png)
+- **Date-based lab logs**: Opens on the Today's Lab view to log daily experimental progress and status tags. Type `@` to link records from the same day or reference an SOP protocol as a clickable tag.
+- **SOP library & run checklists**: Includes 12 wet-lab and dry-lab SOP templates, supports importing local Markdown protocols, tracks per-step checkboxes and actual run parameters, and exports clean print layouts.
 
-- **跨模块研究线**：任意页面均可唤出右侧研究线抽屉，统一管理课题颜色、文献匹配关键词与跨模块统计，重命名时自动同步更新 Idea、时间轴、实验记录与随手记。
-- **自定义侧栏顺序**：左侧主导航支持直接拖拽重排并持久化保存，设置页或顶栏菜单可一键恢复默认顺序；同时保留时间轴模块管理投稿与会议节点。
+### Dashboard & Global Research Lines
 
-### 灵感库与双主题支持
+![Dashboard overview and research line drawer](docs/screenshots/dashboard-lines.png)
 
-![灵感库与浅色主题](docs/screenshots/ideas-light.png)
+- **Cross-module research lines**: Open the right-hand research line drawer from any view to manage topic colors, literature matching keywords, and cross-module counts. Renaming a research line propagates across ideas, timeline milestones, lab records, and quick notes.
+- **Customizable navigation**: Drag and drop sidebar items to reorder your workspace and persist the layout (with one-click reset from Settings or the header menu), alongside a Timeline view for submission deadlines and conference milestones.
 
-- 全局快捷键 `Ctrl+I` 随时记录想法，支持从 PDF 框选直接生成带图灵感，按「新 / 保留 / 已整理 / 丢弃」筛选流转，并提供完整的深色与浅色两套界面主题。
+### Ideas Vault & Dual Themes
 
----
+![Ideas vault in light theme](docs/screenshots/ideas-light.png)
 
-## 下载与安装
-
-前往 [GitHub Releases](https://github.com/NewYunming/orion-studio/releases) 下载最新 Windows 安装包：
-
-- `Orion Studio_1.5.1_x64-setup.exe`（NSIS 安装程序，当前用户安装无需管理员权限，支持简体中文 / English）
-
-## 配置说明
-
-- **Zotero 数据目录**：首次启动会自动解析 Zotero 配置目录中的 `prefs.js` 定位本地库；如需自定义目录或启用 Web API v3，可在「设置」页面修改。
-- **AI 引擎（可选，双模式）**：
-  - **自定义 OpenAI 兼容 API**：支持 OpenAI、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。
-  - **Codex CLI**：如本机已安装 `@openai/codex`，可在应用内通过浏览器 OAuth、设备码或 API Key 登录使用。
-
-不配置 AI 也可正常使用 Zotero 阅读/高亮回写、学者列表管理、8 源公开文献检索、期刊分区/IF 展示、实验中心与灵感库。
+Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from the PDF reader into an idea card. Filter ideas across `New`, `Keep`, `Processed`, and `Discarded` states, with full dark and light themes throughout the UI.
 
 ---
 
-## 从源码构建
+## Download & Install
 
-前置依赖：
+Download the latest Windows installer from [GitHub Releases (v1.5.1)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.1):
+
+- `Orion Studio_1.5.1_x64-setup.exe` (NSIS per-user installer, no admin privileges required; English and Simplified Chinese UI included)
+
+## Configuration
+
+- **Zotero data directory**: On first launch, Orion Studio reads `prefs.js` in your Zotero profile directory to locate the local library automatically. You can set a custom directory or enable Zotero Web API v3 in **Settings**.
+- **AI backend (optional, two modes)**:
+  - **Custom OpenAI-compatible API**: Connects to any `/v1` endpoint (OpenAI, DeepSeek, OpenRouter, SiliconFlow, Ollama, etc.) with `/models` discovery, connectivity tests, and multimodal vision support.
+  - **Codex CLI**: If `@openai/codex` is installed locally, you can sign in from the app via browser OAuth, device code, or an API key.
+
+AI is entirely optional. Without configuring a model, Zotero PDF reading and highlight write-back, scholar tracking, 8-source literature search, journal metrics, the Lab Hub, and the Ideas Vault all work offline or directly against public APIs.
+
+---
+
+## Building from Source
+
+Prerequisites:
 
 - Node.js `>= 20`
 - Rust `>= 1.78`
-- Windows：Edge WebView2 与 Visual Studio C++ Build Tools
+- Windows: Microsoft Edge WebView2 and Visual Studio C++ Build Tools
 
 ```bash
 git clone https://github.com/NewYunming/orion-studio.git
 cd orion-studio
 npm ci
 
-# 开发模式运行
+# Run in development mode
 npm run tauri:dev
 
-# 仅前端类型检查与打包
+# Type-check and bundle the frontend only
 npm run build
 
-# 构建 Windows NSIS 安装包（输出位于 src-tauri/target/release/bundle/nsis/）
+# Build the Windows NSIS installer (output in src-tauri/target/release/bundle/nsis/)
 npm run tauri:build
 
-# 运行 Rust 单元测试
+# Run Rust unit tests
 cd src-tauri && cargo test --lib
 ```
 
-## 本地数据与隐私
+## Local Data & Privacy
 
-本地数据库 `orion.db` 与缓存文件默认存放在：
+By default, `orion.db` and local caches are stored in:
 
-- **Windows**：`%LOCALAPPDATA%\OrionStudio\`
-- **macOS**：`~/Library/Application Support/OrionStudio/`
-- **Linux**：`~/.local/share/OrionStudio/`
+- **Windows**: `%LOCALAPPDATA%\OrionStudio\`
+- **macOS**: `~/Library/Application Support/OrionStudio/`
+- **Linux**: `~/.local/share/OrionStudio/`
 
-开发或测试时可通过环境变量 `ORION_DATA_DIR` 指定独立数据目录，避免影响日常数据：
+During development or testing, set `ORION_DATA_DIR` to point to an isolated directory so your primary library stays untouched:
 
 ```powershell
 $env:ORION_DATA_DIR = "C:\path\to\orion-dev-data"
 npm run tauri:dev
 ```
 
-- 无遥测、无云端账号强制绑定，所有业务数据保存在本地 SQLite。
-- API Key 采用只写不回显存储；Codex API Key 仅通过标准输入管道传递。
-- Zotero 读写严格分离：读取走快照，直写前自动备份。
+- No telemetry and no required cloud account; all application data lives in local SQLite.
+- API keys are stored write-only without being echoed back to the UI; Codex API keys are passed strictly over stdin.
+- Zotero reads and writes are strictly separated: reads use database snapshots, and direct writes create a timestamped backup first.
 
 ---
 
-## 数据致谢与开源许可
+## Data Credits & License
 
-离线期刊分区与影响因子索引整理自公开的 MIT 协议中科院期刊分区表（2025）与 Clarivate JCR（2024）数据集、美国国家医学图书馆公有领域 `J_Medline.txt` 期刊缩写表，以及 OpenAlex、PubMed、Europe PMC、CrossRef、arXiv、bioRxiv、medRxiv 与 Semantic Scholar 公开接口。
+The offline journal metrics index is compiled from public MIT-licensed Chinese Academy of Sciences (CAS 2025) journal division and Clarivate JCR (2024) datasets, the U.S. National Library of Medicine public-domain `J_Medline.txt` title abbreviation table, and public APIs from OpenAlex, PubMed, Europe PMC, CrossRef, arXiv, bioRxiv, medRxiv, and Semantic Scholar.
 
-本项目基于 [MIT License](./LICENSE) 开源。
+Licensed under the [MIT License](./LICENSE).
