@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowLeft,
@@ -56,6 +57,20 @@ export function OnboardingWizard({
 
   const [step, setStep] = useState<WizardStep>(0);
   const [saving, setSaving] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.5.1");
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    void getVersion()
+      .then((ver) => {
+        if (!disposed && ver.trim()) setAppVersion(ver.trim());
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   // Step 1: Personal Profile
   const [userName, setUserName] = useState("");
@@ -182,7 +197,7 @@ export function OnboardingWizard({
               className="text-[16px] font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
             >
-              欢迎使用 Orion Studio v1.5
+              欢迎使用 Orion Studio v{appVersion}
             </h2>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   BookOpen,
@@ -143,10 +144,38 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
+  const [appVersion, setAppVersion] = useState("1.5.1");
 
   const dragGuardRef = useRef(false);
   const persistTimerRef = useRef<number | null>(null);
   const titleBarMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    void getVersion()
+      .then((ver) => {
+        if (!disposed && ver.trim()) setAppVersion(ver.trim());
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!draggingId) return;
+    const clearDrag = () => {
+      setDraggingId(null);
+      window.setTimeout(() => {
+        dragGuardRef.current = false;
+      }, 140);
+    };
+    window.addEventListener("blur", clearDrag);
+    return () => {
+      window.removeEventListener("blur", clearDrag);
+    };
+  }, [draggingId]);
 
   useEffect(() => {
     if (savedNavOrder && savedNavOrder.length > 0) {
@@ -338,7 +367,7 @@ export function Layout({
                       Orion Studio
                     </span>
                     <Badge variant="accent" size="xs" className="font-mono">
-                      v1.5.0
+                      v{appVersion}
                     </Badge>
                     <Badge variant="emerald" size="xs">
                       Open Source
@@ -723,26 +752,23 @@ export function Layout({
                     }}
                     onDragEnd={() => {
                       setDraggingId(null);
+                      if (
+                        document.activeElement instanceof HTMLElement &&
+                        document.activeElement.closest(".orion-reorder-item")
+                      ) {
+                        document.activeElement.blur();
+                      }
                       window.setTimeout(() => {
                         dragGuardRef.current = false;
                       }, 140);
                     }}
-                    whileDrag={{
-                      scale: 1.035,
-                      zIndex: 30,
-                      boxShadow: "var(--shadow-popover)",
-                    }}
-                    className={cn(
-                      "relative rounded-lg",
-                      isDragging && "ring-1 ring-[var(--accent-border)]",
-                    )}
-                    style={{
-                      backgroundColor: isDragging ? "var(--bg-elevated)" : "transparent",
-                    }}
+                    whileDrag={{ scale: 1.035 }}
+                    className="orion-reorder-item relative rounded-lg"
                   >
                     <button
                       type="button"
                       data-orion-nav="true"
+                      data-dragging={isDragging ? "true" : undefined}
                       onClick={() => {
                         if (dragGuardRef.current) return;
                         onSelectTab(item.id);

@@ -657,11 +657,25 @@ CREATE TABLE IF NOT EXISTS lab_daily_notes (
 CREATE INDEX IF NOT EXISTS idx_lab_daily_notes_date ON lab_daily_notes(date DESC, created_at DESC);
 
 -- ============================================================
--- MODULE 6: APP SETTINGS (应用配置)
+-- MODULE 6: APP SETTINGS & JOURNAL METRICS CACHE
 -- ============================================================
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS journal_metrics_cache (
+  venue_key TEXT PRIMARY KEY,
+  canonical_name TEXT NOT NULL DEFAULT '',
+  issn TEXT NOT NULL DEFAULT '',
+  cas_zone INTEGER,
+  cas_top INTEGER NOT NULL DEFAULT 0,
+  cas_category TEXT NOT NULL DEFAULT '',
+  impact_factor REAL,
+  jcr_quartile TEXT NOT NULL DEFAULT '',
+  two_yr_citedness REAL,
+  metrics_source TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
 "#;
@@ -684,7 +698,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 13, "Expected exactly 13 tables");
+        assert_eq!(table_count, 14, "Expected exactly 14 tables");
 
         let wet_count: i64 = conn
             .query_row(

@@ -542,6 +542,28 @@ export type ScholarPaperSource =
   | "codex"
   | "manual";
 
+export interface JournalMetrics {
+  canonicalName: string;
+  issn: string;
+  casZone: number | null; // 1 | 2 | 3 | 4
+  casTop: boolean;
+  casCategory: string;
+  impactFactor: number | null; // Clarivate JCR IF
+  jcrQuartile: string; // "Q1" | "Q2" | "Q3" | "Q4" | ""
+  twoYrCitedness: number | null; // OpenAlex 2yr_mean_citedness fallback
+  source: "cas_jcr_bundled" | "openalex_cache" | string;
+  edition: string;
+}
+
+export interface JournalEnrichReport {
+  totalPapers: number;
+  matchedLocal: number;
+  queriedRemote: number;
+  matchedRemote: number;
+  newlyCached: number;
+  bundledJournalCount: number;
+}
+
 export interface ScholarPaper {
   id: string;
   scholarId: string | null;
@@ -567,6 +589,7 @@ export interface ScholarPaper {
   isStarred: boolean;
   importedToZotero: boolean;
   createdAt: string;
+  journalMetrics?: JournalMetrics | null;
 }
 
 export interface ScholarPaperFilter {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { convertAssetUrl } from "../../lib/tauri";
 import { getInitials } from "./useOrionTheme";
@@ -63,10 +63,34 @@ export function ScholarAvatar({
   const src = useMemo(() => resolveAvatarSrc(avatarUrl, cacheBust), [avatarUrl, cacheBust]);
   const [imgError, setImgError] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setImgError(false);
     setLoaded(false);
+
+    if (!src) return;
+
+    const imgEl = imgRef.current;
+    if (imgEl && imgEl.complete) {
+      if (imgEl.naturalWidth > 0) {
+        setLoaded(true);
+        return;
+      }
+      setImgError(true);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setLoaded((isLoaded) => {
+        if (!isLoaded) {
+          setImgError(true);
+        }
+        return isLoaded;
+      });
+    }, 10_000);
+
+    return () => window.clearTimeout(timer);
   }, [src]);
 
   const gradientIdx =
@@ -76,38 +100,54 @@ export function ScholarAvatar({
   const gradientClass = SCHOLAR_AVATAR_GRADIENTS[gradientIdx];
   const sizeClass = SIZE_MAP[size];
   const showImage = Boolean(src) && !imgError;
+  const hideInitials = loading || (showImage && loaded);
 
   return (
     <span
       className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border bg-gradient-to-br font-bold select-none ${gradientClass} ${sizeClass} ${className}`}
     >
-      <span className={showImage && loaded ? "opacity-0" : "opacity-100"}>
+      <span
+        aria-hidden={hideInitials}
+        className={`transition-opacity duration-150 ${hideInitials ? "opacity-0" : "opacity-100"}`}
+      >
         {getInitials(name || "?")}
       </span>
 
       {showImage && (
         <img
+          ref={imgRef}
           src={src!}
           alt={name}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onLoad={() => setLoaded(true)}
+          onLoad={() => {
+            setImgError(false);
+            setLoaded(true);
+          }}
           onError={() => {
             setImgError(true);
             setLoaded(false);
           }}
           className={`absolute inset-0 h-full w-full object-cover object-top transition-opacity duration-200 ${
-            loaded ? "opacity-100" : "opacity-0"
+            loaded && !loading ? "opacity-100" : "opacity-0"
           }`}
         />
       )}
 
       {loading && (
-        <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
+        <span
+          role="status"
+          aria-label="正在匹配头像"
+          className="absolute inset-0 flex items-center justify-center bg-[var(--bg-elevated)]/85 text-[var(--accent)]"
+        >
           <Loader2
             className={
-              size === "xs" ? "h-2.5 w-2.5 animate-spin" : "h-3.5 w-3.5 animate-spin"
+              size === "xs"
+                ? "h-2.5 w-2.5 animate-spin"
+                : size === "lg"
+                  ? "h-5 w-5 animate-spin"
+                  : "h-4 w-4 animate-spin"
             }
           />
         </span>

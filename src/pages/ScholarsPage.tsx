@@ -58,9 +58,11 @@ import {
   pickDirectory,
   scholarBatchUpdatePaperFlags,
   scholarCapturePaper,
+  scholarEnrichJournalMetrics,
   scholarList,
   scholarListPapers,
   scholarResolveAvatar,
+  scholarSetAvatar,
   scholarSyncOpenAlex,
   scholarTranslateAbstract,
   scholarUpdatePaperFlags,
@@ -95,12 +97,23 @@ import {
   ScholarAnalytics,
   type TimeWindowKey,
 } from "../components/scholars/ScholarAnalytics";
+import { JournalBadges } from "../components/scholars/JournalBadges";
 import { ScholarAvatar } from "../components/scholars/ScholarAvatar";
 import { ScholarPaperCard } from "../components/scholars/ScholarPaperCard";
 import { ScholarManageModal } from "../components/scholars/ScholarManageModal";
 import { PatrolStreamDrawer } from "../components/scholars/PatrolStreamDrawer";
 
 type ScholarSubTab = "overview" | "analytics" | "papers" | "search" | "patrols";
+
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  let timerId: number | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId !== undefined) window.clearTimeout(timerId);
+  });
+}
 
 interface PreviewPaperMeta {
   pmid?: string;
@@ -259,6 +272,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
   // Scholar Avatar Refresh / Backfill (Req 5)
   const [avatarBustMap, setAvatarBustMap] = useState<Record<string, number>>({});
   const [refreshingAvatarId, setRefreshingAvatarId] = useState<string | null>(null);
+  const [backfillingScholarIds, setBackfillingScholarIds] = useState<Set<string>>(new Set());
   const [backfillingAvatars, setBackfillingAvatars] = useState<{
     done: number;
     total: number;
@@ -310,6 +324,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     Record<string, { model: string; durationMs: number }>
   >({});
   const [copiedZhPaperId, setCopiedZhPaperId] = useState<string | null>(null);
+  const enrichedVenuesAttemptedRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -405,6 +420,45 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       window.removeEventListener("orion:research-lines-updated", onTopicsRefresh);
     };
   }, [loadAll, loadDefaultModel]);
+
+  // Silent background OpenAlex fallback for any uncached long-tail journals
+  useEffect(() => {
+    if (!isTauriRuntime() || papers.length === 0) return;
+    const uncachedIds: string[] = [];
+    for (const p of papers) {
+      const venue = (p.venue || "").trim();
+      if (!venue || p.journalMetrics) continue;
+      const lower = venue.toLowerCase();
+      if (
+        lower.includes("arxiv") ||
+        lower.includes("biorxiv") ||
+        lower.includes("medrxiv") ||
+        lower.includes("preprint")
+      ) {
+        continue;
+      }
+      if (!enrichedVenuesAttemptedRef.current.has(lower)) {
+        enrichedVenuesAttemptedRef.current.add(lower);
+        uncachedIds.push(p.id);
+      }
+    }
+    if (uncachedIds.length === 0) return;
+
+    let cancelled = false;
+    void scholarEnrichJournalMetrics({ paperIds: uncachedIds })
+      .then((report) => {
+        if (!cancelled && report.matchedRemote > 0) {
+          return scholarListPapers({ limit: 500 }).then((refreshed) => {
+            if (!cancelled) setPapers(refreshed);
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [papers]);
 
   const months = useMemo(() => getLast12Months(), []);
 
@@ -550,7 +604,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       if (unreadOnly && p.isRead) return false;
       if (starredOnly && !p.isStarred) return false;
       if (q) {
-        const hay = `${p.title} ${p.authors.join(" ")} ${p.venue} ${p.scholarName ?? ""} ${p.matchedTopics.join(" ")}`.toLowerCase();
+        const jm = p.journalMetrics;
+        const jmTokens = jm
+          ? `${jm.canonicalName} ${jm.casZone ? `${jm.casZone}区 中科院${jm.casZone}区` : ""} ${jm.casTop ? "top" : ""} ${jm.jcrQuartile} ${jm.casCategory}`
+          : "";
+        const hay = `${p.title} ${p.authors.join(" ")} ${p.venue} ${jmTokens} ${p.scholarName ?? ""} ${p.matchedTopics.join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -721,17 +779,21 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     if (!isTauriRuntime() || refreshingAvatarId) return;
     setRefreshingAvatarId(scholar.id);
     try {
-      const res = await scholarResolveAvatar({
-        scholarId: scholar.id,
-        name: scholar.name,
-        affiliation: scholar.affiliation || undefined,
-        researchFocus: scholar.researchFocus || undefined,
-        orcid: scholar.orcid || undefined,
-        openalexId: scholar.openalexId || undefined,
-        homepageUrl: scholar.homepageUrl || undefined,
-        useAiVerify: true,
-        forceRefresh: true,
-      });
+      const res = await withTimeout(
+        scholarResolveAvatar({
+          scholarId: scholar.id,
+          name: scholar.name,
+          affiliation: scholar.affiliation || undefined,
+          researchFocus: scholar.researchFocus || undefined,
+          orcid: scholar.orcid || undefined,
+          openalexId: scholar.openalexId || undefined,
+          homepageUrl: scholar.homepageUrl || undefined,
+          useAiVerify: true,
+          forceRefresh: true,
+        }),
+        38_000,
+        "头像匹配超时，已恢复字母头像",
+      );
       if (res.resolved && res.avatarPath) {
         setScholars((prev) =>
           prev.map((s) =>
@@ -741,12 +803,33 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         handleBumpAvatarBust(scholar.id);
         toast.success(`已更新 ${scholar.name} 头像`);
       } else {
-        toast.info(res.message || `未找到 ${scholar.name} 的匹配照片`);
+        if (scholar.avatarUrl?.trim()) {
+          setScholars((prev) =>
+            prev.map((s) => (s.id === scholar.id ? { ...s, avatarUrl: "" } : s)),
+          );
+          handleBumpAvatarBust(scholar.id);
+        }
+        toast.info(res.message || `未找到 ${scholar.name} 的可信匹配照片，已使用字母头像`);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err), "头像匹配失败");
     } finally {
-      setRefreshingAvatarId(null);
+      setRefreshingAvatarId((curr) => (curr === scholar.id ? null : curr));
+    }
+  }
+
+  async function handleClearScholarAvatar(e: React.MouseEvent, scholar: Scholar) {
+    e.stopPropagation();
+    if (!isTauriRuntime() || refreshingAvatarId === scholar.id) return;
+    try {
+      await scholarSetAvatar({ scholarId: scholar.id, avatarSource: "" });
+      setScholars((prev) =>
+        prev.map((s) => (s.id === scholar.id ? { ...s, avatarUrl: "" } : s)),
+      );
+      handleBumpAvatarBust(scholar.id);
+      toast.success(`已清除 ${scholar.name} 的头像，恢复字母头像`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err), "清除头像失败");
     }
   }
 
@@ -758,47 +841,61 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     let matched = 0;
     setBackfillingAvatars({ done: 0, total });
 
-    const workerCount = Math.min(2, total);
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (queue.length > 0) {
-        const scholar = queue.shift();
-        if (!scholar) return;
-        try {
-          const res = await scholarResolveAvatar({
-            scholarId: scholar.id,
-            name: scholar.name,
-            affiliation: scholar.affiliation || undefined,
-            researchFocus: scholar.researchFocus || undefined,
-            orcid: scholar.orcid || undefined,
-            openalexId: scholar.openalexId || undefined,
-            homepageUrl: scholar.homepageUrl || undefined,
-            useAiVerify: true,
-            forceRefresh: false,
-          });
-          if (res.resolved && res.avatarPath) {
-            matched += 1;
-            setScholars((prev) =>
-              prev.map((s) =>
-                s.id === scholar.id ? { ...s, avatarUrl: res.avatarPath! } : s,
-              ),
+    try {
+      const workerCount = Math.min(2, total);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0) {
+          const scholar = queue.shift();
+          if (!scholar) return;
+          setBackfillingScholarIds((prev) => new Set(prev).add(scholar.id));
+          try {
+            const res = await withTimeout(
+              scholarResolveAvatar({
+                scholarId: scholar.id,
+                name: scholar.name,
+                affiliation: scholar.affiliation || undefined,
+                researchFocus: scholar.researchFocus || undefined,
+                orcid: scholar.orcid || undefined,
+                openalexId: scholar.openalexId || undefined,
+                homepageUrl: scholar.homepageUrl || undefined,
+                useAiVerify: true,
+                forceRefresh: false,
+              }),
+              38_000,
+              "头像匹配超时",
             );
-            handleBumpAvatarBust(scholar.id);
+            if (res.resolved && res.avatarPath) {
+              matched += 1;
+              setScholars((prev) =>
+                prev.map((s) =>
+                  s.id === scholar.id ? { ...s, avatarUrl: res.avatarPath! } : s,
+                ),
+              );
+              handleBumpAvatarBust(scholar.id);
+            }
+          } catch {
+            // Non-fatal per-scholar error
+          } finally {
+            setBackfillingScholarIds((prev) => {
+              const next = new Set(prev);
+              next.delete(scholar.id);
+              return next;
+            });
+            done += 1;
+            setBackfillingAvatars({ done, total });
           }
-        } catch {
-          // Non-fatal per-scholar error
-        } finally {
-          done += 1;
-          setBackfillingAvatars({ done, total });
         }
-      }
-    });
+      });
 
-    await Promise.all(workers);
-    setBackfillingAvatars(null);
+      await Promise.all(workers);
+    } finally {
+      setBackfillingScholarIds(new Set());
+      setBackfillingAvatars(null);
+    }
     if (matched > 0) {
       toast.success(`已补全 ${matched}/${total} 位学者头像`);
     } else {
-      toast.info("暂未匹配到可替换照片");
+      toast.info("暂未匹配到可信照片，已保留字母头像");
     }
   }
 
@@ -1554,23 +1651,47 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                           {/* Top row: Real Avatar + Name/Affiliation + #Rank */}
                           <div className="flex items-start gap-3">
                             <div className="relative shrink-0">
-                              <ScholarAvatar
-                                name={scholar.name}
-                                avatarUrl={scholar.avatarUrl}
-                                rankIndex={rank - 1}
-                                cacheBust={avatarBustMap[scholar.id]}
-                                loading={refreshingAvatarId === scholar.id}
-                                size="md"
-                              />
-                              <button
-                                type="button"
-                                disabled={refreshingAvatarId === scholar.id}
-                                onClick={(e) => void handleRefreshScholarAvatar(e, scholar)}
-                                title="重新匹配头像"
-                                className="absolute -right-1 -bottom-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-0 shadow-xs transition-opacity group-hover:opacity-100 hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
-                              >
-                                <Camera className="h-2.5 w-2.5" />
-                              </button>
+                              {(() => {
+                                const isAvatarBusy =
+                                  refreshingAvatarId === scholar.id ||
+                                  backfillingScholarIds.has(scholar.id);
+                                const hasAvatar = Boolean(scholar.avatarUrl?.trim());
+                                return (
+                                  <>
+                                    <ScholarAvatar
+                                      name={scholar.name}
+                                      avatarUrl={scholar.avatarUrl}
+                                      rankIndex={rank - 1}
+                                      cacheBust={avatarBustMap[scholar.id]}
+                                      loading={isAvatarBusy}
+                                      size="md"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={isAvatarBusy || Boolean(refreshingAvatarId)}
+                                      onClick={(e) => void handleRefreshScholarAvatar(e, scholar)}
+                                      title="重新匹配头像"
+                                      className={`absolute -right-1 -bottom-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] shadow-xs transition-opacity hover:border-[var(--accent)] hover:text-[var(--accent)] ${
+                                        isAvatarBusy
+                                          ? "pointer-events-none opacity-0"
+                                          : "opacity-0 group-hover:opacity-100"
+                                      }`}
+                                    >
+                                      <Camera className="h-2.5 w-2.5" />
+                                    </button>
+                                    {hasAvatar && !isAvatarBusy && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => void handleClearScholarAvatar(e, scholar)}
+                                        title="清除头像（恢复字母头像）"
+                                        className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-0 shadow-xs transition-opacity group-hover:opacity-100 hover:border-red-500/60 hover:text-[var(--danger,#ef4444)]"
+                                      >
+                                        <X className="h-2.5 w-2.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-1">
@@ -2207,15 +2328,18 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       [已撤稿]
                     </span>
                   )}
-                  {drawerPaper.venue && (
-                    <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs text-[var(--text-secondary)]">
-                      {drawerPaper.venue}
-                    </span>
-                  )}
                   <span className="text-xs text-[var(--text-muted)]">
                     {formatRelativeDateZh(drawerPaper.publishedDate, drawerPaper.createdAt)}
                   </span>
                 </div>
+                {(drawerPaper.venue || drawerPaper.journalMetrics) && (
+                  <JournalBadges
+                    venue={drawerPaper.venue}
+                    metrics={drawerPaper.journalMetrics}
+                    variant="drawer"
+                    className="mt-2"
+                  />
+                )}
                 <h2 className="mt-2 text-base font-bold leading-snug text-[var(--text-primary)]">
                   {drawerPaper.title}
                 </h2>

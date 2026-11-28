@@ -7,6 +7,7 @@ pub mod core_commands;
 pub mod core_models;
 pub mod custom_api;
 pub mod db;
+pub mod journal_metrics;
 pub mod lab_seed_sops;
 pub mod oa_pdf;
 pub mod openalex;
@@ -72,6 +73,8 @@ pub fn run() {
             scholar_ai::scholar_ai_search,
             scholar_avatar::scholar_resolve_avatar,
             scholar_avatar::scholar_set_avatar,
+            journal_metrics::journal_lookup_metric,
+            journal_metrics::scholar_enrich_journal_metrics,
             // Idea Vault (4)
             core_commands::ideas::idea_list,
             core_commands::ideas::idea_create,

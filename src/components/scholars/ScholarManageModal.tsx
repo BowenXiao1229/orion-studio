@@ -110,6 +110,16 @@ function candidateKey(cand: ScholarSearchCandidate, idx: number): string {
   );
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  let timerId: number | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId !== undefined) window.clearTimeout(timerId);
+  });
+}
+
 export function ScholarManageModal({
   open,
   onClose,
@@ -210,19 +220,23 @@ export function ScholarManageModal({
         if (!item) return;
         setResolvingCandKeys((prev) => new Set(prev).add(item.key));
         try {
-          const res = await scholarResolveAvatar({
-            name: item.cand.displayName,
-            chineseName: item.cand.chineseName || undefined,
-            affiliation: item.cand.affiliation || undefined,
-            researchFocus:
-              item.cand.topics.slice(0, 3).join(", ") ||
-              item.cand.recentJournals.slice(0, 2).join(", ") ||
-              undefined,
-            orcid: item.cand.orcid || undefined,
-            openalexId: item.cand.openalexId || undefined,
-            useAiVerify: false,
-            forceRefresh: false,
-          });
+          const res = await withTimeout(
+            scholarResolveAvatar({
+              name: item.cand.displayName,
+              chineseName: item.cand.chineseName || undefined,
+              affiliation: item.cand.affiliation || undefined,
+              researchFocus:
+                item.cand.topics.slice(0, 3).join(", ") ||
+                item.cand.recentJournals.slice(0, 2).join(", ") ||
+                undefined,
+              orcid: item.cand.orcid || undefined,
+              openalexId: item.cand.openalexId || undefined,
+              useAiVerify: false,
+              forceRefresh: false,
+            }),
+            18_000,
+            "头像匹配超时",
+          );
           if (searchRunRef.current !== runId) return;
           if (res.resolved && res.avatarPath) {
             setCandidateAvatars((prev) => ({ ...prev, [item.key]: res.avatarPath! }));
@@ -460,18 +474,22 @@ export function ScholarManageModal({
     setResolvingFormAvatar(true);
     setAvatarNote(null);
     try {
-      const res = await scholarResolveAvatar({
-        scholarId: form.id || undefined,
-        name,
-        chineseName: formChineseName.trim() || undefined,
-        affiliation: form.affiliation?.trim() || undefined,
-        researchFocus: form.researchFocus?.trim() || undefined,
-        orcid: form.orcid?.trim() || undefined,
-        openalexId: form.openalexId?.trim() || undefined,
-        homepageUrl: form.homepageUrl?.trim() || undefined,
-        useAiVerify: true,
-        forceRefresh: true,
-      });
+      const res = await withTimeout(
+        scholarResolveAvatar({
+          scholarId: form.id || undefined,
+          name,
+          chineseName: formChineseName.trim() || undefined,
+          affiliation: form.affiliation?.trim() || undefined,
+          researchFocus: form.researchFocus?.trim() || undefined,
+          orcid: form.orcid?.trim() || undefined,
+          openalexId: form.openalexId?.trim() || undefined,
+          homepageUrl: form.homepageUrl?.trim() || undefined,
+          useAiVerify: true,
+          forceRefresh: true,
+        }),
+        38_000,
+        "头像匹配超时，已恢复字母头像",
+      );
       setAvatarCandidates(res.candidates.slice(0, 4));
       if (res.resolved && res.avatarPath) {
         setForm((prev) => ({ ...prev, avatarUrl: res.avatarPath! }));
@@ -486,7 +504,13 @@ export function ScholarManageModal({
           await onChanged();
         }
       } else {
-        setAvatarNote(res.message || "未找到匹配照片");
+        if (form.id && form.avatarUrl?.trim()) {
+          setForm((prev) => ({ ...prev, avatarUrl: "" }));
+          setFormAvatarBust((v) => v + 1);
+          onAvatarUpdated?.(form.id);
+          await onChanged();
+        }
+        setAvatarNote(res.message || "未找到可信匹配照片，已使用字母头像");
       }
     } catch (err) {
       setAvatarNote(err instanceof Error ? err.message : String(err));
@@ -538,6 +562,7 @@ export function ScholarManageModal({
         await scholarSetAvatar({ scholarId: form.id, avatarSource: "" });
         setForm((prev) => ({ ...prev, avatarUrl: "" }));
         setFormAvatarBust((v) => v + 1);
+        setAvatarNote("已清除头像，恢复字母头像");
         onAvatarUpdated?.(form.id);
         await onChanged();
       } catch (err) {
@@ -547,6 +572,7 @@ export function ScholarManageModal({
       }
     } else {
       setForm((prev) => ({ ...prev, avatarUrl: "" }));
+      setAvatarNote("已清除头像，恢复字母头像");
     }
   }
 
@@ -1162,10 +1188,12 @@ export function ScholarManageModal({
                       {form.avatarUrl && (
                         <button
                           type="button"
+                          disabled={resolvingFormAvatar}
                           onClick={() => void handleClearFormAvatar()}
-                          className="h-7 rounded-md px-2 text-[11px] text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)] disabled:opacity-45"
                         >
-                          清除
+                          <X className="h-3 w-3" />
+                          清除头像
                         </button>
                       )}
                     </div>
@@ -1201,8 +1229,8 @@ export function ScholarManageModal({
                 </MotionCollapse>
 
                 {/* Portrait Candidates Picker */}
-                {avatarCandidates.length > 1 && (
-                  <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+                {avatarCandidates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
                     <span className="shrink-0 text-[11px] text-[var(--text-muted)]">候选照片</span>
                     <div className="flex flex-wrap items-center gap-2">
                       {avatarCandidates.map((cand, idx) => (
@@ -1222,6 +1250,16 @@ export function ScholarManageModal({
                           />
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        disabled={resolvingFormAvatar}
+                        onClick={() => void handleClearFormAvatar()}
+                        title="恢复默认字母头像"
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                      >
+                        <X className="h-3 w-3" />
+                        字母头像
+                      </button>
                     </div>
                   </div>
                 )}

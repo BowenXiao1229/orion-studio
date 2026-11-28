@@ -9,6 +9,7 @@ use crate::core_models::{
     Scholar, ScholarInput, ScholarPaper, ScholarPaperFilter, ScholarSearchCandidate,
 };
 use crate::db;
+use crate::journal_metrics;
 use crate::openalex::{self, OpenAlexWorkRecord};
 use crate::pubmed::{self, PubMedOptions};
 use crate::state::AppState;
@@ -87,6 +88,7 @@ fn map_paper_row(row: &Row<'_>) -> rusqlite::Result<ScholarPaper> {
         is_starred: is_starred != 0,
         imported_to_zotero: imported != 0,
         created_at: row.get(23)?,
+        journal_metrics: None,
     })
 }
 
@@ -359,19 +361,22 @@ pub fn patrol_list_runs_inner(conn: &Connection, limit: Option<u32>) -> Result<V
 }
 
 fn paper_get_by_id(conn: &Connection, id: &str) -> Result<ScholarPaper> {
-    conn.query_row(
-        "SELECT p.id, p.scholar_id, s.name, p.topic_id, p.external_id, p.authors_json,
-                p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
-                p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
-                p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
-                p.source, p.created_at
-         FROM scholar_papers p
-         LEFT JOIN scholars s ON p.scholar_id = s.id
-         WHERE p.id = ?1",
-        params![id],
-        map_paper_row,
-    )
-    .map_err(|e| anyhow!("Scholar paper not found ({id}): {e}"))
+    let mut paper = conn
+        .query_row(
+            "SELECT p.id, p.scholar_id, s.name, p.topic_id, p.external_id, p.authors_json,
+                    p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
+                    p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
+                    p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
+                    p.source, p.created_at
+             FROM scholar_papers p
+             LEFT JOIN scholars s ON p.scholar_id = s.id
+             WHERE p.id = ?1",
+            params![id],
+            map_paper_row,
+        )
+        .map_err(|e| anyhow!("Scholar paper not found ({id}): {e}"))?;
+    paper.journal_metrics = journal_metrics::resolve_local(conn, &paper.venue);
+    Ok(paper)
 }
 
 pub fn scholar_list_papers_inner(
@@ -437,8 +442,18 @@ pub fn scholar_list_papers_inner(
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(values), map_paper_row)?;
     let mut out = Vec::new();
+    let mut venue_cache: std::collections::HashMap<String, Option<crate::core_models::JournalMetrics>> =
+        std::collections::HashMap::new();
     for r in rows {
-        out.push(r?);
+        let mut paper = r?;
+        let trimmed_venue = paper.venue.trim();
+        if !trimmed_venue.is_empty() {
+            let cached = venue_cache
+                .entry(trimmed_venue.to_string())
+                .or_insert_with(|| journal_metrics::resolve_local(conn, trimmed_venue));
+            paper.journal_metrics = cached.clone();
+        }
+        out.push(paper);
     }
     Ok(out)
 }
@@ -1392,5 +1407,18 @@ mod tests {
             scholar_batch_update_paper_flags_inner(&conn, &[], Some(false), None).unwrap(),
             0
         );
+
+        // Verify papers auto-enrich with CAS/JCR journal metrics on read
+        let enriched = scholar_list_papers_inner(&conn, None).unwrap();
+        let jm = enriched[0]
+            .journal_metrics
+            .as_ref()
+            .expect("Bioinformatics paper should auto-enrich with journal_metrics on read");
+        assert_eq!(jm.cas_zone, Some(3));
+        assert!(jm.impact_factor.unwrap_or(0.0) > 0.0);
+        assert_eq!(jm.jcr_quartile, "Q1");
+        let serialized = serde_json::to_string(&enriched[0]).unwrap();
+        assert!(serialized.contains("\"journalMetrics\""));
+        assert!(serialized.contains("\"casZone\":3"));
     }
 }

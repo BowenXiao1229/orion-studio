@@ -376,20 +376,47 @@
   transform: scale(0.965);
 }
 
+.orion-reorder-item,
+.orion-reorder-item:focus,
+.orion-reorder-item:focus-visible {
+  outline: none;
+}
+
 .orion-nav-item,
 [data-orion-nav] {
   position: relative;
   cursor: pointer;
+  outline: none;
   transition:
     color 160ms var(--ease-out-expo),
     background-color 160ms var(--ease-out-expo),
     transform 120ms var(--ease-spring);
 }
 
+.orion-nav-item:focus,
+[data-orion-nav]:focus {
+  outline: none;
+}
+
+.orion-nav-item:focus-visible:not([data-dragging="true"]),
+[data-orion-nav]:focus-visible:not([data-dragging="true"]) {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.orion-nav-item[data-dragging="true"] {
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--accent-border);
+}
+
 .orion-nav-item:active:not(:disabled),
 [data-orion-nav]:active:not(:disabled),
 [data-ripple]:active:not(:disabled) {
   transform: scale(0.965);
+}
+
+.orion-nav-item[data-dragging="true"]:active:not(:disabled) {
+  transform: none;
 }
 
 /* Smooth hover tooltip reveal on collapsed rail */

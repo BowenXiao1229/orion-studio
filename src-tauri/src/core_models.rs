@@ -275,6 +275,38 @@ pub struct ResearchTopicInput {
     pub active: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalMetrics {
+    pub canonical_name: String,
+    #[serde(default)]
+    pub issn: String,
+    pub cas_zone: Option<i64>,
+    #[serde(default)]
+    pub cas_top: bool,
+    #[serde(default)]
+    pub cas_category: String,
+    pub impact_factor: Option<f64>,
+    #[serde(default)]
+    pub jcr_quartile: String,
+    pub two_yr_citedness: Option<f64>,
+    #[serde(default)]
+    pub source: String, // "cas_jcr_bundled" | "openalex_cache"
+    #[serde(default)]
+    pub edition: String, // e.g. "CAS 2025 / JCR 2024" | "OpenAlex"
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalEnrichReport {
+    pub total_papers: usize,
+    pub matched_local: usize,
+    pub queried_remote: usize,
+    pub matched_remote: usize,
+    pub newly_cached: usize,
+    pub bundled_journal_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScholarPaper {
@@ -303,6 +335,8 @@ pub struct ScholarPaper {
     pub is_starred: bool,
     pub imported_to_zotero: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub journal_metrics: Option<JournalMetrics>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

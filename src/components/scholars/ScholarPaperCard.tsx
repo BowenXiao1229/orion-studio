@@ -10,6 +10,7 @@ import {
 import type { ScholarPaper } from "../../types/orion";
 import { openExternalUrl } from "../../lib/tauri";
 import { AnimatedNumber, CheckBounce, SPRING_SNAPPY, motion } from "../Motion";
+import { JournalBadges } from "./JournalBadges";
 import { ScholarAvatar } from "./ScholarAvatar";
 import { formatRelativeDateZh, getPaperGrade } from "./useOrionTheme";
 
@@ -127,9 +128,9 @@ export function ScholarPaperCard({
                 {paper.authors.slice(0, 4).join("  ·  ")}
                 {paper.authors.length > 4 ? " et al." : ""}
               </div>
-              {paper.venue && (
+              {(paper.journalMetrics?.canonicalName || paper.venue) && (
                 <div className="mt-0.5 truncate text-[8px] italic text-slate-500">
-                  {paper.venue}
+                  {paper.journalMetrics?.canonicalName || paper.venue}
                 </div>
               )}
             </div>
@@ -210,7 +211,7 @@ export function ScholarPaperCard({
           {paper.title}
         </button>
 
-        {/* Relative time + Scholar avatar pill + Venue */}
+        {/* Relative time + Scholar avatar pill */}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
           <span>{formatRelativeDateZh(paper.publishedDate, paper.createdAt)}</span>
           {paper.scholarName && (
@@ -223,17 +224,21 @@ export function ScholarPaperCard({
                   cacheBust={scholarAvatarBust}
                   size="xs"
                 />
-                <span className="max-w-[120px] truncate">{paper.scholarName}</span>
+                <span className="max-w-[140px] truncate">{paper.scholarName}</span>
               </span>
             </>
           )}
-          {paper.venue && (
-            <>
-              <span>·</span>
-              <span className="max-w-[130px] truncate">{paper.venue}</span>
-            </>
-          )}
         </div>
+
+        {/* Journal Name + Partition (CAS/JCR) + Impact Factor Badges */}
+        {(paper.venue || paper.journalMetrics) && (
+          <JournalBadges
+            venue={paper.venue}
+            metrics={paper.journalMetrics}
+            variant="card"
+            className="mt-2"
+          />
+        )}
 
         {/* Matched Topic Pills */}
         <div className="mt-2.5 flex flex-wrap gap-1.5">

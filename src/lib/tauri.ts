@@ -35,6 +35,8 @@ import type {
   IdeaInput,
   IdeaPatch,
   IdeaStatus,
+  JournalEnrichReport,
+  JournalMetrics,
   LabCategory,
   LabDailyNote,
   LabDailyNoteInput,
@@ -315,6 +317,26 @@ export function scholarSetAvatar(params: {
   return assertTauri<Scholar>("scholar_set_avatar", {
     scholarId: params.scholarId,
     avatarSource: params.avatarSource,
+  });
+}
+
+export function journalLookupMetric(
+  venue: string,
+  allowRemote?: boolean,
+): Promise<JournalMetrics | null> {
+  return assertTauri<JournalMetrics | null>("journal_lookup_metric", {
+    venue,
+    allowRemote: allowRemote ?? false,
+  });
+}
+
+export function scholarEnrichJournalMetrics(options?: {
+  paperIds?: string[];
+  forceRefresh?: boolean;
+}): Promise<JournalEnrichReport> {
+  return assertTauri<JournalEnrichReport>("scholar_enrich_journal_metrics", {
+    paperIds: options?.paperIds,
+    forceRefresh: options?.forceRefresh,
   });
 }
 
@@ -692,6 +714,8 @@ export const orionApi = {
     aiSearch: scholarAiSearch,
     resolveAvatar: scholarResolveAvatar,
     setAvatar: scholarSetAvatar,
+    lookupJournalMetric: journalLookupMetric,
+    enrichJournalMetrics: scholarEnrichJournalMetrics,
     syncOpenAlex: scholarSyncOpenAlex,
     listPapers: scholarListPapers,
     capturePaper: scholarCapturePaper,
