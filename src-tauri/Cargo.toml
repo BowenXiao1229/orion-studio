@@ -1,6 +1,6 @@
 [package]
 name = "orion-studio"
-version = "1.5.2"
+version = "1.5.3"
 description = "Orion Studio — Native Windows Desktop Research Workbench"
 authors = ["Orion Studio"]
 edition = "2021"
@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-fs = "2"

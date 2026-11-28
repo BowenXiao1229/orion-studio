@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  ArrowUpCircle,
   BookOpen,
   CalendarRange,
   ChevronDown,
   Compass,
+  Download,
   ExternalLink,
   FlaskConical,
   GripVertical,
@@ -19,6 +21,7 @@ import {
   PanelLeftOpen,
   Plus,
   Radar,
+  RefreshCw,
   RotateCcw,
   Settings,
   Square,
@@ -26,10 +29,16 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import type { AiProviderStatus, NavTab } from "../types/orion";
-import { isTauriRuntime, openExternalUrl, settingsUpdate } from "../lib/tauri";
+import type { AiProviderStatus, GithubUpdateInfo, NavTab } from "../types/orion";
+import {
+  appCheckGithubUpdate,
+  isTauriRuntime,
+  openExternalUrl,
+  settingsUpdate,
+} from "../lib/tauri";
 import { useTheme } from "./ThemeContext";
 import { useI18n } from "./I18nContext";
+import { useToast } from "./ToastContext";
 import { OrionLogo } from "./OrionLogo";
 import { Badge, cn } from "./SharedUi";
 import {
@@ -124,7 +133,10 @@ interface LayoutProps {
   children: React.ReactNode;
 }
 
-type TitleMenuKey = "about" | "view" | "window" | null;
+type TitleMenuKey = "about" | "view" | "window" | "update" | null;
+
+const UPDATE_CHECK_INITIAL_DELAY_MS = 3000;
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export function Layout({
   activeTab,
@@ -141,17 +153,22 @@ export function Layout({
   children,
 }: LayoutProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
-  const { tr, locale, setLanguagePref } = useI18n();
+  const { tr, locale, setLanguagePref, fmtDate } = useI18n();
+  const toast = useToast();
   const [expanded, setExpanded] = useState(false);
   const [navOrder, setNavOrder] = useState<PrimaryNavTab[]>(() => loadCachedNavOrder());
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.2");
+  const [appVersion, setAppVersion] = useState("1.5.3");
+  const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const dragGuardRef = useRef(false);
   const persistTimerRef = useRef<number | null>(null);
   const titleBarMenuRef = useRef<HTMLDivElement | null>(null);
+  const updateMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -165,6 +182,63 @@ export function Layout({
       disposed = true;
     };
   }, []);
+
+  // Open-Source Edition: silently check GitHub Releases 3s after boot and every 6h
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+
+    const runSilentCheck = () => {
+      void appCheckGithubUpdate(false)
+        .then((info) => {
+          if (disposed) return;
+          if (info.hasUpdate) {
+            setUpdateInfo(info);
+          }
+        })
+        .catch(() => {
+          // Silently ignore offline / transient network errors during background checks
+        });
+    };
+
+    const initialTimer = window.setTimeout(runSilentCheck, UPDATE_CHECK_INITIAL_DELAY_MS);
+    const intervalId = window.setInterval(runSilentCheck, UPDATE_CHECK_INTERVAL_MS);
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, []);
+
+  const handleManualCheckUpdate = useCallback(async () => {
+    if (!isTauriRuntime() || checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const info = await appCheckGithubUpdate(true);
+      setUpdateInfo(info);
+      if (info.hasUpdate) {
+        setDismissedUpdateVersion(null);
+        setOpenMenu("update");
+      } else {
+        setOpenMenu(null);
+        toast.success(
+          tr("当前已是最新版本 v{version}", "You're up to date (v{version})", {
+            version: info.currentVersion || appVersion,
+          }),
+        );
+      }
+    } catch {
+      toast.warning(
+        tr(
+          "检查更新失败，请检查网络连接后重试",
+          "Unable to check for updates. Please verify your network connection.",
+        ),
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [appVersion, checkingUpdate, toast, tr]);
 
   useEffect(() => {
     if (!draggingId) return;
@@ -262,7 +336,10 @@ export function Layout({
   useEffect(() => {
     if (!openMenu) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (titleBarMenuRef.current && !titleBarMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const insideLeft = titleBarMenuRef.current?.contains(target) ?? false;
+      const insideUpdate = updateMenuRef.current?.contains(target) ?? false;
+      if (!insideLeft && !insideUpdate) {
         setOpenMenu(null);
       }
     };
@@ -498,6 +575,27 @@ export function Layout({
                 </button>
                 <button
                   type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleManualCheckUpdate()}
+                  className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px] disabled:opacity-60"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <RefreshCw
+                      className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")}
+                      style={{ color: updateInfo?.hasUpdate ? "var(--accent)" : undefined }}
+                    />
+                    {checkingUpdate
+                      ? tr("正在检查更新…", "Checking for Updates…")
+                      : tr("检查更新", "Check for Updates")}
+                  </span>
+                  {updateInfo?.hasUpdate && !checkingUpdate && (
+                    <Badge variant="accent" size="xs" className="font-mono">
+                      v{updateInfo.latestVersion}
+                    </Badge>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setOpenMenu(null);
                     void openExternalUrl("https://github.com/NewYunming/orion-studio");
@@ -678,7 +776,7 @@ export function Layout({
           className="h-full min-w-[40px] flex-1"
         />
 
-        {/* Right: Subtle Model Pill + Native-Feel Window Controls */}
+        {/* Right: Model Pill + GitHub Update Pill + Native-Feel Window Controls */}
         <div className="flex h-full items-center">
           {resolvedModel && (
             <button
@@ -701,6 +799,164 @@ export function Layout({
               <span className="max-w-[130px] truncate">{resolvedModel}</span>
             </button>
           )}
+
+          {/* GitHub Update Status-Bar Button & Details Popover */}
+          <div ref={updateMenuRef} className="relative flex h-full items-center">
+            <AnimatePresence>
+              {updateInfo?.hasUpdate &&
+                dismissedUpdateVersion !== updateInfo.latestVersion && (
+                  <motion.button
+                    key={updateInfo.latestVersion}
+                    type="button"
+                    data-no-ripple="true"
+                    initial={{ opacity: 0, scale: 0.9, y: -2 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9 }}
+                    transition={SPRING_SNAPPY}
+                    onClick={() => setOpenMenu((m) => (m === "update" ? null : "update"))}
+                    title={tr(
+                      "发现新版本 v{version}，点击查看更新详情",
+                      "New version v{version} available — click for details",
+                      { version: updateInfo.latestVersion },
+                    )}
+                    className="mr-2 inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[10.5px] font-medium transition-colors hover:brightness-110"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent-border)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    <PulseDot size={5} active color="var(--accent)" />
+                    <ArrowUpCircle className="h-3 w-3 shrink-0" />
+                    <span className="whitespace-nowrap">
+                      {tr("新版 v{version}", "Update v{version}", {
+                        version: updateInfo.latestVersion,
+                      })}
+                    </span>
+                  </motion.button>
+                )}
+            </AnimatePresence>
+
+            <MotionPopover
+              open={openMenu === "update" && Boolean(updateInfo?.hasUpdate)}
+              origin="top"
+              className="orion-glass-popover absolute top-[calc(100%+6px)] right-2 z-50 w-[340px] rounded-xl p-3.5"
+            >
+              {updateInfo && (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <ArrowUpCircle
+                          className="h-4 w-4 shrink-0"
+                          style={{ color: "var(--accent)" }}
+                        />
+                        <span
+                          className="text-[13px] font-semibold tracking-tight"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          {tr("发现新版本", "Update Available")}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span
+                          className="rounded px-1.5 py-0.5 font-mono"
+                          style={{
+                            backgroundColor: "var(--bg-surface)",
+                            color: "var(--text-secondary)",
+                            border: "1px solid var(--border-subtle)",
+                          }}
+                        >
+                          v{updateInfo.currentVersion || appVersion} → v{updateInfo.latestVersion}
+                        </span>
+                        {updateInfo.publishedAt && (
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {fmtDate(updateInfo.publishedAt)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOpenMenu(null)}
+                      aria-label={tr("关闭", "Close")}
+                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {updateInfo.releaseName && (
+                    <div
+                      className="mt-2.5 truncate text-[12px] font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {updateInfo.releaseName}
+                    </div>
+                  )}
+
+                  <div
+                    className="mt-2 max-h-[210px] overflow-y-auto rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap select-text"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {updateInfo.releaseNotes ||
+                      tr(
+                        "此版本包含问题修复与体验改进。",
+                        "This release includes bug fixes and improvements.",
+                      )}
+                  </div>
+
+                  <div className="mt-3 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        void openExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl);
+                      }}
+                      className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-opacity hover:opacity-90"
+                      style={{
+                        backgroundColor: "var(--accent)",
+                        color: "#ffffff",
+                      }}
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      {tr("下载安装包", "Download Installer")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        void openExternalUrl(updateInfo.releaseUrl);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      {tr("查看 Release", "View Release")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDismissedUpdateVersion(updateInfo.latestVersion);
+                        setOpenMenu(null);
+                      }}
+                      className="orion-btn-ghost px-2 py-1.5 text-[11.5px]"
+                    >
+                      {tr("稍后", "Dismiss")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </MotionPopover>
+          </div>
 
           <button
             type="button"

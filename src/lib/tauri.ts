@@ -31,6 +31,7 @@ import type {
   DeleteAnnotationInput,
   DeleteAnnotationResult,
   DownloadOaPdfInput,
+  GithubUpdateInfo,
   Idea,
   IdeaInput,
   IdeaPatch,
@@ -212,6 +213,12 @@ export function appQuit(): Promise<void> {
 
 export function traySetLanguage(lang: string): Promise<void> {
   return assertTauri<void>("tray_set_language", { lang });
+}
+
+export function appCheckGithubUpdate(force?: boolean): Promise<GithubUpdateInfo> {
+  return assertTauri<GithubUpdateInfo>("app_check_github_update", {
+    force: force ?? false,
+  });
 }
 
 // ============================================================
@@ -701,6 +708,7 @@ export const orionApi = {
   app: {
     quit: appQuit,
     setTrayLanguage: traySetLanguage,
+    checkGithubUpdate: appCheckGithubUpdate,
     listenNavigate: listenOrionNavigate,
   },
   dashboard: {

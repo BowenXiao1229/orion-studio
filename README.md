@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.2-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.2)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.2)
+[![Release](https://img.shields.io/badge/release-v1.5.3-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -50,12 +50,13 @@ Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from 
 
 ## Download & Install
 
-Download the latest Windows installer from [GitHub Releases (v1.5.2)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.2):
+Download the latest Windows installer from [GitHub Releases (v1.5.3)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3):
 
-- `Orion Studio_1.5.2_x64-setup.exe` (NSIS per-user installer, no admin privileges required; English and Simplified Chinese UI included)
+- `Orion Studio_1.5.3_x64-setup.exe` (NSIS per-user installer, no admin privileges required; English and Simplified Chinese UI included)
 
 ## Configuration
 
+- **Single instance & GitHub update check**: Re-launching Orion Studio focuses the existing window instead of spawning duplicate processes or tray icons. The Open-Source Edition checks GitHub Releases automatically in the background (with a manual **Check for Updates** trigger in the title bar menu) and surfaces an update button in the title bar when a newer release is available.
 - **Interface language**: Detects your OS language automatically on first launch (`System` / `简体中文` / `English`), and switches immediately without restart in **Settings** (including the desktop system tray menu).
 - **Zotero data directory**: On first launch, Orion Studio reads `prefs.js` in your Zotero profile directory to locate the local library automatically. You can set a custom directory or enable Zotero Web API v3 in **Settings**.
 - **AI backend (optional, two modes)**:

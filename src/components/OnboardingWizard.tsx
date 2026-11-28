@@ -59,7 +59,7 @@ export function OnboardingWizard({
 
   const [step, setStep] = useState<WizardStep>(0);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.2");
+  const [appVersion, setAppVersion] = useState("1.5.3");
 
   useEffect(() => {
     if (!isTauriRuntime()) return;

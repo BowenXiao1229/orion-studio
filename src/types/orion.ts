@@ -322,6 +322,17 @@ export interface CitationExportResponse {
 export type AppLocale = "zh-CN" | "en";
 export type LanguagePref = "auto" | AppLocale;
 
+export interface GithubUpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  publishedAt: string;
+}
+
 export interface AppSettings {
   theme: "dark" | "light" | "system";
   zoteroDir: string;

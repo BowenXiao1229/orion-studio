@@ -17,12 +17,14 @@ pub mod scholar_ai;
 pub mod scholar_avatar;
 pub mod state;
 pub mod tray;
+pub mod update_check;
 pub mod zotero_commands;
 pub mod zotero_models;
 pub mod zotero_service;
 pub mod zotero_writeback;
 
 use serde_json::{json, Value};
+use tauri::Manager;
 
 #[tauri::command]
 fn health_check() -> Value {
@@ -35,14 +37,16 @@ fn health_check() -> Value {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app_state = state::AppState::init().expect("failed to initialize Orion Studio app state");
-
-    tauri::Builder::default()
-        .manage(app_state)
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::restore_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
+            let app_state = state::AppState::init()?;
+            app.manage(app_state);
             tray::setup_tray(app)?;
             Ok(())
         })
@@ -51,6 +55,7 @@ pub fn run() {
             health_check,
             tray::app_quit,
             tray::tray_set_language,
+            update_check::app_check_github_update,
             // Dashboard & Settings (4)
             core_commands::dashboard::dashboard_get_overview,
             core_commands::settings::settings_get_all,
@@ -139,6 +144,12 @@ pub fn run() {
             codex_commands::scholar_translate_abstract,
             codex_commands::idea_ai_organize,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Orion Studio");
+        .build(tauri::generate_context!())
+        .expect("error while building Orion Studio");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            tray::cleanup_tray(app_handle);
+        }
+    });
 }
