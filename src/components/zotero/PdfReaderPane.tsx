@@ -1485,7 +1485,7 @@ export function PdfReaderPane({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.96 }}
             transition={SPRING_SNAPPY}
-            className="pointer-events-none absolute top-14 left-1/2 z-40 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-elevated)]/95 px-3.5 py-1.5 text-xs font-medium text-[var(--emerald,#10b981)] shadow-lg backdrop-blur-md"
+            className="orion-glass-surface pointer-events-none absolute top-14 left-1/2 z-40 -translate-x-1/2 rounded-full border-emerald-500/40 px-3.5 py-1.5 text-xs font-medium text-[var(--emerald,#10b981)]"
           >
             {toastMsg}
           </motion.div>
@@ -1990,7 +1990,7 @@ export function PdfReaderPane({
             <>
               {/* Region Thumbnail Preview when Box-Selected */}
               {selectionDraft.kind === "region" && selectionDraft.imageDataUrl && (
-                <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5">
+                <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-[var(--glass-inset-border)] bg-[var(--glass-inset-bg)] p-1.5">
                   <img
                     src={selectionDraft.imageDataUrl}
                     alt={tr("框选区域", "Selected area")}

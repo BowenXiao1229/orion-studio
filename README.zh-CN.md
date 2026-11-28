@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.3-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3)
+[![Release](https://img.shields.io/badge/release-v1.5.4-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -50,9 +50,10 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.5.3)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3) 下载最新 Windows 安装包：
+前往 [GitHub Releases (v1.5.4)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4) 下载最新 Windows 安装包：
 
-- `Orion Studio_1.5.3_x64-setup.exe`（NSIS 安装程序，当前用户安装无需管理员权限，支持简体中文 / English）
+- `Orion Studio_1.5.4_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
+- **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ## 配置说明
 

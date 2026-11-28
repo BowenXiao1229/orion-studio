@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.3-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3)
+[![Release](https://img.shields.io/badge/release-v1.5.4-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -50,9 +50,10 @@ Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from 
 
 ## Download & Install
 
-Download the latest Windows installer from [GitHub Releases (v1.5.3)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.3):
+Download the latest Windows installer from [GitHub Releases (v1.5.4)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4):
 
-- `Orion Studio_1.5.3_x64-setup.exe` (NSIS per-user installer, no admin privileges required; English and Simplified Chinese UI included)
+- `Orion Studio_1.5.4_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
+- **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ## Configuration
 

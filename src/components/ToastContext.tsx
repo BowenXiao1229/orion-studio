@@ -114,11 +114,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={reducedMotion ? { opacity: 0 } : { opacity: 0, x: 26, scale: 0.95 }}
                 transition={reducedMotion ? { duration: 0.1 } : ORION_SPRING_SNAPPY}
-                className="pointer-events-auto relative overflow-hidden rounded-xl"
+                className="orion-glass-surface pointer-events-auto relative overflow-hidden rounded-xl"
                 style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: `1px solid ${palette.border}`,
-                  boxShadow: "var(--shadow-modal)",
+                  borderColor: palette.border,
                 }}
               >
                 <div className="flex items-start gap-2.5 px-3.5 py-2.5">

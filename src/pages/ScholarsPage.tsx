@@ -2827,7 +2827,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <MotionPopover
                       open={citationMenuOpen}
                       origin="bottom"
-                      className="absolute right-0 bottom-full z-30 mb-1.5 w-36 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 shadow-xl"
+                      className="orion-glass-popover absolute right-0 bottom-full z-30 mb-1.5 w-36 overflow-hidden rounded-xl p-1"
                     >
                       {CITATION_FORMATS.map((fmt) => (
                         <button
@@ -3103,7 +3103,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         <FloatingToolbar
           open={selectedPaperIds.size > 0 && (subTab === "overview" || subTab === "papers")}
           placement="bottom"
-          className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3.5 py-2 shadow-2xl backdrop-blur-md"
+          className="orion-glass-surface pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl px-3.5 py-2"
         >
           <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-medium text-[var(--text-primary)]">
             {isEn ? (

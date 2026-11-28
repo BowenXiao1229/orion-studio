@@ -59,7 +59,7 @@ export function OnboardingWizard({
 
   const [step, setStep] = useState<WizardStep>(0);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.3");
+  const [appVersion, setAppVersion] = useState("1.5.4");
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -184,7 +184,6 @@ export function OnboardingWizard({
       open={open}
       closeOnBackdrop={false}
       closeOnEscape={false}
-      backdropStyle={{ backgroundColor: "rgba(5, 7, 11, 0.72)", backdropFilter: "blur(5px)" }}
       panelClassName="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl"
       panelStyle={{
         backgroundColor: "var(--bg-surface)",

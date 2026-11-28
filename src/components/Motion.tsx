@@ -520,7 +520,10 @@ export function SpringModal({
   const resolvedBackdropClass =
     backdropClassName && backdropClassName.includes("fixed")
       ? backdropClassName
-      : ["no-print fixed inset-0 z-50 flex items-center justify-center p-4", backdropClassName]
+      : [
+          "no-print fixed inset-0 z-50 flex items-center justify-center p-4 orion-modal-backdrop",
+          backdropClassName,
+        ]
           .filter(Boolean)
           .join(" ");
 
@@ -533,11 +536,7 @@ export function SpringModal({
           exit={{ opacity: 0 }}
           transition={{ duration: reducedMotion ? 0.08 : 0.16, ease: "easeOut" }}
           className={resolvedBackdropClass}
-          style={{
-            backgroundColor: "rgba(5, 7, 11, 0.66)",
-            backdropFilter: "blur(5px)",
-            ...backdropStyle,
-          }}
+          style={backdropStyle}
           onMouseDown={(e) => {
             if (closeOnBackdrop && onClose && e.target === e.currentTarget) {
               onClose();
@@ -595,7 +594,7 @@ export function SpringDrawer({
   const resolvedBackdropClass =
     backdropClassName ??
     [
-      "no-print fixed inset-0 z-50 flex",
+      "no-print fixed inset-0 z-50 flex orion-drawer-backdrop",
       side === "right" ? "justify-end" : "justify-start",
     ].join(" ");
 
@@ -608,14 +607,6 @@ export function SpringDrawer({
           exit={{ opacity: 0 }}
           transition={{ duration: reducedMotion ? 0.08 : 0.18, ease: "easeOut" }}
           className={resolvedBackdropClass}
-          style={
-            backdropClassName
-              ? undefined
-              : {
-                  backgroundColor: "rgba(5, 7, 11, 0.56)",
-                  backdropFilter: "blur(3px)",
-                }
-          }
           onMouseDown={(e) => {
             if (closeOnBackdrop && onClose && e.target === e.currentTarget) {
               onClose();
@@ -811,7 +802,6 @@ export function FloatingToolbar({
           className={className}
           style={{
             transformOrigin: origin,
-            willChange: "transform, opacity",
             ...style,
           }}
         >
@@ -877,7 +867,7 @@ export function DocumentStage({
           ease: EASE_OUT_EXPO,
         }}
         className={className}
-        style={{ willChange: "transform, opacity", ...style }}
+        style={style}
       >
         {children}
       </motion.div>

@@ -160,7 +160,7 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.3");
+  const [appVersion, setAppVersion] = useState("1.5.4");
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -472,8 +472,8 @@ export function Layout({
               <div
                 className="mt-3 space-y-1.5 rounded-lg border px-2.5 py-2 text-[11.5px]"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
-                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--glass-inset-bg)",
+                  borderColor: "var(--glass-inset-border)",
                 }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -862,9 +862,9 @@ export function Layout({
                         <span
                           className="rounded px-1.5 py-0.5 font-mono"
                           style={{
-                            backgroundColor: "var(--bg-surface)",
+                            backgroundColor: "var(--glass-inset-bg)",
                             color: "var(--text-secondary)",
-                            border: "1px solid var(--border-subtle)",
+                            border: "1px solid var(--glass-inset-border)",
                           }}
                         >
                           v{updateInfo.currentVersion || appVersion} → v{updateInfo.latestVersion}
@@ -899,8 +899,8 @@ export function Layout({
                   <div
                     className="mt-2 max-h-[210px] overflow-y-auto rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap select-text"
                     style={{
-                      backgroundColor: "var(--bg-surface)",
-                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--glass-inset-bg)",
+                      borderColor: "var(--glass-inset-border)",
                       color: "var(--text-secondary)",
                     }}
                   >
@@ -1143,12 +1143,7 @@ export function Layout({
                       ) : (
                         !isDragging && (
                           <span
-                            className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap shadow-lg"
-                            style={{
-                              backgroundColor: "var(--bg-elevated)",
-                              color: "var(--text-primary)",
-                              border: "1px solid var(--border-strong)",
-                            }}
+                            className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                           >
                             {label}
                             {showPendingDot ? ` (${pendingWritesCount})` : ""}
@@ -1195,12 +1190,7 @@ export function Layout({
                 </span>
               ) : (
                 <span
-                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap shadow-lg"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-strong)",
-                  }}
+                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                 >
                   {tr("研究线 ({count})", "Research Lines ({count})", {
                     count: researchLineCount,
@@ -1237,12 +1227,7 @@ export function Layout({
                 </span>
               ) : (
                 <span
-                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap shadow-lg"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-strong)",
-                  }}
+                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                 >
                   {tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")}
                 </span>
@@ -1302,12 +1287,7 @@ export function Layout({
                 </span>
               ) : (
                 <span
-                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap shadow-lg"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-strong)",
-                  }}
+                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                 >
                   {resolvedTheme === "dark"
                     ? tr("切换浅色", "Switch to Light")
@@ -1362,12 +1342,7 @@ export function Layout({
                 </span>
               ) : (
                 <span
-                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap shadow-lg"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-strong)",
-                  }}
+                  className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                 >
                   {tr("设置", "Settings")}
                 </span>

@@ -46,8 +46,19 @@
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-card-hover: 0 10px 26px -10px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.65);
-  --shadow-popover: 0 12px 32px -6px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
-  --glass-bg: rgba(22, 26, 35, 0.88);
+  --shadow-popover:
+    0 18px 44px -8px rgba(0, 0, 0, 0.64),
+    0 4px 14px -4px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --glass-bg: rgba(20, 24, 34, 0.8);
+  --glass-bg-elevated: rgba(24, 29, 41, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-inset-bg: rgba(12, 15, 22, 0.56);
+  --glass-inset-border: rgba(255, 255, 255, 0.08);
+  --glass-hover: rgba(255, 255, 255, 0.085);
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 45%);
+  --backdrop-modal: rgba(5, 7, 11, 0.62);
+  --backdrop-drawer: rgba(5, 7, 11, 0.5);
   --scrollbar-thumb: rgba(139, 148, 158, 0.24);
   --scrollbar-thumb-hover: rgba(139, 148, 158, 0.42);
 
@@ -105,8 +116,19 @@
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
   --shadow-card-hover: 0 10px 24px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.16);
-  --shadow-popover: 0 12px 30px -6px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(255, 255, 255, 0.7) inset;
-  --glass-bg: rgba(255, 255, 255, 0.9);
+  --shadow-popover:
+    0 16px 38px -8px rgba(15, 23, 42, 0.18),
+    0 4px 12px -4px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --glass-bg: rgba(255, 255, 255, 0.82);
+  --glass-bg-elevated: rgba(255, 255, 255, 0.86);
+  --glass-border: rgba(15, 23, 42, 0.12);
+  --glass-inset-bg: rgba(241, 245, 249, 0.72);
+  --glass-inset-border: rgba(15, 23, 42, 0.08);
+  --glass-hover: rgba(15, 23, 42, 0.065);
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 50%);
+  --backdrop-modal: rgba(15, 23, 42, 0.36);
+  --backdrop-drawer: rgba(15, 23, 42, 0.28);
   --scrollbar-thumb: rgba(100, 116, 139, 0.26);
   --scrollbar-thumb-hover: rgba(100, 116, 139, 0.45);
 
@@ -185,10 +207,52 @@
 
 .orion-glass-popover {
   background-color: var(--glass-bg);
-  border: 1px solid var(--border-strong);
+  background-image: var(--glass-sheen);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-popover);
-  backdrop-filter: blur(12px) saturate(140%);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  /* Keep -webkit- prefix BEFORE standard backdrop-filter so LightningCSS never strips the unprefixed property for Chromium/WebView2 */
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+}
+
+.orion-glass-popover .orion-btn-ghost {
+  color: var(--text-primary);
+}
+
+.orion-glass-popover .orion-btn-ghost:hover:not(:disabled) {
+  background-color: var(--glass-hover);
+  color: var(--text-primary);
+}
+
+.orion-glass-surface {
+  background-color: var(--glass-bg-elevated);
+  background-image: var(--glass-sheen);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-popover);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  backdrop-filter: blur(20px) saturate(175%);
+}
+
+.orion-modal-backdrop {
+  background-color: var(--backdrop-modal);
+  -webkit-backdrop-filter: blur(8px) saturate(120%);
+  backdrop-filter: blur(8px) saturate(120%);
+}
+
+.orion-drawer-backdrop {
+  background-color: var(--backdrop-drawer);
+  -webkit-backdrop-filter: blur(6px) saturate(120%);
+  backdrop-filter: blur(6px) saturate(120%);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .orion-glass-popover,
+  .orion-glass-surface {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-strong);
+  }
 }
 
 .orion-mention-chip {
@@ -424,6 +488,14 @@
   opacity: 0;
   transform: translateX(-4px) scale(0.96);
   pointer-events: none;
+  background-color: var(--glass-bg-elevated);
+  background-image: var(--glass-sheen);
+  background-clip: padding-box;
+  color: var(--text-primary);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-popover);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  backdrop-filter: blur(18px) saturate(175%);
   transition:
     opacity 150ms var(--ease-out-expo),
     transform 160ms var(--ease-out-expo);

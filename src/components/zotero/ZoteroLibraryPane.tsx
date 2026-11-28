@@ -485,7 +485,7 @@ export function ZoteroLibraryPane({
                     return (
                       <div key={pageNum} className="space-y-1.5">
                         {/* Sticky Page Divider */}
-                        <div className="sticky top-0 z-10 flex items-center justify-between bg-[var(--bg-surface)]/95 px-1 py-1 backdrop-blur-xs">
+                        <div className="sticky top-0 z-10 flex items-center justify-between bg-[var(--glass-bg-elevated)] px-1 py-1 backdrop-blur-lg">
                           <span
                             className={`inline-flex items-center gap-1.5 text-[10.5px] font-semibold tabular-nums ${
                               isCurrentPage ? "text-[var(--accent)]" : "text-[var(--text-muted)]"

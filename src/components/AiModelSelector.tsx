@@ -474,23 +474,18 @@ export function AiModelSelector({
       <MotionPopover
         open={open}
         className={cn(
-          "absolute z-50 mt-1.5 overflow-hidden rounded-xl border shadow-2xl",
+          "orion-glass-popover absolute z-50 mt-1.5 overflow-hidden rounded-xl",
           isField ? "w-full min-w-[280px]" : "w-[292px]",
           align === "right" ? "right-0" : "left-0",
         )}
-        style={{
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-strong)",
-          boxShadow: "var(--shadow-modal)",
-        }}
       >
         {/* Optional Compact Provider Switcher Bar */}
         {canSwitchProvider && (
           <div
             className="flex items-center justify-between gap-2 px-2.5 py-2"
             style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderBottom: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--glass-inset-bg)",
+              borderBottom: "1px solid var(--glass-inset-border)",
             }}
           >
             <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg border p-0.5" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)" }}>
@@ -723,8 +718,8 @@ export function AiModelSelector({
           <div
             className="p-2"
             style={{
-              borderTop: "1px solid var(--border-subtle)",
-              backgroundColor: "var(--bg-elevated)",
+              borderTop: "1px solid var(--glass-inset-border)",
+              backgroundColor: "var(--glass-inset-bg)",
             }}
           >
             {manualOpen || isCustomApi ? (
