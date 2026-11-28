@@ -400,6 +400,7 @@ mod tests {
             custom_api_model: String::new(),
             custom_api_saved_models: Vec::new(),
             nav_order: Vec::new(),
+            language: "auto".into(),
         }
     }
 

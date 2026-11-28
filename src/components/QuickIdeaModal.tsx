@@ -10,6 +10,7 @@ import {
 } from "../lib/tauri";
 import { Modal, getErrorMessage } from "./SharedUi";
 import { useToast } from "./ToastContext";
+import { useI18n } from "./I18nContext";
 
 export interface QuickIdeaDraft {
   title?: string;
@@ -29,10 +30,10 @@ interface QuickIdeaModalProps {
   initialDraft?: QuickIdeaDraft | null;
 }
 
-const PRIORITY_OPTIONS: Array<{ value: IdeaPriority; label: string }> = [
-  { value: "high", label: "高优先" },
-  { value: "medium", label: "中优先" },
-  { value: "low", label: "低优先" },
+const PRIORITY_OPTIONS: Array<{ value: IdeaPriority; labelZh: string; labelEn: string }> = [
+  { value: "high", labelZh: "高优先", labelEn: "High" },
+  { value: "medium", labelZh: "中优先", labelEn: "Medium" },
+  { value: "low", labelZh: "低优先", labelEn: "Low" },
 ];
 
 export function QuickIdeaModal({
@@ -43,7 +44,10 @@ export function QuickIdeaModal({
   initialDraft = null,
 }: QuickIdeaModalProps) {
   const toast = useToast();
+  const { tr } = useI18n();
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  const defaultCaptureSource = tr("快速捕捉 (Ctrl+I)", "Quick Capture (Ctrl+I)");
 
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -51,7 +55,7 @@ export function QuickIdeaModal({
   const [priority, setPriority] = useState<IdeaPriority>("medium");
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
-  const [source, setSource] = useState("快速捕捉 (Ctrl+I)");
+  const [source, setSource] = useState(defaultCaptureSource);
   const [linkedZoteroKey, setLinkedZoteroKey] = useState<string | null>(null);
   const [imagePath, setImagePath] = useState<string>("");
   const [suggestedLines, setSuggestedLines] = useState<string[]>([]);
@@ -82,12 +86,12 @@ export function QuickIdeaModal({
       setContent(initialDraft.content ?? "");
       setResearchLine(initialDraft.researchLine ?? defaultResearchLine);
       setTags(initialDraft.tags ? [...initialDraft.tags] : []);
-      setSource(initialDraft.source ?? "Zotero 伴读");
+      setSource(initialDraft.source ?? tr("Zotero 伴读", "Zotero Reader"));
       setLinkedZoteroKey(initialDraft.linkedZoteroKey ?? null);
       setImagePath(initialDraft.imagePath ?? "");
     } else {
       setResearchLine((prev) => prev || defaultResearchLine);
-      setSource("快速捕捉 (Ctrl+I)");
+      setSource(defaultCaptureSource);
       setLinkedZoteroKey(null);
       setImagePath("");
     }
@@ -102,7 +106,7 @@ export function QuickIdeaModal({
       window.clearTimeout(focusTimer);
       window.removeEventListener("orion:research-lines-updated", refreshLines);
     };
-  }, [open, defaultResearchLine, initialDraft, refreshLines]);
+  }, [open, defaultResearchLine, initialDraft, refreshLines, defaultCaptureSource, tr]);
 
   const resetForm = () => {
     setTitle("");
@@ -111,7 +115,7 @@ export function QuickIdeaModal({
     setPriority("medium");
     setTags([]);
     setTagDraft("");
-    setSource("快速捕捉 (Ctrl+I)");
+    setSource(defaultCaptureSource);
     setLinkedZoteroKey(null);
     setImagePath("");
   };
@@ -130,7 +134,7 @@ export function QuickIdeaModal({
     e?.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
-      toast.warning("请先输入 Idea 标题");
+      toast.warning(tr("请先输入 Idea 标题", "Please enter an idea title"));
       titleInputRef.current?.focus();
       return;
     }
@@ -150,17 +154,17 @@ export function QuickIdeaModal({
         researchLine: researchLine.trim(),
         tags: finalTags,
         priority,
-        source: source.trim() || "快速捕捉 (Ctrl+I)",
+        source: source.trim() || defaultCaptureSource,
         linkedZoteroKey,
         imagePath: imagePath.trim() || undefined,
       });
-      toast.success("已保存 Idea");
+      toast.success(tr("已保存 Idea", "Idea saved"));
       window.dispatchEvent(new CustomEvent("orion:idea-created", { detail: created }));
       onCreated?.(created);
       resetForm();
       onClose();
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存失败");
+      toast.error(getErrorMessage(err), tr("保存失败", "Save failed"));
     } finally {
       setSubmitting(false);
     }
@@ -179,13 +183,13 @@ export function QuickIdeaModal({
           >
             <Lightbulb className="h-3.5 w-3.5" />
           </span>
-          快速记下 Idea
+          {tr("快速记下 Idea", "Quick Idea")}
         </span>
       }
       footer={
         <>
           <span className="mr-auto text-[11px]" style={{ color: "var(--text-muted)" }}>
-            Enter 提交 · Esc 关闭
+            {tr("Enter 提交 · Esc 关闭", "Enter to save · Esc to close")}
           </span>
           <button
             type="button"
@@ -193,7 +197,7 @@ export function QuickIdeaModal({
             onClick={onClose}
             disabled={submitting}
           >
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             type="button"
@@ -202,7 +206,7 @@ export function QuickIdeaModal({
             disabled={submitting || !title.trim()}
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            记下
+            {tr("记下", "Save Idea")}
           </button>
         </>
       }
@@ -222,19 +226,19 @@ export function QuickIdeaModal({
                 style={{ color: "var(--text-secondary)" }}
               >
                 <ImageIcon className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                附带文献截图
+                {tr("附带文献截图", "Attached paper screenshot")}
               </span>
               <button
                 type="button"
                 onClick={() => setImagePath("")}
                 className="orion-btn-ghost px-1.5 py-0.5 text-[11px]"
               >
-                移除
+                {tr("移除", "Remove")}
               </button>
             </div>
             <img
               src={convertAssetUrl(imagePath)}
-              alt="PDF 选区截图"
+              alt={tr("PDF 选区截图", "PDF region capture")}
               className="max-h-48 w-full rounded-lg border object-contain"
               style={{
                 borderColor: "var(--border-subtle)",
@@ -249,14 +253,14 @@ export function QuickIdeaModal({
             className="mb-1.5 block text-[12px] font-medium"
             style={{ color: "var(--text-secondary)" }}
           >
-            标题 *
+            {tr("标题 *", "Title *")}
           </label>
           <input
             ref={titleInputRef}
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="记下核心假设或灵感..."
+            placeholder={tr("记下核心假设或灵感...", "Capture a hypothesis or research idea...")}
             className="orion-input w-full px-3.5 py-2.5 text-[14px]"
           />
         </div>
@@ -266,7 +270,7 @@ export function QuickIdeaModal({
             className="mb-1.5 block text-[12px] font-medium"
             style={{ color: "var(--text-secondary)" }}
           >
-            细节（可选）
+            {tr("细节（可选）", "Notes (optional)")}
           </label>
           <textarea
             rows={3}
@@ -278,7 +282,10 @@ export function QuickIdeaModal({
                 void handleSubmit();
               }
             }}
-            placeholder="补充来源、对照思路或观察指标..."
+            placeholder={tr(
+              "补充来源、对照思路或观察指标...",
+              "Add context, controls, or key metrics...",
+            )}
             className="orion-input w-full resize-none px-3.5 py-2 text-[13px] leading-relaxed"
           />
         </div>
@@ -290,7 +297,7 @@ export function QuickIdeaModal({
                 className="text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                研究线
+                {tr("研究线", "Research Line")}
               </label>
               <button
                 type="button"
@@ -299,7 +306,7 @@ export function QuickIdeaModal({
                 style={{ color: "var(--accent)" }}
               >
                 <Compass className="h-3 w-3" />
-                管理
+                {tr("管理", "Manage")}
               </button>
             </div>
             <input
@@ -307,7 +314,7 @@ export function QuickIdeaModal({
               list="quick-idea-research-lines"
               value={researchLine}
               onChange={(e) => setResearchLine(e.target.value)}
-              placeholder="选择或输入研究线"
+              placeholder={tr("选择或输入研究线", "Select or type a research line")}
               className="orion-input w-full px-3 py-2 text-[13px]"
             />
             <datalist id="quick-idea-research-lines">
@@ -343,7 +350,7 @@ export function QuickIdeaModal({
               className="mb-1.5 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              优先级
+              {tr("优先级", "Priority")}
             </label>
             <div className="grid grid-cols-3 gap-1.5">
               {PRIORITY_OPTIONS.map((opt) => {
@@ -360,7 +367,7 @@ export function QuickIdeaModal({
                       color: active ? "var(--accent)" : "var(--text-secondary)",
                     }}
                   >
-                    {opt.label}
+                    {tr(opt.labelZh, opt.labelEn)}
                   </button>
                 );
               })}
@@ -374,7 +381,7 @@ export function QuickIdeaModal({
             style={{ color: "var(--text-secondary)" }}
           >
             <Tag className="h-3.5 w-3.5" />
-            标签
+            {tr("标签", "Tags")}
           </label>
           <div className="orion-input flex flex-wrap items-center gap-1.5 px-2.5 py-1.5">
             {tags.map((tag) => (
@@ -393,7 +400,7 @@ export function QuickIdeaModal({
                   onClick={() => setTags((prev) => prev.filter((t) => t !== tag))}
                   className="hover:opacity-75"
                   style={{ color: "var(--text-muted)" }}
-                  aria-label={`移除标签 ${tag}`}
+                  aria-label={tr("移除标签 {tag}", "Remove tag {tag}", { tag })}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -414,7 +421,11 @@ export function QuickIdeaModal({
               onBlur={() => {
                 if (tagDraft.trim()) commitTagDraft(tagDraft);
               }}
-              placeholder={tags.length === 0 ? "回车添加标签..." : "继续添加..."}
+              placeholder={
+                tags.length === 0
+                  ? tr("回车添加标签...", "Press Enter to add tags...")
+                  : tr("继续添加...", "Add more...")
+              }
               className="min-w-[140px] flex-1 bg-transparent py-0.5 text-[13px] outline-none"
               style={{ color: "var(--text-primary)" }}
             />
@@ -423,7 +434,7 @@ export function QuickIdeaModal({
                 type="button"
                 onClick={() => commitTagDraft(tagDraft)}
                 className="orion-btn-ghost p-1"
-                title="添加标签"
+                title={tr("添加标签", "Add tag")}
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>

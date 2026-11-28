@@ -30,11 +30,11 @@ import {
   type PageProps,
   cn,
   daysUntil,
-  formatSlashDate,
   getErrorMessage,
   parseLocalDate,
   todayIsoDate,
 } from "../components/SharedUi";
+import { useI18n } from "../components/I18nContext";
 import {
   AnimatePresence,
   AnimatedNumber,
@@ -51,43 +51,48 @@ type TimelineSubTab = "mine" | "milestones" | "submissions";
 
 const EVENT_TYPE_META: Record<
   TimelineEventType,
-  { label: string; short: string; color: string; laneIndex: 0 | 1 | 2 }
+  {
+    label: { zh: string; en: string };
+    short: { zh: string; en: string };
+    color: string;
+    laneIndex: 0 | 1 | 2;
+  }
 > = {
   milestone: {
-    label: "实验与课题里程碑",
-    short: "里程碑",
+    label: { zh: "实验与课题里程碑", en: "Research Milestones" },
+    short: { zh: "里程碑", en: "Milestone" },
     color: "var(--emerald)",
     laneIndex: 0,
   },
   submission: {
-    label: "论文撰稿 / 投稿目标",
-    short: "投稿目标",
+    label: { zh: "论文撰稿 / 投稿目标", en: "Paper Submissions" },
+    short: { zh: "投稿目标", en: "Submission" },
     color: "var(--amber)",
     laneIndex: 1,
   },
   deadline: {
-    label: "投稿 / 基金截止日",
-    short: "截止日",
+    label: { zh: "投稿 / 基金截止日", en: "Deadlines & Grants" },
+    short: { zh: "截止日", en: "Deadline" },
     color: "var(--amber)",
     laneIndex: 1,
   },
   meeting: {
-    label: "组会与关键节点",
-    short: "组会节点",
+    label: { zh: "组会与关键节点", en: "Meetings & Events" },
+    short: { zh: "组会节点", en: "Meeting" },
     color: "var(--accent)",
     laneIndex: 2,
   },
 };
 
-const STATUS_LABELS: Record<TimelineStatus, string> = {
-  planned: "计划中",
-  in_progress: "进行中",
-  submitted: "已投稿",
-  under_review: "审稿中",
-  revision: "返修中",
-  accepted: "已录用",
-  completed: "已完成",
-  missed: "已错过",
+const STATUS_LABELS: Record<TimelineStatus, { zh: string; en: string }> = {
+  planned: { zh: "计划中", en: "Planned" },
+  in_progress: { zh: "进行中", en: "In Progress" },
+  submitted: { zh: "已投稿", en: "Submitted" },
+  under_review: { zh: "审稿中", en: "Under Review" },
+  revision: { zh: "返修中", en: "Revision" },
+  accepted: { zh: "已录用", en: "Accepted" },
+  completed: { zh: "已完成", en: "Completed" },
+  missed: { zh: "已错过", en: "Missed" },
 };
 
 interface EventFormState {
@@ -135,6 +140,7 @@ function createEmptyEventForm(): EventFormState {
 // SVG Circular Countdown Ring (Exact Ref 4 Visual Signature)
 // ============================================================
 function CountdownRing({ event }: { event: TimelineEvent }) {
+  const { tr } = useI18n();
   const days = daysUntil(event.targetDate);
   const isDone = event.status === "completed" || event.status === "accepted";
   const isOverdue = !isDone && days < 0;
@@ -195,7 +201,7 @@ function CountdownRing({ event }: { event: TimelineEvent }) {
               <AnimatedNumber value={Math.abs(days)} />
             </span>
             <span className="mt-0.5 text-[10px]" style={{ color: "var(--text-muted)" }}>
-              {isOverdue ? "天逾期" : "天"}
+              {isOverdue ? tr("天逾期", "d late") : tr("天", "days")}
             </span>
           </>
         )}
@@ -208,9 +214,27 @@ function CountdownRing({ event }: { event: TimelineEvent }) {
 // Interactive 180-Day Swimlane Timeline SVG (Exact Ref 4 Feel)
 // ============================================================
 const LANES = [
-  { key: "milestone", label: "实验与课题里程碑", color: "var(--emerald)", shape: "square" as const },
-  { key: "submission", label: "论文撰稿 / 投稿目标", color: "var(--amber)", shape: "diamond" as const },
-  { key: "meeting", label: "组会与关键节点", color: "var(--accent)", shape: "circle" as const },
+  {
+    key: "milestone",
+    zh: "实验与课题里程碑",
+    en: "Research Milestones",
+    color: "var(--emerald)",
+    shape: "square" as const,
+  },
+  {
+    key: "submission",
+    zh: "论文撰稿 / 投稿目标",
+    en: "Paper Submissions",
+    color: "var(--amber)",
+    shape: "diamond" as const,
+  },
+  {
+    key: "meeting",
+    zh: "组会与关键节点",
+    en: "Meetings & Events",
+    color: "var(--accent)",
+    shape: "circle" as const,
+  },
 ];
 
 interface SwimlaneProps {
@@ -219,6 +243,7 @@ interface SwimlaneProps {
 }
 
 function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
+  const { tr, locale, isEn, fmtDate } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(920);
   const [hovered, setHovered] = useState<{
@@ -247,7 +272,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
     const maxDay = 182;
     const totalDays = maxDay - minDay;
 
-    const padLeft = 128;
+    const padLeft = isEn ? 144 : 128;
     const padRight = 24;
     const chartWidth = Math.max(240, width - padLeft - padRight);
     const height = 204;
@@ -259,6 +284,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
     const todayX = dayToX(0);
 
     // Month tick lines between minDay and maxDay
+    const monthFmt = isEn ? new Intl.DateTimeFormat("en-US", { month: "short" }) : null;
     const months: Array<{ label: string; x: number }> = [];
     const cursor = new Date(today.getFullYear(), today.getMonth(), 1);
     cursor.setMonth(cursor.getMonth() + 1);
@@ -266,7 +292,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
       const diff = Math.round((cursor.getTime() - today.getTime()) / 86_400_000);
       if (diff >= minDay + 4 && diff <= maxDay - 4) {
         months.push({
-          label: `${cursor.getMonth() + 1}月`,
+          label: monthFmt ? monthFmt.format(cursor) : `${cursor.getMonth() + 1}月`,
           x: dayToX(diff),
         });
       }
@@ -317,7 +343,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
       months,
       markers,
     };
-  }, [events, width]);
+  }, [events, width, locale, isEn]);
 
   return (
     <div ref={containerRef} className="relative w-full select-none">
@@ -334,7 +360,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
                 fontSize="11.5"
                 fill="var(--text-muted)"
               >
-                {lane.label}
+                {isEn ? lane.en : lane.zh}
               </text>
               <line
                 x1={layout.padLeft}
@@ -372,7 +398,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
           </g>
         ))}
 
-        {/* Vertical Electric-Blue "今天" Reference Line */}
+        {/* Vertical Electric-Blue "Today" Reference Line */}
         <line
           x1={layout.todayX}
           y1={22}
@@ -388,7 +414,7 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
           fontWeight="600"
           fill="var(--accent)"
         >
-          今天
+          {tr("今天", "Today")}
         </text>
 
         {/* Event Markers */}
@@ -478,19 +504,28 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
               className="mt-2 flex items-center justify-between text-[11.5px] tabular-nums"
               style={{ color: "var(--text-secondary)" }}
             >
-              <span>{formatSlashDate(hovered.event.targetDate)}</span>
+              <span>{fmtDate(hovered.event.targetDate)}</span>
               <span>
-                {daysUntil(hovered.event.targetDate) < 0
-                  ? `已逾期 ${Math.abs(daysUntil(hovered.event.targetDate))} 天`
-                  : `剩余 ${daysUntil(hovered.event.targetDate)} 天`}
+                {(() => {
+                  const d = daysUntil(hovered.event.targetDate);
+                  if (d < 0) return tr("已逾期 {n} 天", "{n}d overdue", { n: Math.abs(d) });
+                  if (d === 0) return tr("今日到期", "Due today");
+                  return tr("剩余 {n} 天", "{n}d left", { n: d });
+                })()}
               </span>
             </div>
             <div
               className="mt-1 flex items-center justify-between text-[11px]"
               style={{ color: "var(--text-muted)" }}
             >
-              <span>{STATUS_LABELS[hovered.event.status]}</span>
-              <span className="tabular-nums">进度 {hovered.event.progress}%</span>
+              <span>
+                {isEn
+                  ? STATUS_LABELS[hovered.event.status].en
+                  : STATUS_LABELS[hovered.event.status].zh}
+              </span>
+              <span className="tabular-nums">
+                {tr("进度 {p}%", "Progress {p}%", { p: hovered.event.progress })}
+              </span>
             </div>
           </motion.div>
         )}
@@ -504,6 +539,9 @@ function Swimlane180Chart({ events, onSelectEvent }: SwimlaneProps) {
 // ============================================================
 export default function TimelinePage(_props: PageProps) {
   const toast = useToast();
+  const { tr, isEn, fmtDate } = useI18n();
+  const trRef = useRef(tr);
+  trRef.current = tr;
 
   const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [topicNames, setTopicNames] = useState<string[]>([]);
@@ -535,7 +573,7 @@ export default function TimelinePage(_props: PageProps) {
       setEvents(list);
       setTopicNames(topics.map((t) => t.name).filter(Boolean));
     } catch (err) {
-      toast.error(getErrorMessage(err), "加载时间轴失败");
+      toast.error(getErrorMessage(err), trRef.current("加载时间轴失败", "Failed to load timeline"));
     } finally {
       setLoading(false);
     }
@@ -667,7 +705,7 @@ export default function TimelinePage(_props: PageProps) {
       });
       setEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     } catch (err) {
-      toast.error(getErrorMessage(err), "更新星标失败");
+      toast.error(getErrorMessage(err), tr("更新星标失败", "Failed to update star"));
       void loadEvents(true);
     }
   };
@@ -675,11 +713,11 @@ export default function TimelinePage(_props: PageProps) {
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) {
-      toast.warning("请输入节点标题");
+      toast.warning(tr("请输入节点标题", "Please enter a title"));
       return;
     }
     if (!parseLocalDate(form.targetDate)) {
-      toast.warning("请选择有效的目标日期");
+      toast.warning(tr("请选择有效的目标日期", "Please choose a valid target date"));
       return;
     }
     const tierTags = Array.from(
@@ -713,9 +751,9 @@ export default function TimelinePage(_props: PageProps) {
         return exists ? prev.map((it) => (it.id === saved.id ? saved : it)) : [saved, ...prev];
       });
       setModalOpen(false);
-      toast.success(form.id ? "已更新节点" : "已新建节点");
+      toast.success(form.id ? tr("已更新节点", "Event updated") : tr("已新建节点", "Event created"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存节点失败");
+      toast.error(getErrorMessage(err), tr("保存节点失败", "Failed to save event"));
     } finally {
       setSaving(false);
     }
@@ -729,9 +767,9 @@ export default function TimelinePage(_props: PageProps) {
       setEvents((prev) => prev.filter((it) => it.id !== deleteTarget.id));
       setDeleteTarget(null);
       setModalOpen(false);
-      toast.success("已删除该时间轴节点");
+      toast.success(tr("已删除该时间轴节点", "Event deleted"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "删除失败");
+      toast.error(getErrorMessage(err), tr("删除失败", "Delete failed"));
     } finally {
       setDeleting(false);
     }
@@ -746,13 +784,24 @@ export default function TimelinePage(_props: PageProps) {
             className="text-[24px] font-semibold tracking-tight"
             style={{ color: "var(--text-primary)" }}
           >
-            时间轴
+            {tr("时间轴", "Timeline")}
           </h1>
           <p className="mt-1 text-[12.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            共 <AnimatedNumber value={metrics.total} /> 个节点 · 未来 180 天{" "}
-            <AnimatedNumber value={metrics.within180} /> 个 · 进行中{" "}
-            <AnimatedNumber value={metrics.inProgress} /> 个 · 已完成{" "}
-            <AnimatedNumber value={metrics.completed} /> 个
+            {isEn ? (
+              <>
+                <AnimatedNumber value={metrics.total} /> total · Next 180d:{" "}
+                <AnimatedNumber value={metrics.within180} /> · In Progress:{" "}
+                <AnimatedNumber value={metrics.inProgress} /> · Completed:{" "}
+                <AnimatedNumber value={metrics.completed} />
+              </>
+            ) : (
+              <>
+                共 <AnimatedNumber value={metrics.total} /> 个节点 · 未来 180 天{" "}
+                <AnimatedNumber value={metrics.within180} /> 个 · 进行中{" "}
+                <AnimatedNumber value={metrics.inProgress} /> 个 · 已完成{" "}
+                <AnimatedNumber value={metrics.completed} /> 个
+              </>
+            )}
           </p>
         </div>
 
@@ -761,9 +810,9 @@ export default function TimelinePage(_props: PageProps) {
           <div className="orion-segment">
             {(
               [
-                { id: "mine", label: "我的规划" },
-                { id: "milestones", label: "里程碑总览" },
-                { id: "submissions", label: "投稿与截止日" },
+                { id: "mine", label: tr("我的规划", "My Plan") },
+                { id: "milestones", label: tr("里程碑总览", "Milestones") },
+                { id: "submissions", label: tr("投稿与截止日", "Submissions") },
               ] as const
             ).map((tab) => {
               const active = subTab === tab.id;
@@ -802,17 +851,17 @@ export default function TimelinePage(_props: PageProps) {
             className="orion-btn-primary px-3.5 py-1.5 text-[13px]"
           >
             <Plus className="h-4 w-4" />
-            新建节点
+            {tr("新建节点", "New Event")}
           </button>
         </div>
       </div>
 
-      {/* Top Card: "未来 180 天" Interactive Swimlane Timeline (Exact Ref 4) */}
+      {/* Top Card: "Next 180 Days" Interactive Swimlane Timeline (Exact Ref 4) */}
       <section className="orion-card mt-5 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              未来 180 天
+              {tr("未来 180 天", "Next 180 Days")}
             </h2>
             {/* Legend Row */}
             <div className="mt-2 flex flex-wrap items-center gap-4 text-[12px]" style={{ color: "var(--text-secondary)" }}>
@@ -821,27 +870,35 @@ export default function TimelinePage(_props: PageProps) {
                   className="inline-block h-2.5 w-2.5 rounded-[2px]"
                   style={{ backgroundColor: "var(--emerald)" }}
                 />
-                实验与课题里程碑
+                {tr("实验与课题里程碑", "Research Milestones")}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span
                   className="inline-block h-2.5 w-2.5 rotate-45 rounded-[1px]"
                   style={{ backgroundColor: "var(--amber)" }}
                 />
-                论文撰稿 / 投稿目标
+                {tr("论文撰稿 / 投稿目标", "Paper Submissions")}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span
                   className="inline-block h-2.5 w-2.5 rounded-full"
                   style={{ backgroundColor: "var(--accent)" }}
                 />
-                组会与关键节点
+                {tr("组会与关键节点", "Meetings & Events")}
               </span>
             </div>
           </div>
 
           <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            <AnimatedNumber value={metrics.within180} /> 个节点 · 点击编辑
+            {isEn ? (
+              <>
+                <AnimatedNumber value={metrics.within180} /> events · Click to edit
+              </>
+            ) : (
+              <>
+                <AnimatedNumber value={metrics.within180} /> 个节点 · 点击编辑
+              </>
+            )}
           </span>
         </div>
 
@@ -850,7 +907,7 @@ export default function TimelinePage(_props: PageProps) {
         </div>
       </section>
 
-      {/* Alert Card: "近期关注 / 已逾期" (Exact Ref 4 Middle Alert Card) */}
+      {/* Alert Card: "Upcoming & Overdue" (Exact Ref 4 Middle Alert Card) */}
       <section className="orion-card mt-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -859,16 +916,22 @@ export default function TimelinePage(_props: PageProps) {
               style={{ color: urgentEvents.length > 0 ? "var(--amber)" : "var(--emerald)" }}
             />
             <h2 className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              近期关注 / 已逾期
+              {tr("近期关注 / 已逾期", "Upcoming & Overdue")}
             </h2>
           </div>
           <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
             {urgentEvents.length > 0 ? (
-              <>
-                <AnimatedNumber value={urgentEvents.length} /> 个节点 14 天内到期或已逾期
-              </>
+              isEn ? (
+                <>
+                  <AnimatedNumber value={urgentEvents.length} /> due within 14d or overdue
+                </>
+              ) : (
+                <>
+                  <AnimatedNumber value={urgentEvents.length} /> 个节点 14 天内到期或已逾期
+                </>
+              )
             ) : (
-              "暂无紧急或逾期节点"
+              tr("暂无紧急或逾期节点", "No urgent or overdue events")
             )}
           </span>
         </div>
@@ -890,7 +953,11 @@ export default function TimelinePage(_props: PageProps) {
                       {ev.title}
                     </span>
                     <Badge variant={d < 0 ? "danger" : "amber"} size="xs" className="tabular-nums">
-                      {d < 0 ? `已逾期 ${Math.abs(d)} 天` : d === 0 ? "今日到期" : `剩 ${d} 天`}
+                      {d < 0
+                        ? tr("已逾期 {n} 天", "{n}d overdue", { n: Math.abs(d) })
+                        : d === 0
+                          ? tr("今日到期", "Due today")
+                          : tr("剩 {n} 天", "{n}d left", { n: d })}
                     </Badge>
                     {ev.researchLine && (
                       <span
@@ -907,14 +974,14 @@ export default function TimelinePage(_props: PageProps) {
                       className="tabular-nums text-[12px]"
                       style={{ color: "var(--text-secondary)" }}
                     >
-                      {ev.targetDate} · 进度 {ev.progress}%
+                      {fmtDate(ev.targetDate)} · {tr("进度 {p}%", "{p}% done", { p: ev.progress })}
                     </span>
                     <button
                       type="button"
                       onClick={() => openEditModal(ev)}
                       className="orion-btn-secondary px-2.5 py-1 text-[12px]"
                     >
-                      更新进度
+                      {tr("更新进度", "Update")}
                     </button>
                   </div>
                 </div>
@@ -950,7 +1017,7 @@ export default function TimelinePage(_props: PageProps) {
                     }}
                   />
                 )}
-                <span className="relative z-10">全部课题</span>
+                <span className="relative z-10">{tr("全部课题", "All Lines")}</span>
               </button>
               {researchLines.map((line) => {
                 const active = selectedLine === line;
@@ -990,7 +1057,7 @@ export default function TimelinePage(_props: PageProps) {
             className="orion-btn-ghost h-8 px-2.5 text-[12px]"
           >
             <GitBranch className="h-3.5 w-3.5" />
-            管理研究线
+            {tr("管理研究线", "Manage Lines")}
           </button>
 
           <button
@@ -1002,12 +1069,20 @@ export default function TimelinePage(_props: PageProps) {
             )}
           >
             <Star className={cn("h-3.5 w-3.5", starredOnly && "fill-current")} />
-            仅看重点关注
+            {tr("仅看重点关注", "Starred Only")}
           </button>
         </div>
 
         <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-          显示 <AnimatedNumber value={filteredEvents.length} /> 个节点
+          {isEn ? (
+            <>
+              Showing <AnimatedNumber value={filteredEvents.length} /> events
+            </>
+          ) : (
+            <>
+              显示 <AnimatedNumber value={filteredEvents.length} /> 个节点
+            </>
+          )}
         </span>
       </div>
 
@@ -1021,7 +1096,7 @@ export default function TimelinePage(_props: PageProps) {
           <div className="orion-card">
             <EmptyState
               icon={<CalendarRange className="h-5 w-5" />}
-              title="暂无时间轴节点"
+              title={tr("暂无时间轴节点", "No timeline events")}
               action={
                 <button
                   type="button"
@@ -1029,7 +1104,7 @@ export default function TimelinePage(_props: PageProps) {
                   className="orion-btn-primary px-3.5 py-1.5 text-[13px]"
                 >
                   <Plus className="h-4 w-4" />
-                  新建节点
+                  {tr("新建节点", "New Event")}
                 </button>
               }
             />
@@ -1056,7 +1131,7 @@ export default function TimelinePage(_props: PageProps) {
                         </h3>
                         {ev.eventType === "submission" && (
                           <Badge variant="amber" size="xs">
-                            ◆ 投稿目标
+                            ◆ {tr("投稿目标", "Submission")}
                           </Badge>
                         )}
                       </div>
@@ -1065,7 +1140,8 @@ export default function TimelinePage(_props: PageProps) {
                         type="button"
                         onClick={(e) => void handleToggleStar(ev, e)}
                         className="-mr-1 -mt-0.5 rounded p-1 transition-transform hover:scale-110"
-                        aria-label={ev.starred ? "取消星标" : "设为重点关注"}
+                        aria-label={ev.starred ? tr("取消星标", "Unstar") : tr("设为重点关注", "Star event")}
+                        title={ev.starred ? tr("取消星标", "Unstar") : tr("设为重点关注", "Star event")}
                       >
                         <CheckBounce checked={ev.starred}>
                           <Star
@@ -1084,7 +1160,7 @@ export default function TimelinePage(_props: PageProps) {
                       className="mt-0.5 truncate text-[12px]"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      {ev.subtitle || ev.researchLine || typeMeta.label}
+                      {ev.subtitle || ev.researchLine || (isEn ? typeMeta.label.en : typeMeta.label.zh)}
                     </p>
 
                     {/* Center Row: Circular Countdown Ring + Date & Venue */}
@@ -1092,13 +1168,14 @@ export default function TimelinePage(_props: PageProps) {
                       <CountdownRing event={ev} />
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                          {STATUS_LABELS[ev.status]} · {typeMeta.short}
+                          {isEn ? STATUS_LABELS[ev.status].en : STATUS_LABELS[ev.status].zh} ·{" "}
+                          {isEn ? typeMeta.short.en : typeMeta.short.zh}
                         </div>
                         <div
                           className="tabular-nums text-[13.5px] font-semibold"
                           style={{ color: "var(--text-primary)" }}
                         >
-                          {formatSlashDate(ev.targetDate)}
+                          {fmtDate(ev.targetDate)}
                         </div>
                         <div
                           className="flex items-center gap-1 truncate text-[11.5px]"
@@ -1110,7 +1187,9 @@ export default function TimelinePage(_props: PageProps) {
                               <span className="truncate">{ev.venue}</span>
                             </>
                           ) : (
-                            <span className="truncate">{ev.researchLine || "未指定期刊/地点"}</span>
+                            <span className="truncate">
+                              {ev.researchLine || tr("未指定期刊/地点", "No venue specified")}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1124,10 +1203,10 @@ export default function TimelinePage(_props: PageProps) {
                   >
                     <div className="flex min-w-0 flex-wrap items-center gap-1">
                       {ev.tierTags.length > 0 ? (
-                        ev.tierTags.slice(0, 3).map((tag, idx) => (
+                        ev.tierTags.slice(0, 3).map((tag, tagIdx) => (
                           <Badge
                             key={tag}
-                            variant={idx === 0 ? "accent" : "default"}
+                            variant={tagIdx === 0 ? "accent" : "default"}
                             size="xs"
                           >
                             {tag}
@@ -1135,7 +1214,7 @@ export default function TimelinePage(_props: PageProps) {
                         ))
                       ) : (
                         <Badge variant="default" size="xs">
-                          {typeMeta.short}
+                          {isEn ? typeMeta.short.en : typeMeta.short.zh}
                         </Badge>
                       )}
                     </div>
@@ -1145,10 +1224,10 @@ export default function TimelinePage(_props: PageProps) {
                       style={{ color: "var(--text-secondary)" }}
                     >
                       {ev.acceptanceRate ? (
-                        `录用 ${ev.acceptanceRate}`
+                        tr("录用 {rate}", "Accept {rate}", { rate: ev.acceptanceRate })
                       ) : (
                         <>
-                          进度 <AnimatedNumber value={ev.progress} suffix="%" />
+                          {tr("进度", "Progress")} <AnimatedNumber value={ev.progress} suffix="%" />
                         </>
                       )}
                     </span>
@@ -1166,7 +1245,7 @@ export default function TimelinePage(_props: PageProps) {
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         size="lg"
-        title={form.id ? "编辑时间轴节点" : "新建时间轴节点"}
+        title={form.id ? tr("编辑时间轴节点", "Edit Timeline Event") : tr("新建时间轴节点", "New Timeline Event")}
         footer={
           <div className="flex w-full items-center justify-between">
             <div>
@@ -1180,7 +1259,7 @@ export default function TimelinePage(_props: PageProps) {
                   className="orion-btn-danger px-3 py-1.5 text-[12.5px]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  删除节点
+                  {tr("删除节点", "Delete")}
                 </button>
               )}
             </div>
@@ -1190,7 +1269,7 @@ export default function TimelinePage(_props: PageProps) {
                 onClick={() => setModalOpen(false)}
                 className="orion-btn-secondary px-3.5 py-1.5 text-[13px]"
               >
-                取消
+                {tr("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -1199,7 +1278,7 @@ export default function TimelinePage(_props: PageProps) {
                 className="orion-btn-primary px-4 py-1.5 text-[13px]"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                保存
+                {tr("保存", "Save")}
               </button>
             </div>
           </div>
@@ -1212,7 +1291,7 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                节点类型
+                {tr("节点类型", "Event Type")}
               </label>
               <select
                 value={form.eventType}
@@ -1221,10 +1300,10 @@ export default function TimelinePage(_props: PageProps) {
                 }
                 className="orion-input w-full px-2.5 py-2 text-[13px]"
               >
-                <option value="milestone">实验与课题里程碑</option>
-                <option value="submission">论文撰稿 / 投稿目标</option>
-                <option value="deadline">基金 / 会议截止日</option>
-                <option value="meeting">组会与关键节点</option>
+                <option value="milestone">{tr("实验与课题里程碑", "Research Milestone")}</option>
+                <option value="submission">{tr("论文撰稿 / 投稿目标", "Manuscript / Submission")}</option>
+                <option value="deadline">{tr("基金 / 会议截止日", "Grant / Conference Deadline")}</option>
+                <option value="meeting">{tr("组会与关键节点", "Meeting / Checkpoint")}</option>
               </select>
             </div>
 
@@ -1233,7 +1312,7 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                目标日期 *
+                {tr("目标日期 *", "Target Date *")}
               </label>
               <input
                 type="date"
@@ -1248,7 +1327,7 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                当前状态
+                {tr("当前状态", "Status")}
               </label>
               <select
                 value={form.status}
@@ -1257,7 +1336,7 @@ export default function TimelinePage(_props: PageProps) {
               >
                 {(Object.keys(STATUS_LABELS) as TimelineStatus[]).map((st) => (
                   <option key={st} value={st}>
-                    {STATUS_LABELS[st]}
+                    {isEn ? STATUS_LABELS[st].en : STATUS_LABELS[st].zh}
                   </option>
                 ))}
               </select>
@@ -1270,13 +1349,16 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                节点标题 *
+                {tr("节点标题 *", "Title *")}
               </label>
               <input
                 type="text"
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
-                placeholder="例如：Nature Communications 初稿投稿 / 动物实验取材"
+                placeholder={tr(
+                  "例如：Nature Communications 初稿投稿 / 动物实验取材",
+                  "e.g. Nature Communications submission / Experiment readout",
+                )}
                 className="orion-input w-full px-3 py-2 text-[13.5px]"
               />
             </div>
@@ -1286,13 +1368,16 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                副标题 / 全称说明
+                {tr("副标题 / 全称说明", "Subtitle / Details")}
               </label>
               <input
                 type="text"
                 value={form.subtitle}
                 onChange={(e) => setForm({ ...form, subtitle: e.target.value })}
-                placeholder="例如：Full Paper Submission / 第二阶段对照组实验"
+                placeholder={tr(
+                  "例如：Full Paper Submission / 第二阶段对照组实验",
+                  "e.g. Full Paper Submission / Phase 2 control group experiment",
+                )}
                 className="orion-input w-full px-3 py-2 text-[13px]"
               />
             </div>
@@ -1305,7 +1390,7 @@ export default function TimelinePage(_props: PageProps) {
                   className="text-[12px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  所属研究线
+                  {tr("所属研究线", "Research Line")}
                 </label>
                 <button
                   type="button"
@@ -1313,7 +1398,7 @@ export default function TimelinePage(_props: PageProps) {
                   className="text-[11px] hover:underline"
                   style={{ color: "var(--accent)" }}
                 >
-                  管理
+                  {tr("管理", "Manage")}
                 </button>
               </div>
               <input
@@ -1321,7 +1406,7 @@ export default function TimelinePage(_props: PageProps) {
                 list="timeline-research-lines"
                 value={form.researchLine}
                 onChange={(e) => setForm({ ...form, researchLine: e.target.value })}
-                placeholder="如 机器学习 / 基因组学"
+                placeholder={tr("如 机器学习 / 基因组学", "e.g. Machine Learning / Genomics")}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
               />
               <datalist id="timeline-research-lines">
@@ -1336,13 +1421,13 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                目标期刊 / 会议 / 地点
+                {tr("目标期刊 / 会议 / 地点", "Journal / Venue / Location")}
               </label>
               <input
                 type="text"
                 value={form.venue}
                 onChange={(e) => setForm({ ...form, venue: e.target.value })}
-                placeholder="如 Nature / NeurIPS / 实验室会议室"
+                placeholder={tr("如 Nature / NeurIPS / 实验室会议室", "e.g. Nature / NeurIPS / Lab room")}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
               />
             </div>
@@ -1352,13 +1437,13 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                录用率（可选）
+                {tr("录用率（可选）", "Acceptance Rate (optional)")}
               </label>
               <input
                 type="text"
                 value={form.acceptanceRate}
                 onChange={(e) => setForm({ ...form, acceptanceRate: e.target.value })}
-                placeholder="如 18%"
+                placeholder={tr("如 18%", "e.g. 18%")}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
               />
             </div>
@@ -1370,13 +1455,13 @@ export default function TimelinePage(_props: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                分级 / 标签（逗号分隔）
+                {tr("分级 / 标签（逗号分隔）", "Tier / Tags (comma-separated)")}
               </label>
               <input
                 type="text"
                 value={form.tierTagsText}
                 onChange={(e) => setForm({ ...form, tierTagsText: e.target.value })}
-                placeholder="如 Q1, IF 20.3, 中科院一区"
+                placeholder={tr("如 Q1, IF 20.3, 中科院一区", "e.g. Q1, IF 20.3, Top Tier")}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
               />
             </div>
@@ -1384,7 +1469,7 @@ export default function TimelinePage(_props: PageProps) {
             <div>
               <div className="mb-1 flex items-center justify-between text-[12px]">
                 <span className="font-medium" style={{ color: "var(--text-secondary)" }}>
-                  完成进度
+                  {tr("完成进度", "Progress")}
                 </span>
                 <span className="tabular-nums font-semibold" style={{ color: "var(--accent)" }}>
                   {form.progress}%
@@ -1407,13 +1492,16 @@ export default function TimelinePage(_props: PageProps) {
               className="mb-1 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              备注 / 关键依赖项
+              {tr("备注 / 关键依赖项", "Notes & Dependencies")}
             </label>
             <textarea
               rows={3}
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="记录审稿意见要点、实验前置条件或协作分工..."
+              placeholder={tr(
+                "记录审稿意见要点、实验前置条件或协作分工...",
+                "Reviewer feedback, prerequisites, or collaborator tasks...",
+              )}
               className="orion-input w-full px-3 py-2 text-[13px] leading-relaxed"
             />
           </div>
@@ -1427,7 +1515,7 @@ export default function TimelinePage(_props: PageProps) {
               checked={form.starred}
               onChange={(e) => setForm({ ...form, starred: e.target.checked })}
             />
-            标记为重点关注（星标）
+            {tr("标记为重点关注（星标）", "Mark as starred")}
           </label>
         </form>
       </Modal>
@@ -1437,9 +1525,14 @@ export default function TimelinePage(_props: PageProps) {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
         loading={deleting}
-        title="删除时间轴节点"
-        description={`确定删除「${deleteTarget?.title ?? ""}」？此操作不可撤销。`}
-        confirmText="确认删除"
+        title={tr("删除时间轴节点", "Delete Timeline Event")}
+        description={tr(
+          "确定删除「{title}」？此操作不可撤销。",
+          "Delete \"{title}\"? This cannot be undone.",
+          { title: deleteTarget?.title ?? "" },
+        )}
+        confirmText={tr("确认删除", "Delete")}
+        cancelText={tr("取消", "Cancel")}
       />
     </div>
   );

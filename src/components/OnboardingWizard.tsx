@@ -29,6 +29,7 @@ import { ActivePill, ORION_EASE_OUT_EXPO, ORION_SPRING_PILL, SpringModal } from 
 import { Badge, cn, getErrorMessage } from "./SharedUi";
 import { useTheme } from "./ThemeContext";
 import { useToast } from "./ToastContext";
+import { useI18n } from "./I18nContext";
 
 interface OnboardingWizardProps {
   open: boolean;
@@ -53,11 +54,12 @@ export function OnboardingWizard({
   onCompleted,
 }: OnboardingWizardProps) {
   const { resolvedTheme, setTheme } = useTheme();
+  const { tr, locale, setLanguagePref } = useI18n();
   const toast = useToast();
 
   const [step, setStep] = useState<WizardStep>(0);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.1");
+  const [appVersion, setAppVersion] = useState("1.5.2");
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -149,10 +151,15 @@ export function OnboardingWizard({
       window.dispatchEvent(new Event("orion:ai-updated"));
       onCompleted(next);
       toast.success(
-        skipped ? "已跳过初始引导，可随时在设置中心调整" : "配置完成",
+        skipped
+          ? tr(
+              "已跳过初始引导，可随时在设置中心调整",
+              "Setup skipped. You can update these anytime in Settings.",
+            )
+          : tr("配置完成", "Setup complete"),
       );
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存配置失败");
+      toast.error(getErrorMessage(err), tr("保存配置失败", "Failed to save settings"));
     } finally {
       setSaving(false);
     }
@@ -164,9 +171,9 @@ export function OnboardingWizard({
       await settingsUpdate({ custom_api_key: "__CLEAR__" });
       setCustomApiKeySet(false);
       setCustomApiKeyInput("");
-      toast.success("已清除自定义 API Key");
+      toast.success(tr("已清除自定义 API Key", "Custom API key cleared"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "清除密钥失败");
+      toast.error(getErrorMessage(err), tr("清除密钥失败", "Failed to clear key"));
     }
   };
 
@@ -187,32 +194,72 @@ export function OnboardingWizard({
     >
       {/* Header */}
       <div
-        className="flex items-center justify-between gap-4 px-6 py-4"
+        className="flex items-center justify-between gap-3 px-6 py-4"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-3">
-          <OrionLogo size={36} variant="tile" />
-          <div>
+        <div className="flex min-w-0 items-center gap-3">
+          <OrionLogo size={36} variant="tile" className="shrink-0" />
+          <div className="min-w-0">
             <h2
-              className="text-[16px] font-semibold tracking-tight"
+              className="truncate text-[16px] font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
             >
-              欢迎使用 Orion Studio v{appVersion}
+              {tr(
+                "欢迎使用 Orion Studio v{version}",
+                "Welcome to Orion Studio v{version}",
+                { version: appVersion },
+              )}
             </h2>
           </div>
         </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {/* Compact Instant Language Toggle */}
+          <div
+            className="inline-flex items-center rounded-lg border p-0.5 text-[11px] font-medium"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+            }}
+            role="group"
+            aria-label={tr("语言切换", "Language switcher")}
+          >
+            <button
+              type="button"
+              onClick={() => void setLanguagePref("zh-CN")}
+              className="cursor-pointer rounded-md px-2 py-0.5 transition-colors"
+              style={{
+                backgroundColor: locale === "zh-CN" ? "var(--accent-soft)" : "transparent",
+                color: locale === "zh-CN" ? "var(--accent)" : "var(--text-muted)",
+              }}
+            >
+              简体中文
+            </button>
+            <button
+              type="button"
+              onClick={() => void setLanguagePref("en")}
+              className="cursor-pointer rounded-md px-2 py-0.5 transition-colors"
+              style={{
+                backgroundColor: locale === "en" ? "var(--accent-soft)" : "transparent",
+                color: locale === "en" ? "var(--accent)" : "var(--text-muted)",
+              }}
+            >
+              English
+            </button>
+          </div>
 
           <button
             type="button"
             disabled={saving}
             onClick={() => void handleFinish(true)}
             className="orion-btn-ghost px-2.5 py-1 text-[12px]"
-            title="跳过引导"
+            title={tr("跳过引导", "Skip setup")}
           >
-            跳过
+            {tr("跳过", "Skip")}
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
+      </div>
 
         {/* Stepper */}
         <div
@@ -223,8 +270,8 @@ export function OnboardingWizard({
           }}
         >
           {[
-            { idx: 0 as WizardStep, label: "1. 科研署名与外观" },
-            { idx: 1 as WizardStep, label: "2. AI 推理引擎与偏好" },
+            { idx: 0 as WizardStep, label: tr("1. 科研署名与外观", "1. Profile & Appearance") },
+            { idx: 1 as WizardStep, label: tr("2. AI 推理引擎与偏好", "2. AI Engine & Preferences") },
           ].map((item, i) => {
             const active = step === item.idx;
             const passed = step > item.idx;
@@ -285,7 +332,7 @@ export function OnboardingWizard({
                 }}
               >
                 <div className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-                  总看板标题实时预览
+                  {tr("总看板标题实时预览", "Dashboard Header Preview")}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
                   <span
@@ -309,13 +356,13 @@ export function OnboardingWizard({
                     style={{ color: "var(--text-secondary)" }}
                   >
                     <User className="h-3.5 w-3.5" />
-                    自定义用户名 / 称呼
+                    {tr("自定义用户名 / 称呼", "Display Name")}
                   </label>
                   <input
                     type="text"
                     value={userName}
                     onChange={(e) => setUserName(e.target.value)}
-                    placeholder="例如：Dr. Lin / Alex Chen"
+                    placeholder={tr("例如：Dr. Lin / Alex Chen", "e.g., Dr. Lin / Alex Chen")}
                     className="orion-input w-full px-3 py-2 text-[13px]"
                     autoFocus
                   />
@@ -326,13 +373,16 @@ export function OnboardingWizard({
                     className="mb-1.5 block text-[12.5px] font-medium"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    所属机构 / 学院 / 课题组（可选）
+                    {tr("所属机构 / 学院 / 课题组（可选）", "Institution / Lab (optional)")}
                   </label>
                   <input
                     type="text"
                     value={userAffiliation}
                     onChange={(e) => setUserAffiliation(e.target.value)}
-                    placeholder="例如：AI Research Lab / 生命科学学院"
+                    placeholder={tr(
+                      "例如：AI Research Lab / 生命科学学院",
+                      "e.g., AI Research Lab / School of Life Sciences",
+                    )}
                     className="orion-input w-full px-3 py-2 text-[13px]"
                   />
                 </div>
@@ -344,7 +394,7 @@ export function OnboardingWizard({
                   className="mb-2 text-[12.5px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  默认视觉外观
+                  {tr("默认视觉外观", "Appearance")}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <button
@@ -364,10 +414,10 @@ export function OnboardingWizard({
                         className="text-[13px] font-semibold"
                         style={{ color: "var(--text-primary)" }}
                       >
-                        深色科研舱
+                        {tr("深色科研舱", "Dark Mode")}
                       </div>
                       <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        PhD Studio 高密度暗色
+                        {tr("PhD Studio 高密度暗色", "PhD Studio high-density dark")}
                       </div>
                     </div>
                   </button>
@@ -388,10 +438,10 @@ export function OnboardingWizard({
                         className="text-[13px] font-semibold"
                         style={{ color: "var(--text-primary)" }}
                       >
-                        浅色实验笔记
+                        {tr("浅色实验笔记", "Light Mode")}
                       </div>
                       <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        ScholarFlow 清爽亮色
+                        {tr("ScholarFlow 清爽亮色", "ScholarFlow crisp light")}
                       </div>
                     </div>
                   </button>
@@ -437,7 +487,9 @@ export function OnboardingWizard({
                     />
                   )}
                   <Terminal className="relative z-10 h-3.5 w-3.5" />
-                  <span className="relative z-10">GPT (ChatGPT / Codex 登录)</span>
+                  <span className="relative z-10">
+                    {tr("GPT (ChatGPT / Codex 登录)", "GPT (ChatGPT / Codex)")}
+                  </span>
                 </button>
 
                 <button
@@ -462,7 +514,9 @@ export function OnboardingWizard({
                     />
                   )}
                   <Globe className="relative z-10 h-3.5 w-3.5" />
-                  <span className="relative z-10">自定义 API (OpenAI 兼容)</span>
+                  <span className="relative z-10">
+                    {tr("自定义 API (OpenAI 兼容)", "Custom API (OpenAI-Compatible)")}
+                  </span>
                 </button>
               </div>
 
@@ -492,7 +546,7 @@ export function OnboardingWizard({
                         className="mb-1.5 block text-[12px] font-medium"
                         style={{ color: "var(--text-secondary)" }}
                       >
-                        默认 GPT 模型
+                        {tr("默认 GPT 模型", "Default GPT Model")}
                       </label>
                       <AiModelSelector
                         variant="field"
@@ -508,7 +562,7 @@ export function OnboardingWizard({
                         className="mb-1.5 block text-[12px] font-medium"
                         style={{ color: "var(--text-secondary)" }}
                       >
-                        默认推理深度 (Reasoning Effort)
+                        {tr("默认推理深度 (Reasoning Effort)", "Default Reasoning Effort")}
                       </label>
                       <div className="grid grid-cols-4 gap-1">
                         {EFFORT_ITEMS.map((opt) => {
@@ -556,10 +610,13 @@ export function OnboardingWizard({
               >
                 <div>
                   <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                    关闭窗口时最小化到系统托盘
+                    {tr("关闭窗口时最小化到系统托盘", "Minimize to system tray on close")}
                   </div>
                   <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    隐藏至系统托盘，点击托盘图标恢复
+                    {tr(
+                      "隐藏至系统托盘，点击托盘图标恢复",
+                      "Hide to the tray instead of quitting; click the tray icon to restore",
+                    )}
                   </p>
                 </div>
                 <label className="relative inline-flex cursor-pointer items-center">
@@ -595,7 +652,10 @@ export function OnboardingWizard({
               >
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>
-                  内置多源学术搜索、OA PDF 下载与 12 份实验 SOP 模板。
+                  {tr(
+                    "内置多源学术搜索、OA PDF 下载与 12 份实验 SOP 模板。",
+                    "Includes multi-source academic search, open-access PDF download, and 12 lab SOP templates.",
+                  )}
                 </span>
               </div>
             </motion.div>
@@ -620,11 +680,11 @@ export function OnboardingWizard({
                 className="orion-btn-secondary px-3.5 py-1.5 text-[12.5px]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                上一步
+                {tr("上一步", "Back")}
               </button>
             ) : (
               <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                后续可随时在「设置中心」修改
+                {tr("后续可随时在「设置中心」修改", "You can change these anytime in Settings")}
               </span>
             )}
           </div>
@@ -636,7 +696,7 @@ export function OnboardingWizard({
                 onClick={() => setStep(1)}
                 className="orion-btn-primary px-4 py-1.5 text-[12.5px]"
               >
-                下一步
+                {tr("下一步", "Next")}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             ) : (
@@ -651,7 +711,7 @@ export function OnboardingWizard({
                 ) : (
                   <Check className="h-3.5 w-3.5" />
                 )}
-                进入工作台
+                {tr("进入工作台", "Get Started")}
               </button>
             )}
           </div>

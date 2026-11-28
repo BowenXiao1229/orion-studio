@@ -17,6 +17,7 @@ import { aiListModels, aiTestCustomApi, isTauriRuntime } from "../lib/tauri";
 import { Badge, cn, getErrorMessage } from "./SharedUi";
 import { AnimatedNumber, MotionCollapse } from "./Motion";
 import { useToast } from "./ToastContext";
+import { useI18n } from "./I18nContext";
 
 export interface CustomApiPreset {
   id: string;
@@ -99,6 +100,7 @@ export function CustomApiConfigPanel({
   className,
 }: CustomApiConfigPanelProps) {
   const toast = useToast();
+  const { tr } = useI18n();
   const manualModelInputRef = useRef<HTMLInputElement | null>(null);
 
   const [discovering, setDiscovering] = useState(false);
@@ -152,13 +154,24 @@ export function CustomApiConfigPanel({
     setTestResult(null);
   };
 
+  const getPresetLabel = (preset: CustomApiPreset): string => {
+    if (preset.id === "ollama") return tr("Ollama 本地", "Ollama Local");
+    if (preset.id === "relay") return tr("自定义中转", "Custom Proxy");
+    return preset.label;
+  };
+
   const handleDiscoverModels = async () => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以连接 API 发现模型");
+      toast.warning(
+        tr(
+          "请在桌面端运行以连接 API 发现模型",
+          "Run in the desktop app to discover models from your API",
+        ),
+      );
       return;
     }
     if (!baseUrl.trim()) {
-      toast.warning("请先填写 Base URL");
+      toast.warning(tr("请先填写 Base URL", "Please enter a Base URL first"));
       return;
     }
     setDiscovering(true);
@@ -176,25 +189,53 @@ export function CustomApiConfigPanel({
       if (res.discoveryOk && allModels.length > 0) {
         setDiscoveredModels(allModels);
         setDiscoveryState("ok");
-        setDiscoveryMessage(`已自动识别 ${allModels.length} 个可用模型，点击下方列表即可选用。`);
+        setDiscoveryMessage(
+          tr(
+            "已自动识别 {count} 个可用模型，点击下方列表即可选用。",
+            "Detected {count} available models. Click one below to select it.",
+            { count: allModels.length },
+          ),
+        );
         if (!model.trim() && allModels[0]?.id) {
           onModelChange(allModels[0].id);
         }
-        toast.success(`自动识别到 ${allModels.length} 个模型`);
+        toast.success(
+          tr("自动识别到 {count} 个模型", "Detected {count} models", { count: allModels.length }),
+        );
       } else {
         setDiscoveredModels([]);
         setDiscoveryState("fallback");
-        const detail = res.error ? `（${res.error}）` : "";
-        setDiscoveryMessage(`未能自动识别模型列表，请手动填写模型名称${detail}`);
-        toast.warning("未能自动识别模型列表，请手动填写模型名称");
+        const detail = res.error ? ` (${res.error})` : "";
+        setDiscoveryMessage(
+          `${tr(
+            "未能自动识别模型列表，请手动填写模型名称",
+            "Could not auto-discover models. Enter a model ID manually.",
+          )}${detail}`,
+        );
+        toast.warning(
+          tr(
+            "未能自动识别模型列表，请手动填写模型名称",
+            "Could not auto-discover models. Enter a model ID manually.",
+          ),
+        );
         focusManualInput();
       }
     } catch (err) {
       setDiscoveredModels([]);
       setDiscoveryState("fallback");
       const msg = getErrorMessage(err);
-      setDiscoveryMessage(`未能自动识别模型列表，请手动填写模型名称（${msg}）`);
-      toast.warning("未能自动识别模型列表，请手动填写模型名称");
+      setDiscoveryMessage(
+        `${tr(
+          "未能自动识别模型列表，请手动填写模型名称",
+          "Could not auto-discover models. Enter a model ID manually.",
+        )} (${msg})`,
+      );
+      toast.warning(
+        tr(
+          "未能自动识别模型列表，请手动填写模型名称",
+          "Could not auto-discover models. Enter a model ID manually.",
+        ),
+      );
       focusManualInput();
     } finally {
       setDiscovering(false);
@@ -203,11 +244,11 @@ export function CustomApiConfigPanel({
 
   const handleTestConnection = async () => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以测试连接");
+      toast.warning(tr("请在桌面端运行以测试连接", "Run in the desktop app to test connection"));
       return;
     }
     if (!baseUrl.trim()) {
-      toast.warning("请先填写 Base URL");
+      toast.warning(tr("请先填写 Base URL", "Please enter a Base URL first"));
       return;
     }
     setTesting(true);
@@ -223,20 +264,34 @@ export function CustomApiConfigPanel({
       if (res.discoveryOk && res.models && res.models.length > 0) {
         setDiscoveredModels(res.models);
         setDiscoveryState("ok");
-        setDiscoveryMessage(`连接成功并自动识别 ${res.models.length} 个模型。`);
+        setDiscoveryMessage(
+          tr(
+            "连接成功并自动识别 {count} 个模型。",
+            "Connected and detected {count} models.",
+            { count: res.models.length },
+          ),
+        );
         if (!model.trim() && res.models[0]?.id) {
           onModelChange(res.models[0].id);
         }
       } else if (!res.discoveryOk) {
         setDiscoveryState("fallback");
-        setDiscoveryMessage("未能自动识别模型列表，请手动填写模型名称（支持直接调用对话接口）。");
+        setDiscoveryMessage(
+          tr(
+            "未能自动识别模型列表，请手动填写模型名称（支持直接调用对话接口）。",
+            "Could not auto-discover models. Enter a model ID manually (direct chat calls still work).",
+          ),
+        );
         if (!model.trim()) focusManualInput();
       }
 
       if (res.ok) {
-        toast.success(res.message || `连接测试通过 (${res.latencyMs}ms)`);
+        toast.success(
+          res.message ||
+            tr("连接测试通过 ({ms}ms)", "Connection verified ({ms}ms)", { ms: res.latencyMs }),
+        );
       } else {
-        toast.error(res.message || "API 连接测试失败");
+        toast.error(res.message || tr("API 连接测试失败", "API connection test failed"));
       }
     } catch (err) {
       const msg = getErrorMessage(err);
@@ -247,7 +302,7 @@ export function CustomApiConfigPanel({
         latencyMs: 0,
         message: msg,
       });
-      toast.error(msg, "连接测试失败");
+      toast.error(msg, tr("连接测试失败", "Connection test failed"));
     } finally {
       setTesting(false);
     }
@@ -256,7 +311,7 @@ export function CustomApiConfigPanel({
   const handleSaveToCommonModels = async () => {
     const clean = model.trim();
     if (!clean) {
-      toast.warning("请先在输入框填写模型名称");
+      toast.warning(tr("请先在输入框填写模型名称", "Enter a model ID first"));
       focusManualInput();
       return;
     }
@@ -265,7 +320,9 @@ export function CustomApiConfigPanel({
     if (onSaveManualModel) {
       await onSaveManualModel(clean, nextList);
     } else {
-      toast.success(`已将 ${clean} 加入常用模型列表`);
+      toast.success(
+        tr("已将 {model} 加入常用模型列表", "Added {model} to saved models", { model: clean }),
+      );
     }
   };
 
@@ -301,7 +358,7 @@ export function CustomApiConfigPanel({
       {/* 1. Quick Provider Presets */}
       <div>
         <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-          快速预设（OpenAI 兼容接口）
+          {tr("快速预设（OpenAI 兼容接口）", "Quick Presets (OpenAI-Compatible)")}
         </div>
         <div className="flex flex-wrap gap-1.5">
           {CUSTOM_API_PRESETS.map((preset) => {
@@ -318,7 +375,7 @@ export function CustomApiConfigPanel({
                   color: active ? "var(--accent)" : "var(--text-secondary)",
                 }}
               >
-                {preset.label}
+                {getPresetLabel(preset)}
               </button>
             );
           })}
@@ -342,7 +399,10 @@ export function CustomApiConfigPanel({
             className="orion-input w-full px-3 py-2 font-mono text-[12.5px]"
           />
           <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-            支持自动补全 /v1，兼容官方、中转站与本地 Ollama
+            {tr(
+              "支持自动补全 /v1，兼容官方、中转站与本地 Ollama",
+              "Auto-appends /v1; works with official endpoints, proxies, and local Ollama",
+            )}
           </p>
         </div>
 
@@ -352,13 +412,15 @@ export function CustomApiConfigPanel({
               className="text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              API Key（只写不回显{isLocalOllama ? " · Ollama 可留空" : ""}）
+              {isLocalOllama
+                ? tr("API Key（只写不回显 · Ollama 可留空）", "API Key (write-only · optional for Ollama)")
+                : tr("API Key（只写不回显）", "API Key (write-only)")}
             </label>
             {apiKeySet && (
               <div className="flex items-center gap-1.5">
                 <Badge variant="emerald" size="xs">
                   <KeyRound className="h-2.5 w-2.5" />
-                  已保存
+                  {tr("已保存", "Saved")}
                 </Badge>
                 {onClearApiKey && (
                   <button
@@ -368,7 +430,7 @@ export function CustomApiConfigPanel({
                     className="text-[11px] hover:underline disabled:opacity-50"
                     style={{ color: "var(--danger)" }}
                   >
-                    {clearingKey ? "清除中..." : "清除密钥"}
+                    {clearingKey ? tr("清除中...", "Clearing...") : tr("清除密钥", "Clear Key")}
                   </button>
                 )}
               </div>
@@ -381,9 +443,9 @@ export function CustomApiConfigPanel({
             autoComplete="new-password"
             placeholder={
               apiKeySet
-                ? "已安全保存（留空保持不变，输入将覆盖）"
+                ? tr("已安全保存（留空保持不变，输入将覆盖）", "Saved securely (leave blank to keep)")
                 : isLocalOllama
-                  ? "本地 Ollama 可留空"
+                  ? tr("本地 Ollama 可留空", "Optional for local Ollama")
                   : "sk-..."
             }
             className="orion-input w-full px-3 py-2 font-mono text-[12.5px]"
@@ -404,7 +466,7 @@ export function CustomApiConfigPanel({
           ) : (
             <RefreshCw className="h-3.5 w-3.5" />
           )}
-          自动识别模型
+          {tr("自动识别模型", "Discover Models")}
         </button>
 
         <button
@@ -418,7 +480,7 @@ export function CustomApiConfigPanel({
           ) : (
             <PlugZap className="h-3.5 w-3.5" />
           )}
-          测试连接
+          {tr("测试连接", "Test Connection")}
         </button>
 
         {testResult && (
@@ -465,14 +527,16 @@ export function CustomApiConfigPanel({
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>
-                已自动识别 <AnimatedNumber value={discoveredModels.length} className="font-semibold" /> 个可用模型
+                {tr("已自动识别 ", "Detected ")}
+                <AnimatedNumber value={discoveredModels.length} className="font-semibold" />
+                {tr(" 个可用模型", " available models")}
                 {modelSearch.trim() ? (
                   <>
-                    {" · 匹配 "}
+                    {tr(" · 匹配 ", " · matching ")}
                     <AnimatedNumber value={filteredDiscovered.length} />
                   </>
                 ) : (
-                  "，点击下方列表即可选用"
+                  tr("，点击下方列表即可选用", " — click one below to select")
                 )}
               </span>
             </span>
@@ -485,7 +549,7 @@ export function CustomApiConfigPanel({
                 type="text"
                 value={modelSearch}
                 onChange={(e) => setModelSearch(e.target.value)}
-                placeholder="筛选识别的模型..."
+                placeholder={tr("筛选识别的模型...", "Filter detected models...")}
                 className="orion-input h-7 w-full pr-2 pl-7 text-[11.5px]"
               />
             </div>
@@ -514,7 +578,11 @@ export function CustomApiConfigPanel({
             })}
             {filteredDiscovered.length === 0 && (
               <div className="col-span-full py-2 text-center text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                未找到匹配 “{modelSearch.trim()}” 的模型，可直接在下方手动填写
+                {tr(
+                  "未找到匹配 “{q}” 的模型，可直接在下方手动填写",
+                  'No models matching "{q}". Enter a model ID below.',
+                  { q: modelSearch.trim() },
+                )}
               </div>
             )}
           </div>
@@ -533,7 +601,13 @@ export function CustomApiConfigPanel({
         <MotionCollapse open={highlightManual}>
           <div className="flex items-start gap-2 pb-1 text-[12px] font-medium" style={{ color: "var(--amber)" }}>
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{discoveryMessage || "未能自动识别模型列表，请手动填写模型名称"}</span>
+            <span>
+              {discoveryMessage ||
+                tr(
+                  "未能自动识别模型列表，请手动填写模型名称",
+                  "Could not auto-discover models. Enter a model ID manually.",
+                )}
+            </span>
           </div>
         </MotionCollapse>
 
@@ -542,10 +616,10 @@ export function CustomApiConfigPanel({
             className="text-[12px] font-semibold"
             style={{ color: "var(--text-primary)" }}
           >
-            手动填写模型名称 (Model ID) *
+            {tr("手动填写模型名称 (Model ID) *", "Model ID *")}
           </label>
           <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            支持任意模型名
+            {tr("支持任意模型名", "Any model ID supported")}
           </span>
         </div>
 
@@ -555,7 +629,10 @@ export function CustomApiConfigPanel({
             type="text"
             value={model}
             onChange={(e) => onModelChange(e.target.value)}
-            placeholder="例如：gpt-4o / deepseek-chat / claude-sonnet-4 / llama3.1:8b"
+            placeholder={tr(
+              "例如：gpt-4o / deepseek-chat / claude-sonnet-4 / llama3.1:8b",
+              "e.g., gpt-4o / deepseek-chat / claude-sonnet-4 / llama3.1:8b",
+            )}
             className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
           />
           <button
@@ -565,7 +642,7 @@ export function CustomApiConfigPanel({
             className="orion-btn-secondary shrink-0 px-3 py-2 text-[12px]"
           >
             <Plus className="h-3.5 w-3.5" />
-            保存到常用模型
+            {tr("保存到常用模型", "Save Model")}
           </button>
         </div>
 
@@ -573,7 +650,9 @@ export function CustomApiConfigPanel({
         {savedModels.length > 0 && (
           <div className="pt-1">
             <div className="mb-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              已保存常用模型（<AnimatedNumber value={savedModels.length} /> 个 · 点击一键切换）
+              {tr("已保存常用模型（", "Saved models (")}
+              <AnimatedNumber value={savedModels.length} />
+              {tr(" 个 · 点击一键切换）", " · click to switch)")}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {savedModels.map((item) => {
@@ -599,7 +678,7 @@ export function CustomApiConfigPanel({
                       type="button"
                       onClick={() => handleRemoveSavedModel(item)}
                       className="opacity-65 hover:opacity-100"
-                      aria-label={`移除常用模型 ${item}`}
+                      aria-label={tr("移除常用模型 {item}", "Remove saved model {item}", { item })}
                     >
                       <X className="h-3 w-3" />
                     </button>

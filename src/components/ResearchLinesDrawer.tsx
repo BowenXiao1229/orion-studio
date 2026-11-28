@@ -20,6 +20,7 @@ import {
 } from "../lib/tauri";
 import { Badge, ConfirmDialog, EmptyState, cn, getErrorMessage } from "./SharedUi";
 import { useToast } from "./ToastContext";
+import { useI18n } from "./I18nContext";
 import {
   AnimatedNumber,
   MotionCollapse,
@@ -71,6 +72,7 @@ function createEmptyForm(presetName = ""): LineFormState {
 
 export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps) {
   const toast = useToast();
+  const { tr } = useI18n();
 
   const [topics, setTopics] = useState<ResearchTopic[]>([]);
   const [stats, setStats] = useState<ResearchLineStat[]>([]);
@@ -157,7 +159,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
     e.preventDefault();
     const cleanName = form.name.trim();
     if (!cleanName) {
-      toast.warning("请输入研究线名称");
+      toast.warning(tr("请输入研究线名称", "Please enter a research line name"));
       return;
     }
 
@@ -202,13 +204,17 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       window.dispatchEvent(new Event("orion:research-lines-updated"));
       toast.success(
         cascadedTotal > 0
-          ? `已保存，并同步更新 ${cascadedTotal} 条关联记录`
+          ? tr(
+              "已保存，并同步更新 {count} 条关联记录",
+              "Saved and updated {count} linked records",
+              { count: cascadedTotal },
+            )
           : form.id
-            ? "已更新研究线"
-            : "已新建研究线",
+            ? tr("已更新研究线", "Research line updated")
+            : tr("已新建研究线", "Research line created"),
       );
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存失败");
+      toast.error(getErrorMessage(err), tr("保存失败", "Save failed"));
     } finally {
       setSaving(false);
     }
@@ -228,9 +234,9 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       });
       await loadAll();
       window.dispatchEvent(new Event("orion:research-lines-updated"));
-      toast.success(`已收录「${name}」`);
+      toast.success(tr("已收录「{name}」", 'Registered "{name}"', { name }));
     } catch (err) {
-      toast.error(getErrorMessage(err), "收录失败");
+      toast.error(getErrorMessage(err), tr("收录失败", "Registration failed"));
     } finally {
       setSaving(false);
     }
@@ -249,7 +255,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       await loadAll();
       window.dispatchEvent(new Event("orion:research-lines-updated"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "更新状态失败");
+      toast.error(getErrorMessage(err), tr("更新状态失败", "Failed to update status"));
     }
   };
 
@@ -261,9 +267,9 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       setDeleteTarget(null);
       await loadAll();
       window.dispatchEvent(new Event("orion:research-lines-updated"));
-      toast.success("已删除研究线");
+      toast.success(tr("已删除研究线", "Research line deleted"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "删除失败");
+      toast.error(getErrorMessage(err), tr("删除失败", "Delete failed"));
     } finally {
       setDeleting(false);
     }
@@ -298,7 +304,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
               className="text-[15px] font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
             >
-              研究线
+              {tr("研究线", "Research Lines")}
             </h2>
             <Badge variant="muted" size="xs" className="tabular-nums">
               <AnimatedNumber value={topics.length} />
@@ -312,13 +318,13 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
               className="orion-btn-primary px-2.5 py-1 text-[12px]"
             >
               <Plus className="h-3.5 w-3.5" />
-              新建
+              {tr("新建", "New")}
             </button>
             <button
               type="button"
               onClick={onClose}
               className="orion-btn-ghost p-1.5"
-              aria-label="关闭"
+              aria-label={tr("关闭", "Close")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -342,7 +348,9 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   className="text-[13px] font-semibold"
                   style={{ color: "var(--text-primary)" }}
                 >
-                  {form.id ? "编辑研究线" : "新建研究线"}
+                  {form.id
+                    ? tr("编辑研究线", "Edit Research Line")
+                    : tr("新建研究线", "New Research Line")}
                 </span>
                 <button
                   type="button"
@@ -358,14 +366,17 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   className="mb-1 block text-[11.5px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  名称 *
+                  {tr("名称 *", "Name *")}
                 </label>
                 <input
                   type="text"
                   autoFocus
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="例如：空间转录组 / 多模态模型"
+                  placeholder={tr(
+                    "例如：空间转录组 / 多模态模型",
+                    "e.g., Spatial Transcriptomics / Multimodal Models",
+                  )}
                   className="orion-input w-full px-3 py-1.5 text-[13px]"
                 />
               </div>
@@ -385,7 +396,12 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                     checked={form.cascadeRename}
                     onChange={(e) => setForm({ ...form, cascadeRename: e.target.checked })}
                   />
-                  <span>同步更新已有 Idea、时间轴与实验记录中的名称</span>
+                  <span>
+                    {tr(
+                      "同步更新已有 Idea、时间轴与实验记录中的名称",
+                      "Rename references across existing ideas, timeline, and lab logs",
+                    )}
+                  </span>
                 </label>
               </MotionCollapse>
 
@@ -395,7 +411,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   className="mb-1.5 block text-[11.5px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  标识颜色
+                  {tr("标识颜色", "Color")}
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   {COLOR_SWATCHES.map((hex) => {
@@ -405,7 +421,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                         key={hex}
                         type="button"
                         onClick={() => setForm({ ...form, color: hex })}
-                        aria-label={`选择颜色 ${hex}`}
+                        aria-label={tr("选择颜色 {hex}", "Select color {hex}", { hex })}
                         className="flex h-6 w-6 items-center justify-center rounded-full transition-transform hover:scale-110"
                         style={{
                           backgroundColor: hex,
@@ -427,7 +443,10 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   className="mb-1 block text-[11.5px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  关联关键词（用于学者文献匹配）
+                  {tr(
+                    "关联关键词（用于学者文献匹配）",
+                    "Keywords (used to match scholar publications)",
+                  )}
                 </label>
                 <div className="orion-input flex flex-wrap items-center gap-1.5 px-2.5 py-1.5">
                   {form.keywords.map((kw) => (
@@ -466,7 +485,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                       }
                     }}
                     onBlur={commitKeywordDraft}
-                    placeholder="回车添加关键词..."
+                    placeholder={tr("回车添加关键词...", "Press Enter to add keywords...")}
                     className="min-w-[110px] flex-1 bg-transparent py-0.5 text-[12px] outline-none"
                     style={{ color: "var(--text-primary)" }}
                   />
@@ -479,13 +498,13 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   className="mb-1 block text-[11.5px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  备注（可选）
+                  {tr("备注（可选）", "Notes (optional)")}
                 </label>
                 <input
                   type="text"
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  placeholder="课题目标或阶段备注"
+                  placeholder={tr("课题目标或阶段备注", "Project goals or stage notes")}
                   className="orion-input w-full px-3 py-1.5 text-[12.5px]"
                 />
               </div>
@@ -500,7 +519,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                     checked={form.active}
                     onChange={(e) => setForm({ ...form, active: e.target.checked })}
                   />
-                  启用状态
+                  {tr("启用状态", "Active")}
                 </label>
 
                 <div className="flex items-center gap-1.5">
@@ -509,7 +528,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                     onClick={() => setFormOpen(false)}
                     className="orion-btn-secondary px-3 py-1 text-[12px]"
                   >
-                    取消
+                    {tr("取消", "Cancel")}
                   </button>
                   <button
                     type="submit"
@@ -517,7 +536,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                     className="orion-btn-primary px-3.5 py-1 text-[12px]"
                   >
                     {saving && <Loader2 className="h-3 w-3 animate-spin" />}
-                    保存
+                    {tr("保存", "Save")}
                   </button>
                 </div>
               </div>
@@ -533,7 +552,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
             <EmptyState
               compact
               icon={<Compass className="h-5 w-5" />}
-              title="暂无研究线"
+              title={tr("暂无研究线", "No research lines yet")}
               action={
                 <button
                   type="button"
@@ -541,7 +560,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   className="orion-btn-primary px-3.5 py-1.5 text-[12.5px]"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  新建研究线
+                  {tr("新建研究线", "New Research Line")}
                 </button>
               }
             />
@@ -576,7 +595,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                             </span>
                             {!topic.active && (
                               <Badge variant="muted" size="xs">
-                                已暂停
+                                {tr("已暂停", "Paused")}
                               </Badge>
                             )}
                           </div>
@@ -595,11 +614,15 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                             className="mt-2 flex flex-wrap items-center gap-2 text-[11px] tabular-nums"
                             style={{ color: "var(--text-muted)" }}
                           >
-                            <span>Idea {st?.ideas ?? 0}</span>
+                            <span>{tr("Idea {count}", "Ideas {count}", { count: st?.ideas ?? 0 })}</span>
                             <span>·</span>
-                            <span>节点 {st?.events ?? 0}</span>
+                            <span>
+                              {tr("节点 {count}", "Milestones {count}", { count: st?.events ?? 0 })}
+                            </span>
                             <span>·</span>
-                            <span>实验 {st?.logs ?? 0}</span>
+                            <span>
+                              {tr("实验 {count}", "Logs {count}", { count: st?.logs ?? 0 })}
+                            </span>
                           </div>
 
                           {topic.keywords.length > 0 && (
@@ -633,15 +656,15 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                           <button
                             type="button"
                             onClick={() => void handleToggleActive(topic)}
-                            title={topic.active ? "暂停" : "启用"}
+                            title={topic.active ? tr("暂停", "Pause") : tr("启用", "Enable")}
                             className="orion-btn-ghost px-1.5 py-1 text-[11px]"
                           >
-                            {topic.active ? "停用" : "启用"}
+                            {topic.active ? tr("停用", "Pause") : tr("启用", "Enable")}
                           </button>
                           <button
                             type="button"
                             onClick={() => startEdit(topic)}
-                            title="编辑"
+                            title={tr("编辑", "Edit")}
                             className="orion-btn-ghost p-1.5"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
@@ -649,7 +672,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                           <button
                             type="button"
                             onClick={() => setDeleteTarget(topic)}
-                            title="删除"
+                            title={tr("删除", "Delete")}
                             className="orion-btn-ghost p-1.5 hover:text-[var(--danger)]"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -673,7 +696,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                 className="flex items-center justify-between text-[11.5px] font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                <span>记录中未收录的标签</span>
+                <span>{tr("记录中未收录的标签", "Unregistered labels in records")}</span>
                 <span className="tabular-nums">{orphanStats.length}</span>
               </div>
               <div className="space-y-1.5">
@@ -697,7 +720,9 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                         className="ml-2 text-[11px] tabular-nums"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {st.ideas + st.events + st.logs} 条
+                        {tr("{count} 条", "{count} items", {
+                          count: st.ideas + st.events + st.logs,
+                        })}
                       </span>
                     </div>
                     <button
@@ -707,7 +732,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                       className="orion-btn-secondary shrink-0 px-2 py-1 text-[11px]"
                     >
                       <Sparkles className="h-3 w-3" style={{ color: "var(--accent)" }} />
-                      收录
+                      {tr("收录", "Register")}
                     </button>
                   </div>
                 ))}
@@ -722,9 +747,13 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
         loading={deleting}
-        title="删除研究线"
-        description={`确定删除「${deleteTarget?.name ?? ""}」？已有 Idea 与实验记录内容不会被删除。`}
-        confirmText="确认删除"
+        title={tr("删除研究线", "Delete Research Line")}
+        description={tr(
+          "确定删除「{name}」？已有 Idea 与实验记录内容不会被删除。",
+          'Delete "{name}"? Existing ideas and lab logs will not be deleted.',
+          { name: deleteTarget?.name ?? "" },
+        )}
+        confirmText={tr("确认删除", "Delete")}
       />
     </>
   );

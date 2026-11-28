@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { convertAssetUrl } from "../../lib/tauri";
+import { useI18n } from "../I18nContext";
 import { getInitials } from "./useOrionTheme";
 
 export const SCHOLAR_AVATAR_GRADIENTS = [
@@ -60,6 +61,7 @@ export function ScholarAvatar({
   cacheBust,
   className = "",
 }: ScholarAvatarProps) {
+  const { tr } = useI18n();
   const src = useMemo(() => resolveAvatarSrc(avatarUrl, cacheBust), [avatarUrl, cacheBust]);
   const [imgError, setImgError] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -138,7 +140,7 @@ export function ScholarAvatar({
       {loading && (
         <span
           role="status"
-          aria-label="正在匹配头像"
+          aria-label={tr("正在匹配头像", "Matching avatar")}
           className="absolute inset-0 flex items-center justify-center bg-[var(--bg-elevated)]/85 text-[var(--accent)]"
         >
           <Loader2

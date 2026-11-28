@@ -37,6 +37,7 @@ import {
   motion,
   useReducedMotion,
 } from "../Motion";
+import { useI18n } from "../I18nContext";
 
 interface ZoteroLibraryPaneProps {
   mode: "library" | "outline";
@@ -75,14 +76,17 @@ interface CollectionNode extends ZoteroCollection {
   children: CollectionNode[];
 }
 
-function getSyncDotClass(syncStatus: ZoteroAnnotation["syncStatus"]): { cls: string; title: string } {
+function getSyncDotClass(
+  syncStatus: ZoteroAnnotation["syncStatus"],
+  tr: (zh: string, en: string) => string,
+): { cls: string; title: string } {
   if (syncStatus === "pending") {
-    return { cls: "bg-amber-400", title: "待写回 Zotero" };
+    return { cls: "bg-amber-400", title: tr("待写回 Zotero", "Pending sync to Zotero") };
   }
   if (syncStatus === "unsynced_local") {
-    return { cls: "bg-[var(--accent)]", title: "已写入本地 Zotero" };
+    return { cls: "bg-[var(--accent)]", title: tr("已写入本地 Zotero", "Saved to local Zotero") };
   }
-  return { cls: "bg-emerald-500", title: "已同步" };
+  return { cls: "bg-emerald-500", title: tr("已同步", "Synced") };
 }
 
 export function ZoteroLibraryPane({
@@ -117,6 +121,7 @@ export function ZoteroLibraryPane({
   onRefresh,
   onFlushPending,
 }: ZoteroLibraryPaneProps) {
+  const { tr, locale } = useI18n();
   const reducedMotion = useReducedMotion();
   const [collectionsExpanded, setCollectionsExpanded] = useState(true);
   const [tagsExpanded, setTagsExpanded] = useState(false);
@@ -161,12 +166,12 @@ export function ZoteroLibraryPane({
       }
     }
     const sortNodes = (list: CollectionNode[]) => {
-      list.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+      list.sort((a, b) => a.name.localeCompare(b.name, locale));
       list.forEach((n) => sortNodes(n.children));
     };
     sortNodes(roots);
     return roots;
-  }, [collections]);
+  }, [collections, locale]);
 
   // Extract top tags with frequency across current items
   const topTags = useMemo(() => {
@@ -199,7 +204,8 @@ export function ZoteroLibraryPane({
         return false;
       }
       if (q) {
-        const hay = `${ann.text ?? ""} ${ann.comment ?? ""} p.${(ann.position?.pageIndex ?? 0) + 1}`.toLowerCase();
+        const pNum = (ann.position?.pageIndex ?? 0) + 1;
+        const hay = `${ann.text ?? ""} ${ann.comment ?? ""} p.${pNum} page ${pNum}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -282,14 +288,14 @@ export function ZoteroLibraryPane({
   const statusInfo = useMemo(() => {
     if (!status) {
       return {
-        label: "检测中",
+        label: tr("检测中", "Checking"),
         dotClass: "bg-slate-400",
         pillClass: "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]",
       };
     }
     if (!status.dbExists) {
       return {
-        label: "未找到数据库",
+        label: tr("未找到数据库", "DB Missing"),
         dotClass: "bg-red-500",
         pillClass: "border-red-500/35 bg-red-500/10 text-[var(--danger,#ef4444)]",
       };
@@ -303,17 +309,17 @@ export function ZoteroLibraryPane({
     }
     if (status.writeMode === "direct_sqlite" && !status.zoteroRunning) {
       return {
-        label: "离线直写",
+        label: tr("离线直写", "Direct Write"),
         dotClass: "bg-emerald-500",
         pillClass: "border-emerald-500/35 bg-emerald-500/10 text-[var(--emerald,#10b981)]",
       };
     }
     return {
-      label: "队列模式",
+      label: tr("队列模式", "Queue Mode"),
       dotClass: "bg-amber-400",
       pillClass: "border-amber-500/35 bg-amber-500/10 text-[var(--amber,#f59e0b)]",
     };
-  }, [status]);
+  }, [status, tr]);
 
   const outlineAuthorYear = useMemo(() => {
     const sum = activeDetail?.summary;
@@ -348,7 +354,7 @@ export function ZoteroLibraryPane({
                   className="orion-btn-ghost -ml-1 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  返回文献列表
+                  {tr("返回文献列表", "Back to Library")}
                 </button>
                 <div className="flex items-center gap-1">
                   {status && status.pendingWritesCount > 0 && (
@@ -357,7 +363,7 @@ export function ZoteroLibraryPane({
                       data-ripple="true"
                       disabled={flushing}
                       onClick={onFlushPending}
-                      title="写回待同步记录到 Zotero"
+                      title={tr("写回待同步记录到 Zotero", "Sync pending changes to Zotero")}
                       className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-1 text-[10px] font-medium text-[var(--amber,#f59e0b)] hover:bg-amber-500/25 disabled:opacity-50"
                     >
                       {flushing ? (
@@ -372,7 +378,7 @@ export function ZoteroLibraryPane({
                     type="button"
                     data-ripple="true"
                     onClick={onRefresh}
-                    title="刷新"
+                    title={tr("刷新", "Refresh")}
                     className="orion-btn-ghost rounded-md p-1"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -383,10 +389,10 @@ export function ZoteroLibraryPane({
               {/* Current Paper Mini Card */}
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2">
                 <div className="line-clamp-2 text-xs font-semibold leading-snug text-[var(--text-primary)]">
-                  {activeDetail?.summary.title || "当前文献"}
+                  {activeDetail?.summary.title || tr("当前文献", "Current Paper")}
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                  <span className="truncate">{outlineAuthorYear || "高亮大纲"}</span>
+                  <span className="truncate">{outlineAuthorYear || tr("高亮大纲", "Highlights Outline")}</span>
                   <span className="inline-flex shrink-0 items-center gap-1 font-medium tabular-nums text-[var(--text-secondary)]">
                     <Highlighter className="h-3 w-3 text-amber-400" />
                     <AnimatedNumber value={annotations.length} />
@@ -408,7 +414,7 @@ export function ZoteroLibraryPane({
                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                       >
-                        全部
+                        {tr("全部", "All")}
                       </button>
                       {outlineColors.map(([hex, count]) => {
                         const active = outlineColorFilter === hex;
@@ -441,7 +447,7 @@ export function ZoteroLibraryPane({
                         type="text"
                         value={outlineSearch}
                         onChange={(e) => setOutlineSearch(e.target.value)}
-                        placeholder="筛选高亮内容..."
+                        placeholder={tr("筛选高亮内容...", "Filter highlights...")}
                         className="h-7 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-2.5 pl-7 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                       />
                     </div>
@@ -461,14 +467,16 @@ export function ZoteroLibraryPane({
               {annotations.length === 0 ? (
                 <div className="mt-8 rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
                   <Highlighter className="mx-auto mb-2 h-6 w-6 text-[var(--text-muted)]/40" />
-                  <div className="text-xs font-medium text-[var(--text-primary)]">暂无高亮</div>
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {tr("暂无高亮", "No highlights yet")}
+                  </div>
                   <div className="mt-1 text-[11px] text-[var(--text-muted)]">
-                    划选文字或框选图像即可添加
+                    {tr("划选文字或框选图像即可添加", "Select text or drag a box over figures to highlight")}
                   </div>
                 </div>
               ) : groupedOutline.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                  无匹配高亮
+                  {tr("无匹配高亮", "No matching highlights")}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -486,7 +494,7 @@ export function ZoteroLibraryPane({
                             {isCurrentPage && (
                               <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
                             )}
-                            第 {pageNum} 页
+                            {tr("第 {n} 页", "Page {n}", { n: pageNum })}
                           </span>
                           <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
                             {pageAnns.length}
@@ -497,7 +505,7 @@ export function ZoteroLibraryPane({
                           {pageAnns.map((ann, idx) => {
                             const isActive = activeAnnotationKey === ann.key;
                             const isDeleting = deletingAnnotationKey === ann.key;
-                            const syncDot = getSyncDotClass(ann.syncStatus);
+                            const syncDot = getSyncDotClass(ann.syncStatus, tr);
                             const isAreaClip = ann.annotationType === "image";
 
                             return (
@@ -543,12 +551,12 @@ export function ZoteroLibraryPane({
                                       className={`h-1.5 w-1.5 rounded-full ${syncDot.cls}`}
                                     />
                                     <span className="tabular-nums">
-                                      P.{ann.pageLabel || pageNum}
+                                      {tr("P.{p}", "p.{p}", { p: ann.pageLabel || pageNum })}
                                     </span>
                                     {isAreaClip && (
                                       <span className="inline-flex items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-1 py-0.2 text-[9.5px] text-[var(--text-secondary)]">
                                         <Crop className="h-2.5 w-2.5" />
-                                        框选
+                                        {tr("框选", "Area")}
                                       </span>
                                     )}
                                   </div>
@@ -561,7 +569,7 @@ export function ZoteroLibraryPane({
                                       <button
                                         type="button"
                                         onClick={() => onAskAnnotation(ann)}
-                                        title="发送到伴读提问"
+                                        title={tr("发送到伴读提问", "Ask in companion chat")}
                                         className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                                       >
                                         <MessageSquarePlus className="h-3 w-3" />
@@ -570,7 +578,7 @@ export function ZoteroLibraryPane({
                                     <button
                                       type="button"
                                       onClick={() => onEditAnnotation(ann)}
-                                      title="编辑批注"
+                                      title={tr("编辑批注", "Edit annotation")}
                                       className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                                     >
                                       <Pencil className="h-3 w-3" />
@@ -579,7 +587,7 @@ export function ZoteroLibraryPane({
                                       type="button"
                                       disabled={isDeleting}
                                       onClick={() => onDeleteAnnotation(ann)}
-                                      title="删除高亮"
+                                      title={tr("删除高亮", "Delete highlight")}
                                       className="rounded p-1 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-[var(--danger,#ef4444)] disabled:opacity-45"
                                     >
                                       {isDeleting ? (
@@ -596,8 +604,8 @@ export function ZoteroLibraryPane({
                                   {ann.text?.trim()
                                     ? ann.text
                                     : isAreaClip
-                                      ? "图像框选区域"
-                                      : "（无文本摘录）"}
+                                      ? tr("图像框选区域", "Selected figure region")
+                                      : tr("（无文本摘录）", "(No extracted text)")}
                                 </div>
 
                                 {/* Optional Comment Preview */}
@@ -628,7 +636,7 @@ export function ZoteroLibraryPane({
                 <div className="flex min-w-0 items-center gap-1.5">
                   <BookMarked className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                   <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                    Zotero 文库
+                    {tr("Zotero 文库", "Zotero Library")}
                   </span>
                   {status && (
                     <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-muted)]">
@@ -640,7 +648,7 @@ export function ZoteroLibraryPane({
                   type="button"
                   data-ripple="true"
                   onClick={onRefresh}
-                  title="刷新文库"
+                  title={tr("刷新文库", "Refresh library")}
                   className="orion-btn-ghost rounded-md p-1"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -655,7 +663,10 @@ export function ZoteroLibraryPane({
                   {statusInfo.label}
                 </span>
                 {status?.localApiOnline && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                  <span
+                    title={tr("Zotero 本地 API 在线", "Zotero local API online")}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                  >
                     <Wifi className="h-2.5 w-2.5 text-emerald-400" />
                     23119
                   </span>
@@ -667,7 +678,7 @@ export function ZoteroLibraryPane({
                 <div className="flex items-center justify-between gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-[var(--amber,#f59e0b)]">
                   <span className="inline-flex items-center gap-1">
                     <Clock className="h-3 w-3" />
-                    待写回 <AnimatedNumber value={status.pendingWritesCount} />
+                    {tr("待写回", "Pending")} <AnimatedNumber value={status.pendingWritesCount} />
                   </span>
                   <button
                     type="button"
@@ -681,7 +692,7 @@ export function ZoteroLibraryPane({
                     ) : (
                       <UploadCloud className="h-2.5 w-2.5" />
                     )}
-                    立即写回
+                    {tr("立即写回", "Sync Now")}
                   </button>
                 </div>
               )}
@@ -701,7 +712,7 @@ export function ZoteroLibraryPane({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => onSearchQueryChange(e.target.value)}
-                  placeholder="搜索标题、作者、期刊、DOI..."
+                  placeholder={tr("搜索标题、作者、期刊、DOI...", "Search title, author, venue, DOI...")}
                   className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
@@ -713,7 +724,7 @@ export function ZoteroLibraryPane({
                     onChange={(e) => onPdfOnlyChange(e.target.checked)}
                     className="accent-[var(--accent)]"
                   />
-                  仅含 PDF
+                  {tr("仅含 PDF", "PDF only")}
                 </label>
                 {(selectedCollectionKey || selectedTag) && (
                   <button
@@ -724,7 +735,7 @@ export function ZoteroLibraryPane({
                     }}
                     className="text-[var(--accent)] hover:underline"
                   >
-                    重置
+                    {tr("重置", "Reset")}
                   </button>
                 )}
               </div>
@@ -743,7 +754,7 @@ export function ZoteroLibraryPane({
                   ) : (
                     <ChevronRight className="h-3 w-3" />
                   )}
-                  分类 (<AnimatedNumber value={collections.length} />)
+                  {tr("分类", "Collections")} (<AnimatedNumber value={collections.length} />)
                 </span>
               </button>
 
@@ -759,7 +770,7 @@ export function ZoteroLibraryPane({
                     }`}
                   >
                     <BookMarked className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">全部文献</span>
+                    <span className="truncate">{tr("全部文献", "All Papers")}</span>
                     <span className="ml-auto text-[10px] tabular-nums text-[var(--text-muted)]">
                       <AnimatedNumber value={status?.totalItems ?? items.length} />
                     </span>
@@ -782,7 +793,7 @@ export function ZoteroLibraryPane({
                         <ChevronRight className="h-3 w-3" />
                       )}
                       <Tag className="h-3 w-3" />
-                      标签 ({topTags.length})
+                      {tr("标签 ({n})", "Tags ({n})", { n: topTags.length })}
                     </span>
                   </button>
                   {tagsExpanded && (
@@ -821,16 +832,19 @@ export function ZoteroLibraryPane({
               {loading && items.length === 0 ? (
                 <div className="flex h-36 items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
                   <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                  读取中...
+                  {tr("读取中...", "Loading...")}
                 </div>
               ) : !status?.dbExists && items.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--text-muted)]">
                   <AlertTriangle className="mx-auto mb-2 h-5 w-5 text-amber-400" />
-                  未找到 Zotero 数据库，请在设置中指定目录
+                  {tr(
+                    "未找到 Zotero 数据库，请在设置中指定目录",
+                    "Zotero database not found. Set the directory in Settings.",
+                  )}
                 </div>
               ) : items.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                  无匹配文献
+                  {tr("无匹配文献", "No matching papers")}
                 </div>
               ) : (
                 items.map((item) => {
@@ -838,13 +852,16 @@ export function ZoteroLibraryPane({
                   const authorLine =
                     item.authors.length > 0
                       ? `${item.authors[0]}${item.authors.length > 1 ? " et al." : ""}`
-                      : "未知作者";
+                      : tr("未知作者", "Unknown Author");
                   return (
                     <div
                       key={item.key}
                       role="button"
                       tabIndex={0}
-                      title="单击预览 · 双击进入高亮大纲"
+                      title={tr(
+                        "单击预览 · 双击进入高亮大纲",
+                        "Click to open · Double-click for Highlights Outline",
+                      )}
                       onClick={() => onSelectItem(item)}
                       onDoubleClick={() => onEnterItem(item)}
                       onKeyDown={(e) => {
@@ -861,7 +878,7 @@ export function ZoteroLibraryPane({
                     >
                       <div className="flex items-start gap-1.5">
                         <div className="line-clamp-2 flex-1 text-xs font-semibold leading-snug text-[var(--text-primary)]">
-                          {item.title || "（无标题文献）"}
+                          {item.title || tr("（无标题文献）", "(Untitled Paper)")}
                         </div>
                         <button
                           type="button"
@@ -869,7 +886,7 @@ export function ZoteroLibraryPane({
                             e.stopPropagation();
                             onEnterItem(item);
                           }}
-                          title="进入高亮大纲"
+                          title={tr("进入高亮大纲", "Open Highlights Outline")}
                           className={`mt-0.5 shrink-0 rounded-md p-0.5 text-[var(--text-muted)] transition-all hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] ${
                             active ? "opacity-85" : "opacity-0 group-hover:opacity-85"
                           }`}
@@ -900,7 +917,7 @@ export function ZoteroLibraryPane({
                           </span>
                         ) : (
                           <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)]">
-                            无 PDF
+                            {tr("无 PDF", "No PDF")}
                           </span>
                         )}
                         {item.annotationCount > 0 && (
@@ -917,7 +934,7 @@ export function ZoteroLibraryPane({
                         )}
                         {item.pendingWritesCount > 0 && (
                           <span className="ml-auto rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-[var(--amber,#f59e0b)]">
-                            待写 {item.pendingWritesCount}
+                            {tr("待写 {n}", "Pending {n}", { n: item.pendingWritesCount })}
                           </span>
                         )}
                       </div>

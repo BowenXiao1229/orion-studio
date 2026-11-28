@@ -9,7 +9,9 @@ import {
 } from "react";
 import { AtSign, BookOpen, FlaskConical, X } from "lucide-react";
 import type { LabLog, LabMentionRef, LabSop } from "../../types/orion";
+import { useI18n } from "../I18nContext";
 import { FloatingToolbar } from "../Motion";
+import { formatSopGroupName } from "./SopEditorView";
 
 export interface LabMentionCandidate {
   kind: "log" | "sop";
@@ -36,12 +38,12 @@ interface LabMentionTextareaProps {
   onClickMention?: (ref: LabMentionRef) => void;
 }
 
-const LOG_STATUS_SHORT: Record<string, string> = {
-  planned: "计划",
-  running: "进行中",
-  completed: "已完成",
-  failed: "异常",
-  archived: "归档",
+const LOG_STATUS_SHORT: Record<string, { zh: string; en: string }> = {
+  planned: { zh: "计划", en: "Planned" },
+  running: { zh: "进行中", en: "Running" },
+  completed: { zh: "已完成", en: "Done" },
+  failed: { zh: "异常", en: "Issue" },
+  archived: { zh: "归档", en: "Archived" },
 };
 
 interface ActiveMentionTrigger {
@@ -79,13 +81,20 @@ export function LabMentionTextarea({
   todayLogs,
   recentLogs,
   sops,
-  placeholder = "记录今日实验进展，输入 @ 直接关联今日实验或 SOP...",
+  placeholder,
   rows = 3,
   disabled = false,
   textareaRef,
   onSubmitShortcut,
   onClickMention,
 }: LabMentionTextareaProps) {
+  const { isEn, tr, fmtDate } = useI18n();
+  const resolvedPlaceholder =
+    placeholder ??
+    tr(
+      "记录今日实验进展，输入 @ 直接关联今日实验或 SOP...",
+      "Log today's lab progress — type @ to reference an experiment or SOP...",
+    );
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const inputRef = textareaRef ?? internalRef;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -98,6 +107,10 @@ export function LabMentionTextarea({
   const candidates = useMemo<LabMentionCandidate[]>(() => {
     const q = trigger?.query.trim().toLowerCase() ?? "";
     const out: LabMentionCandidate[] = [];
+    const statusBadge = (st: string) => {
+      const entry = LOG_STATUS_SHORT[st];
+      return entry ? (isEn ? entry.en : entry.zh) : st;
+    };
 
     for (const log of todayLogs) {
       const hay = `${log.title} ${log.researchLine} ${log.sopTitle ?? ""}`.toLowerCase();
@@ -108,8 +121,11 @@ export function LabMentionTextarea({
           kind: "log",
           id: log.id,
           title: log.title,
-          subtitle: total > 0 ? `步骤 ${done}/${total}` : log.researchLine || log.date,
-          badge: LOG_STATUS_SHORT[log.status] ?? log.status,
+          subtitle:
+            total > 0
+              ? tr("步骤 {done}/{total}", "Steps {done}/{total}", { done, total })
+              : log.researchLine || fmtDate(log.date),
+          badge: statusBadge(log.status),
           group: "today_log",
         });
       }
@@ -119,14 +135,15 @@ export function LabMentionTextarea({
     const maxSops = q ? 10 : 6;
     for (const sop of sops) {
       if (sopCount >= maxSops) break;
-      const hay = `${sop.title} ${sop.groupName} ${sop.tags.join(" ")}`.toLowerCase();
+      const displayGroup = sop.groupName ? formatSopGroupName(sop.groupName, isEn) : "";
+      const hay = `${sop.title} ${sop.groupName} ${displayGroup} ${sop.tags.join(" ")}`.toLowerCase();
       if (!q || hay.includes(q)) {
         out.push({
           kind: "sop",
           id: sop.id,
           title: sop.title,
-          subtitle: sop.groupName || (sop.category === "wet" ? "湿实验" : "干实验"),
-          badge: sop.category === "wet" ? "湿实验" : "干实验",
+          subtitle: displayGroup || (sop.category === "wet" ? tr("湿实验", "Wet Lab") : tr("干实验", "Dry Lab")),
+          badge: sop.category === "wet" ? tr("湿实验", "Wet Lab") : tr("干实验", "Dry Lab"),
           group: "sop",
         });
         sopCount += 1;
@@ -145,8 +162,8 @@ export function LabMentionTextarea({
             kind: "log",
             id: log.id,
             title: log.title,
-            subtitle: log.date,
-            badge: LOG_STATUS_SHORT[log.status] ?? log.status,
+            subtitle: fmtDate(log.date),
+            badge: statusBadge(log.status),
             group: "recent_log",
           });
           recentCount += 1;
@@ -155,7 +172,7 @@ export function LabMentionTextarea({
     }
 
     return out;
-  }, [trigger, todayLogs, recentLogs, todayLogIds, sops]);
+  }, [trigger, todayLogs, recentLogs, todayLogIds, sops, isEn, tr, fmtDate]);
 
   const popupOpen = Boolean(trigger) && !disabled;
 
@@ -261,9 +278,9 @@ export function LabMentionTextarea({
       items: Array<{ candidate: LabMentionCandidate; flatIndex: number }>;
     }> = [];
     const labels: Record<LabMentionCandidate["group"], string> = {
-      today_log: "今日实验",
-      sop: "SOP 协议",
-      recent_log: "近期实验",
+      today_log: tr("今日实验", "Today's Experiments"),
+      sop: tr("SOP 协议", "SOP Protocols"),
+      recent_log: tr("近期实验", "Recent Experiments"),
     };
 
     candidates.forEach((candidate, flatIndex) => {
@@ -275,7 +292,7 @@ export function LabMentionTextarea({
       sec.items.push({ candidate, flatIndex });
     });
     return sections;
-  }, [candidates]);
+  }, [candidates, tr]);
 
   return (
     <div ref={containerRef} className="relative">
@@ -284,7 +301,7 @@ export function LabMentionTextarea({
         rows={rows}
         disabled={disabled}
         value={value}
-        placeholder={placeholder}
+        placeholder={resolvedPlaceholder}
         onChange={(e) => {
           const next = e.target.value;
           onChange(next);
@@ -319,7 +336,7 @@ export function LabMentionTextarea({
         {grouped.length === 0 ? (
           <div className="flex items-center gap-2 px-3 py-3 text-xs text-[var(--text-muted)]">
             <AtSign className="h-3.5 w-3.5 opacity-60" />
-            <span>未找到匹配的实验或 SOP</span>
+            <span>{tr("未找到匹配的实验或 SOP", "No matching experiments or SOPs")}</span>
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -397,7 +414,8 @@ export function LabMentionTextarea({
               </button>
               <button
                 type="button"
-                aria-label="移除引用"
+                aria-label={tr("移除引用", "Remove mention")}
+                title={tr("移除引用", "Remove mention")}
                 onClick={() => removeMention(m)}
                 className="ml-0.5 rounded-full p-0.5 opacity-70 transition-opacity hover:opacity-100"
               >

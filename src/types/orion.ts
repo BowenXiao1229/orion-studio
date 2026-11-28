@@ -319,6 +319,9 @@ export interface CitationExportResponse {
 // ============================================================
 // Shared & Dashboard
 // ============================================================
+export type AppLocale = "zh-CN" | "en";
+export type LanguagePref = "auto" | AppLocale;
+
 export interface AppSettings {
   theme: "dark" | "light" | "system";
   zoteroDir: string;
@@ -346,6 +349,7 @@ export interface AppSettings {
   customApiModel: string;
   customApiSavedModels: string[];
   navOrder?: string[];
+  language?: LanguagePref;
 }
 
 export interface ResearchLineStat {

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import type {
   AiProviderStatus,
+  AppLocale,
   AppSettings,
   CodexUsage,
   DashboardOverview,
@@ -58,11 +59,11 @@ import {
   type PageProps,
   cn,
   daysUntil,
-  formatSlashDate,
   getErrorMessage,
 } from "../components/SharedUi";
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
+import { useI18n } from "../components/I18nContext";
 import {
   AnimatedNumber,
   AnimatedProgressBar,
@@ -73,21 +74,30 @@ import {
 } from "../components/Motion";
 import { useToast } from "../components/ToastContext";
 
-function formatTodayCn(): string {
+function formatTodayLabel(locale: AppLocale): string {
   const now = new Date();
+  if (locale === "en") {
+    const dateStr = new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(now);
+    const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(now);
+    return `${dateStr} · ${weekday}`;
+  }
   const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
   return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 · ${weekdays[now.getDay()]}`;
 }
 
 const LOG_STATUS_META: Record<
   LabLogStatus,
-  { label: string; variant: "accent" | "emerald" | "danger" | "amber" | "muted" }
+  { zh: string; en: string; variant: "accent" | "emerald" | "danger" | "amber" | "muted" }
 > = {
-  planned: { label: "待开始", variant: "muted" },
-  running: { label: "进行中", variant: "accent" },
-  completed: { label: "已完成", variant: "emerald" },
-  failed: { label: "异常", variant: "danger" },
-  archived: { label: "已归档", variant: "muted" },
+  planned: { zh: "待开始", en: "Planned", variant: "muted" },
+  running: { zh: "进行中", en: "Running", variant: "accent" },
+  completed: { zh: "已完成", en: "Completed", variant: "emerald" },
+  failed: { zh: "异常", en: "Failed", variant: "danger" },
+  archived: { zh: "已归档", en: "Archived", variant: "muted" },
 };
 
 const EVENT_TYPE_COLOR: Record<TimelineEventType, string> = {
@@ -97,15 +107,19 @@ const EVENT_TYPE_COLOR: Record<TimelineEventType, string> = {
   meeting: "var(--accent)",
 };
 
-const EVENT_TYPE_LABEL: Record<TimelineEventType, string> = {
-  milestone: "里程碑",
-  submission: "投稿目标",
-  deadline: "截止日",
-  meeting: "组会节点",
+const EVENT_TYPE_LABEL: Record<TimelineEventType, { zh: string; en: string }> = {
+  milestone: { zh: "里程碑", en: "Milestone" },
+  submission: { zh: "投稿目标", en: "Submission" },
+  deadline: { zh: "截止日", en: "Deadline" },
+  meeting: { zh: "组会节点", en: "Meeting" },
 };
 
 export default function DashboardPage({ onNavigate }: PageProps) {
   const toast = useToast();
+  const { tr, locale, isEn, fmtDate } = useI18n();
+  const trRef = useRef(tr);
+  trRef.current = tr;
+
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
 
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
@@ -129,7 +143,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
   const [quickLine, setQuickLine] = useState("");
   const [quickSaving, setQuickSaving] = useState(false);
 
-  // Codex Research Briefing streaming state
+  // Research Briefing streaming state
   const [briefRunning, setBriefRunning] = useState(false);
   const [briefRunId, setBriefRunId] = useState<string | null>(null);
   const [briefSessionKey, setBriefSessionKey] = useState<string | null>(null);
@@ -144,7 +158,12 @@ export default function DashboardPage({ onNavigate }: PageProps) {
   const loadAll = useCallback(async (silent = false) => {
     if (!isTauriRuntime()) {
       setLoading(false);
-      setLoadError("当前处于浏览器预览模式，请通过 Orion Studio 桌面端运行以加载本地数据。");
+      setLoadError(
+        trRef.current(
+          "当前处于浏览器预览模式，请通过 Orion Studio 桌面端运行以加载本地数据。",
+          "Browser preview mode. Run the Orion Studio desktop app to load local data.",
+        ),
+      );
       return;
     }
     if (!silent) setLoading(true);
@@ -199,7 +218,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     };
   }, [loadAll]);
 
-  // Codex event streaming subscription for the dashboard briefing
+  // AI event streaming subscription for the dashboard briefing
   useEffect(() => {
     let unlistenEvent: (() => void) | undefined;
     let unlistenDone: (() => void) | undefined;
@@ -215,16 +234,25 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     Promise.all([
       listenCodexEvent((ev) => {
         if (!matchesActiveRun(ev.runId, ev.sessionKey)) return;
+        const t = trRef.current;
         if (ev.kind === "status" && ev.status) {
           setBriefStatusText(ev.status);
         } else if (ev.kind === "thinking") {
           setBriefStatusText(
-            ev.text ? `思考：${ev.text.slice(0, 60)}` : "AI 正在分析进展...",
+            ev.text
+              ? t("思考：{text}", "Thinking: {text}", { text: ev.text.slice(0, 60) })
+              : t("AI 正在分析进展...", "AI is analyzing your progress..."),
           );
         } else if (ev.kind === "tool_start") {
-          setBriefStatusText(`调用工具：${ev.toolName || "检索"}...`);
+          setBriefStatusText(
+            t("调用工具：{tool}...", "Running tool: {tool}...", {
+              tool: ev.toolName || t("检索", "search"),
+            }),
+          );
         } else if (ev.kind === "tool_end") {
-          setBriefStatusText("工具调用完成，正在汇总简报...");
+          setBriefStatusText(
+            t("工具调用完成，正在汇总简报...", "Tool complete. Summarizing briefing..."),
+          );
         } else if (ev.kind === "message_delta" && ev.text) {
           setBriefMarkdown((prev) => prev + ev.text);
         } else if (ev.kind === "message" && ev.text) {
@@ -242,7 +270,11 @@ export default function DashboardPage({ onNavigate }: PageProps) {
           setBriefUsage(payload.usage);
         }
         setBriefRunning(false);
-        setBriefStatusText(`已完成（${(payload.durationMs / 1000).toFixed(1)}s）`);
+        setBriefStatusText(
+          trRef.current("已完成（{sec}s）", "Done ({sec}s)", {
+            sec: (payload.durationMs / 1000).toFixed(1),
+          }),
+        );
         setBriefRunId(null);
         briefRunIdRef.current = null;
       }),
@@ -252,9 +284,11 @@ export default function DashboardPage({ onNavigate }: PageProps) {
         setBriefRunId(null);
         briefRunIdRef.current = null;
         if (payload.cancelled) {
-          setBriefStatusText("已停止生成");
+          setBriefStatusText(trRef.current("已停止生成", "Generation stopped"));
         } else {
-          setBriefError(payload.message || "简报生成失败");
+          setBriefError(
+            payload.message || trRef.current("简报生成失败", "Failed to generate briefing"),
+          );
           setBriefStatusText("");
         }
       }),
@@ -299,9 +333,9 @@ export default function DashboardPage({ onNavigate }: PageProps) {
       setSettings(next);
       setEditingProfile(false);
       window.dispatchEvent(new Event("orion:settings-updated"));
-      toast.success("已更新个人署名");
+      toast.success(tr("已更新个人署名", "Profile updated"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "更新失败");
+      toast.error(getErrorMessage(err), tr("更新失败", "Update failed"));
     } finally {
       setSavingProfile(false);
     }
@@ -318,14 +352,14 @@ export default function DashboardPage({ onNavigate }: PageProps) {
         researchLine: quickLine.trim(),
         status: "inbox",
         priority: "medium",
-        source: "总看板快记",
+        source: tr("总看板快记", "Dashboard Quick Capture"),
       });
       setQuickText("");
-      toast.success("已存入 Idea 灵感库");
+      toast.success(tr("已存入 Idea 灵感库", "Saved to Ideas"));
       window.dispatchEvent(new CustomEvent("orion:idea-created", { detail: created }));
       void loadAll(true);
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存失败");
+      toast.error(getErrorMessage(err), tr("保存失败", "Save failed"));
     } finally {
       setQuickSaving(false);
     }
@@ -333,7 +367,7 @@ export default function DashboardPage({ onNavigate }: PageProps) {
 
   const handleGenerateBrief = async () => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以调用 AI 引擎");
+      toast.warning(tr("请在桌面端运行以调用 AI 引擎", "Run the desktop app to use the AI engine"));
       return;
     }
     const sessionKey = `dashboard:brief:${Date.now()}`;
@@ -343,7 +377,11 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     setBriefError(null);
     setBriefUsage(null);
     setBriefStatusText(
-      activeModel ? `正在调用 ${activeModel} 生成简报...` : "正在启动 AI 引擎...",
+      activeModel
+        ? tr("正在调用 {model} 生成简报...", "Generating briefing with {model}...", {
+            model: activeModel,
+          })
+        : tr("正在启动 AI 引擎...", "Starting AI engine..."),
     );
     setBriefRunning(true);
 
@@ -351,36 +389,57 @@ export default function DashboardPage({ onNavigate }: PageProps) {
       overview && overview.upcomingDeadlines.length > 0
         ? overview.upcomingDeadlines
             .slice(0, 6)
-            .map(
-              (ev) =>
-                `- [${EVENT_TYPE_LABEL[ev.eventType]}] ${ev.title}（${ev.targetDate}，距今 ${daysUntil(ev.targetDate)} 天，进度 ${ev.progress}%）`,
-            )
+            .map((ev) => {
+              const typeLabel = EVENT_TYPE_LABEL[ev.eventType]?.[isEn ? "en" : "zh"] ?? ev.eventType;
+              return isEn
+                ? `- [${typeLabel}] ${ev.title} (${ev.targetDate}, ${daysUntil(ev.targetDate)}d left, ${ev.progress}% done)`
+                : `- [${typeLabel}] ${ev.title}（${ev.targetDate}，距今 ${daysUntil(ev.targetDate)} 天，进度 ${ev.progress}%）`;
+            })
             .join("\n")
-        : "（暂无近期 30 天节点）";
+        : tr("（暂无近期 30 天节点）", "(No deadlines in the next 30 days)");
 
     const papersSummary =
       overview && overview.recentPapers.length > 0
         ? overview.recentPapers
             .slice(0, 5)
-            .map(
-              (p) =>
-                `- ${p.title}（${p.venue || "预印本"} ${p.year ?? ""}，相关度 ${p.relevanceScore}%，匹配：${p.matchedTopics.join("/") || "综合"}）`,
+            .map((p) =>
+              isEn
+                ? `- ${p.title} (${p.venue || "Preprint"} ${p.year ?? ""}, match ${p.relevanceScore}%, topics: ${p.matchedTopics.join("/") || "General"})`
+                : `- ${p.title}（${p.venue || "预印本"} ${p.year ?? ""}，相关度 ${p.relevanceScore}%，匹配：${p.matchedTopics.join("/") || "综合"}）`,
             )
             .join("\n")
-        : "（暂无近期论文）";
+        : tr("（暂无近期论文）", "(No recent papers)");
 
     const logsSummary =
       overview && overview.recentLogs.length > 0
         ? overview.recentLogs
             .slice(0, 4)
-            .map((l) => `- ${l.date} ${l.title}（状态：${LOG_STATUS_META[l.status]?.label ?? l.status}）`)
+            .map((l) => {
+              const stLabel = LOG_STATUS_META[l.status]?.[isEn ? "en" : "zh"] ?? l.status;
+              return isEn
+                ? `- ${l.date} ${l.title} (status: ${stLabel})`
+                : `- ${l.date} ${l.title}（状态：${stLabel}）`;
+            })
             .join("\n")
-        : "（暂无近期实验记录）";
+        : tr("（暂无近期实验记录）", "(No recent lab logs)");
 
-    const ownerName = settings?.userName?.trim()
-      ? `（服务对象：${settings.userName.trim()}）`
-      : "";
-    const prompt = `你是我的科研助理（Orion Studio${ownerName}）。请根据以下今日科研工作台实时快照，用简体中文输出一份精炼、可直接执行的「今日科研简报」（使用 Markdown，分 3 个小节：1. 紧急节点与推进建议；2. 值得优先精读的文献与切入点；3. 今日行动清单 Top 3，总字数控制在 350 字以内，不要客套话）：
+    const ownerTrimmed = settings?.userName?.trim() || "";
+    const prompt = isEn
+      ? `You are my research assistant in Orion Studio${ownerTrimmed ? ` (for ${ownerTrimmed})` : ""}. Based on today's workspace snapshot below, write a concise, actionable "Daily Research Briefing" in English Markdown with 3 sections: 1. Urgent Milestones & Next Steps; 2. Priority Papers to Read & Angles; 3. Top 3 Actions Today. Keep it under 220 words with no filler:
+
+- Tracked scholars: ${overview?.scholarCount ?? 0}, unread papers: ${overview?.unreadPaperCount ?? 0}
+- Inbox ideas: ${overview?.ideaInboxCount ?? 0} / ${overview?.ideaTotalCount ?? 0} total
+- Active lab SOPs: ${overview?.activeSopCount ?? 0}, Zotero pending writes: ${overview?.zoteroPendingWritesCount ?? 0}
+
+[Next 30 Days Milestones]
+${deadlinesSummary}
+
+[Recent Topic-Relevant Papers]
+${papersSummary}
+
+[Recent Lab Logs]
+${logsSummary}`
+      : `你是我的科研助理（Orion Studio${ownerTrimmed ? `（服务对象：${ownerTrimmed}）` : ""}）。请根据以下今日科研工作台实时快照，用简体中文输出一份精炼、可直接执行的「今日科研简报」（使用 Markdown，分 3 个小节：1. 紧急节点与推进建议；2. 值得优先精读的文献与切入点；3. 今日行动清单 Top 3，总字数控制在 350 字以内，不要客套话）：
 
 - 追踪学者数：${overview?.scholarCount ?? 0}，未读新论文：${overview?.unreadPaperCount ?? 0}
 - 待处理 Idea：${overview?.ideaInboxCount ?? 0} / 总计 ${overview?.ideaTotalCount ?? 0}
@@ -405,7 +464,7 @@ ${logsSummary}`;
       });
       setBriefRunId(handle.runId);
       briefRunIdRef.current = handle.runId;
-      setBriefStatusText("正在生成简报...");
+      setBriefStatusText(tr("正在生成简报...", "Generating briefing..."));
     } catch (err) {
       setBriefRunning(false);
       setBriefError(getErrorMessage(err));
@@ -418,7 +477,7 @@ ${logsSummary}`;
     try {
       await codexCancel(briefRunId);
     } catch (err) {
-      toast.error(getErrorMessage(err), "取消失败");
+      toast.error(getErrorMessage(err), tr("取消失败", "Cancel failed"));
     }
   };
 
@@ -471,7 +530,7 @@ ${logsSummary}`;
         },
         yAxis: {
           type: "category",
-          data: stats.map((s) => s.name || "未分类"),
+          data: stats.map((s) => s.name || tr("未分类", "Uncategorized")),
           axisLabel: {
             color: textColor,
             fontSize: 11.5,
@@ -483,7 +542,7 @@ ${logsSummary}`;
         },
         series: [
           {
-            name: "Idea",
+            name: tr("Idea", "Ideas"),
             type: "bar",
             stack: "total",
             barMaxWidth: 16,
@@ -491,7 +550,7 @@ ${logsSummary}`;
             data: stats.map((s) => s.ideas),
           },
           {
-            name: "时间节点",
+            name: tr("时间节点", "Timeline"),
             type: "bar",
             stack: "total",
             barMaxWidth: 16,
@@ -499,7 +558,7 @@ ${logsSummary}`;
             data: stats.map((s) => s.events),
           },
           {
-            name: "实验记录",
+            name: tr("实验记录", "Lab Logs"),
             type: "bar",
             stack: "total",
             barMaxWidth: 16,
@@ -509,7 +568,7 @@ ${logsSummary}`;
         ],
       };
     },
-    [overview?.researchLineStats],
+    [overview?.researchLineStats, locale, tr],
   );
 
   const pendingWritesCount =
@@ -533,7 +592,7 @@ ${logsSummary}`;
                 type="text"
                 value={nameDraft}
                 onChange={(e) => setNameDraft(e.target.value)}
-                placeholder="输入您的名字或称呼..."
+                placeholder={tr("输入您的名字或称呼...", "Your name...")}
                 autoFocus
                 className="orion-input h-8 w-44 px-2.5 text-[13px] font-medium"
               />
@@ -541,7 +600,7 @@ ${logsSummary}`;
                 type="text"
                 value={affiliationDraft}
                 onChange={(e) => setAffiliationDraft(e.target.value)}
-                placeholder="所属机构 / 课题组（可选）"
+                placeholder={tr("所属机构 / 课题组（可选）", "Affiliation / Lab (optional)")}
                 className="orion-input h-8 w-52 px-2.5 text-[12.5px]"
               />
               <button
@@ -554,11 +613,12 @@ ${logsSummary}`;
                 ) : (
                   <Check className="h-3.5 w-3.5" />
                 )}
-                保存
+                {tr("保存", "Save")}
               </button>
               <button
                 type="button"
                 onClick={() => setEditingProfile(false)}
+                aria-label={tr("取消", "Cancel")}
                 className="orion-btn-ghost h-8 px-2 text-[12px]"
               >
                 <X className="h-3.5 w-3.5" />
@@ -575,11 +635,15 @@ ${logsSummary}`;
               <button
                 type="button"
                 onClick={openProfileEdit}
-                title={trimmedName ? "修改用户名与机构" : "设置您的用户名"}
+                title={
+                  trimmedName
+                    ? tr("修改用户名与机构", "Edit name & affiliation")
+                    : tr("设置您的用户名", "Set your name")
+                }
                 className="orion-btn-ghost inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11.5px]"
               >
                 <Edit3 className="h-3.5 w-3.5" />
-                {!trimmedName && <span>自定义署名</span>}
+                {!trimmedName && <span>{tr("自定义署名", "Set Profile")}</span>}
               </button>
               {trimmedAffiliation && (
                 <Badge variant="muted" size="xs">
@@ -587,12 +651,12 @@ ${logsSummary}`;
                 </Badge>
               )}
               <span className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                {formatTodayCn()}
+                {formatTodayLabel(locale)}
               </span>
             </div>
           )}
 
-          {/* Live Zotero + Codex Status Pills + Direct Model Switcher */}
+          {/* Live Zotero + AI Status Pills + Direct Model Switcher */}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Badge
               variant={
@@ -605,19 +669,26 @@ ${logsSummary}`;
               size="sm"
               dot
               onClick={() => onNavigate(zoteroStatus?.dbExists ? "zotero" : "settings")}
-              title="点击进入 Zotero 伴读或检查配置"
+              title={tr("点击进入 Zotero 伴读或检查配置", "Open Zotero Reader or check settings")}
             >
               {zoteroStatus ? (
                 zoteroStatus.dbExists ? (
-                  <>
-                    Zotero 已连接 · <AnimatedNumber value={zoteroStatus.totalItems} /> 篇
-                    {zoteroStatus.zoteroRunning ? "（运行中）" : ""}
-                  </>
+                  isEn ? (
+                    <>
+                      Zotero · <AnimatedNumber value={zoteroStatus.totalItems} /> items
+                      {zoteroStatus.zoteroRunning ? " (Running)" : ""}
+                    </>
+                  ) : (
+                    <>
+                      Zotero 已连接 · <AnimatedNumber value={zoteroStatus.totalItems} /> 篇
+                      {zoteroStatus.zoteroRunning ? "（运行中）" : ""}
+                    </>
+                  )
                 ) : (
-                  "Zotero 数据库未就绪"
+                  tr("Zotero 数据库未就绪", "Zotero DB not ready")
                 )
               ) : (
-                "正在检测 Zotero..."
+                tr("正在检测 Zotero...", "Checking Zotero...")
               )}
             </Badge>
 
@@ -626,10 +697,14 @@ ${logsSummary}`;
                 variant="amber"
                 size="sm"
                 onClick={() => onNavigate("settings")}
-                title="点击前往设置页一键同步回写 Zotero"
+                title={tr(
+                  "点击前往设置页一键同步回写 Zotero",
+                  "Open Settings to sync pending Zotero writes",
+                )}
               >
                 <UploadCloud className="h-3 w-3" />
-                Zotero 待同步回写 <AnimatedNumber value={pendingWritesCount} />
+                {tr("Zotero 待同步回写", "Zotero pending writes")}{" "}
+                <AnimatedNumber value={pendingWritesCount} />
               </Badge>
             )}
 
@@ -640,12 +715,20 @@ ${logsSummary}`;
                   size="sm"
                   dot
                   onClick={() => onNavigate("settings")}
-                  title={aiStatus.summary || "点击前往设置中心配置自定义 OpenAI 兼容 API"}
+                  title={
+                    aiStatus.summary ||
+                    tr(
+                      "点击前往设置中心配置自定义 OpenAI 兼容 API",
+                      "Open Settings to configure custom OpenAI-compatible API",
+                    )
+                  }
                 >
                   <Globe className="h-3 w-3" />
                   {aiStatus.ready
-                    ? `自定义 API · ${aiStatus.activeModel || "已就绪"}`
-                    : "自定义 API 待配置 · 点击设置"}
+                    ? tr("自定义 API · {model}", "Custom API · {model}", {
+                        model: aiStatus.activeModel || tr("已就绪", "Ready"),
+                      })
+                    : tr("自定义 API 待配置 · 点击设置", "Custom API not set · Configure")}
                 </Badge>
               ) : (
                 <Badge
@@ -661,8 +744,12 @@ ${logsSummary}`;
                   }}
                   title={
                     aiStatus.ready
-                      ? aiStatus.summary || "点击管理 GPT / Codex 设置"
-                      : `${aiStatus.summary || "未登录"}（点击立即登录或切换自定义 API）`
+                      ? aiStatus.summary || tr("点击管理 GPT / Codex 设置", "Manage GPT / Codex settings")
+                      : tr(
+                          "{summary}（点击立即登录或切换自定义 API）",
+                          "{summary} (Click to sign in or switch to Custom API)",
+                          { summary: aiStatus.summary || tr("未登录", "Not signed in") },
+                        )
                   }
                 >
                   {aiStatus.ready ? (
@@ -671,16 +758,16 @@ ${logsSummary}`;
                     <LogIn className="h-3 w-3" />
                   )}
                   {aiStatus.ready
-                    ? `GPT / Codex 已就绪${aiStatus.codex.authMode === "chatgpt" ? " (ChatGPT)" : ""}`
+                    ? `${tr("GPT / Codex 已就绪", "GPT / Codex Ready")}${aiStatus.codex.authMode === "chatgpt" ? " (ChatGPT)" : ""}`
                     : aiStatus.codex.binaryExists
-                      ? "GPT 未登录 · 点击登录"
-                      : "未安装 Codex · 点击配置"}
+                      ? tr("GPT 未登录 · 点击登录", "GPT not signed in · Sign in")
+                      : tr("未安装 Codex · 点击配置", "Codex not installed · Setup")}
                 </Badge>
               )
             ) : (
               <Badge variant="muted" size="sm" dot onClick={() => onNavigate("settings")}>
                 <Terminal className="h-3 w-3" />
-                正在检测 AI 引擎...
+                {tr("正在检测 AI 引擎...", "Checking AI engine...")}
               </Badge>
             )}
 
@@ -688,10 +775,18 @@ ${logsSummary}`;
               variant="accent"
               size="sm"
               onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
-              title="管理研究线与课题关键词"
+              title={tr("管理研究线与课题关键词", "Manage research lines & keywords")}
             >
               <GitBranch className="h-3 w-3" />
-              研究线 <AnimatedNumber value={topics.length} /> 条
+              {isEn ? (
+                <>
+                  Research Lines · <AnimatedNumber value={topics.length} />
+                </>
+              ) : (
+                <>
+                  研究线 <AnimatedNumber value={topics.length} /> 条
+                </>
+              )}
             </Badge>
 
             <AiModelSelector
@@ -699,7 +794,9 @@ ${logsSummary}`;
               value={activeModel || aiStatus?.activeModel || ""}
               onChange={(model) => {
                 setActiveModel(model);
-                toast.info(`已切换默认模型为 ${model}`);
+                toast.info(
+                  tr("已切换默认模型为 {model}", "Default model set to {model}", { model }),
+                );
               }}
               persistSelection
               onOpenSettings={() => onNavigate("settings")}
@@ -715,7 +812,7 @@ ${logsSummary}`;
             className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
           >
             <Lightbulb className="h-3.5 w-3.5" />
-            快速记 Idea
+            {tr("快速记 Idea", "Quick Idea")}
           </button>
           <button
             type="button"
@@ -723,7 +820,7 @@ ${logsSummary}`;
             className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
           >
             <BookOpen className="h-3.5 w-3.5" />
-            打开 Zotero 伴读
+            {tr("打开 Zotero 伴读", "Zotero Reader")}
           </button>
           <button
             type="button"
@@ -736,13 +833,14 @@ ${logsSummary}`;
             ) : (
               <Sparkles className="h-3.5 w-3.5" />
             )}
-            科研简报
+            {tr("科研简报", "Briefing")}
           </button>
           <button
             type="button"
             onClick={() => void loadAll()}
             className="orion-btn-ghost p-2"
-            title="刷新总看板"
+            title={tr("刷新总看板", "Refresh Dashboard")}
+            aria-label={tr("刷新总看板", "Refresh Dashboard")}
           >
             <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
           </button>
@@ -783,7 +881,7 @@ ${logsSummary}`;
               <Radar className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
             </div>
             <div className="mt-2.5 text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-              追踪学者数
+              {tr("追踪学者数", "Tracked Scholars")}
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
               PubMed + OpenAlex + AI
@@ -809,10 +907,10 @@ ${logsSummary}`;
               <BookOpen className="h-4 w-4" style={{ color: "var(--amber)" }} />
             </div>
             <div className="mt-2.5 text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-              未读新论文
+              {tr("未读新论文", "Unread Papers")}
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-              近期学者与课题动态
+              {tr("近期学者与课题动态", "Recent scholar & topic updates")}
             </div>
           </button>
         </StaggerItem>
@@ -835,10 +933,18 @@ ${logsSummary}`;
               <Lightbulb className="h-4 w-4" style={{ color: "var(--accent)" }} />
             </div>
             <div className="mt-2.5 text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-              待处理 Idea
+              {tr("待处理 Idea", "Inbox Ideas")}
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-              累计 <AnimatedNumber value={overview?.ideaTotalCount ?? 0} /> 条灵感记录
+              {isEn ? (
+                <>
+                  <AnimatedNumber value={overview?.ideaTotalCount ?? 0} /> total ideas
+                </>
+              ) : (
+                <>
+                  累计 <AnimatedNumber value={overview?.ideaTotalCount ?? 0} /> 条灵感记录
+                </>
+              )}
             </div>
           </button>
         </StaggerItem>
@@ -871,19 +977,25 @@ ${logsSummary}`;
                   <AnimatedNumber value={nearestDays !== null ? Math.abs(nearestDays) : 0} />
                 </span>
                 <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  {nearestDays === null ? "节点" : nearestDays < 0 ? "天逾期" : "天"}
+                  {nearestDays === null
+                    ? tr("节点", "none")
+                    : nearestDays < 0
+                      ? tr("天逾期", "d overdue")
+                      : tr("天", "d")}
                 </span>
               </div>
               <CalendarClock className="h-4 w-4" style={{ color: "var(--accent)" }} />
             </div>
             <div className="mt-2.5 text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-              近期节点倒计时
+              {tr("近期节点倒计时", "Next Deadline")}
             </div>
             <div
               className="mt-0.5 w-full truncate text-[11.5px]"
               style={{ color: "var(--text-muted)" }}
             >
-              {nearestDeadline ? nearestDeadline.title : "未来 30 天暂无截止节点"}
+              {nearestDeadline
+                ? nearestDeadline.title
+                : tr("未来 30 天暂无截止节点", "No deadlines in next 30 days")}
             </div>
           </button>
         </StaggerItem>
@@ -910,19 +1022,29 @@ ${logsSummary}`;
               </div>
               {pendingWritesCount > 0 ? (
                 <Badge variant="amber" size="xs">
-                  回写 <AnimatedNumber value={pendingWritesCount} />
+                  {tr("回写", "Sync")} <AnimatedNumber value={pendingWritesCount} />
                 </Badge>
               ) : (
                 <FlaskConical className="h-4 w-4" style={{ color: "var(--emerald)" }} />
               )}
             </div>
             <div className="mt-2.5 text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-              实验中心 / SOP
+              {tr("实验中心 / SOP", "Lab Center / SOP")}
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
               {pendingWritesCount > 0 ? (
+                isEn ? (
+                  <>
+                    <AnimatedNumber value={pendingWritesCount} /> Zotero writes pending
+                  </>
+                ) : (
+                  <>
+                    另有 <AnimatedNumber value={pendingWritesCount} /> 条 Zotero 待回写
+                  </>
+                )
+              ) : isEn ? (
                 <>
-                  另有 <AnimatedNumber value={pendingWritesCount} /> 条 Zotero 待回写
+                  <AnimatedNumber value={overview?.recentLogs.length ?? 0} /> recent lab logs
                 </>
               ) : (
                 <>
@@ -943,10 +1065,16 @@ ${logsSummary}`;
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  近期触及课题文献
+                  {tr("近期触及课题文献", "Topic-Relevant Papers")}
                 </h2>
                 <Badge variant="amber" size="xs">
-                  <AnimatedNumber value={overview?.recentPapers.length ?? 0} /> 篇
+                  {isEn ? (
+                    <AnimatedNumber value={overview?.recentPapers.length ?? 0} />
+                  ) : (
+                    <>
+                      <AnimatedNumber value={overview?.recentPapers.length ?? 0} /> 篇
+                    </>
+                  )}
                 </Badge>
               </div>
               <button
@@ -955,7 +1083,7 @@ ${logsSummary}`;
                 className="inline-flex items-center gap-1 text-[12px] font-medium transition-opacity hover:opacity-80"
                 style={{ color: "var(--accent)" }}
               >
-                全部动态
+                {tr("全部动态", "View All")}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -964,14 +1092,14 @@ ${logsSummary}`;
               <EmptyState
                 compact
                 icon={<Radar className="h-5 w-5" />}
-                title="暂无近期学者文献"
+                title={tr("暂无近期学者文献", "No recent scholar papers")}
                 action={
                   <button
                     type="button"
                     onClick={() => onNavigate("scholars")}
                     className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
                   >
-                    前往学者追踪
+                    {tr("前往学者追踪", "Open Scholars")}
                   </button>
                 }
               />
@@ -1001,7 +1129,8 @@ ${logsSummary}`;
                         size="xs"
                         className="shrink-0 tabular-nums"
                       >
-                        相关 <AnimatedNumber value={Math.round(paper.relevanceScore)} suffix="%" />
+                        {tr("相关", "Match")}{" "}
+                        <AnimatedNumber value={Math.round(paper.relevanceScore)} suffix="%" />
                       </Badge>
                     </div>
                     <div
@@ -1022,7 +1151,7 @@ ${logsSummary}`;
                       ))}
                       {!paper.isRead && (
                         <Badge variant="emerald" size="xs" dot>
-                          未读
+                          {tr("未读", "Unread")}
                         </Badge>
                       )}
                     </div>
@@ -1045,10 +1174,18 @@ ${logsSummary}`;
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  未来 30 天时间轴预览
+                  {tr("未来 30 天时间轴预览", "Next 30 Days Timeline")}
                 </h2>
                 <Badge variant="accent" size="xs">
-                  <AnimatedNumber value={overview?.upcomingDeadlines.length ?? 0} /> 个节点
+                  {isEn ? (
+                    <>
+                      <AnimatedNumber value={overview?.upcomingDeadlines.length ?? 0} /> items
+                    </>
+                  ) : (
+                    <>
+                      <AnimatedNumber value={overview?.upcomingDeadlines.length ?? 0} /> 个节点
+                    </>
+                  )}
                 </Badge>
               </div>
               <button
@@ -1057,7 +1194,7 @@ ${logsSummary}`;
                 className="inline-flex items-center gap-1 text-[12px] font-medium transition-opacity hover:opacity-80"
                 style={{ color: "var(--accent)" }}
               >
-                打开时间轴
+                {tr("打开时间轴", "Open Timeline")}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -1066,14 +1203,14 @@ ${logsSummary}`;
               <EmptyState
                 compact
                 icon={<CalendarClock className="h-5 w-5" />}
-                title="未来 30 天暂无待办节点"
+                title={tr("未来 30 天暂无待办节点", "No upcoming milestones in 30 days")}
                 action={
                   <button
                     type="button"
                     onClick={() => onNavigate("timeline")}
                     className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
                   >
-                    规划节点
+                    {tr("规划节点", "Plan Milestone")}
                   </button>
                 }
               />
@@ -1104,7 +1241,9 @@ ${logsSummary}`;
                             className="flex items-center gap-2 text-[11.5px]"
                             style={{ color: "var(--text-muted)" }}
                           >
-                            <span>{EVENT_TYPE_LABEL[ev.eventType]}</span>
+                            <span>
+                              {EVENT_TYPE_LABEL[ev.eventType]?.[isEn ? "en" : "zh"] ?? ev.eventType}
+                            </span>
                             {ev.venue && <span>· {ev.venue}</span>}
                             {ev.researchLine && <span>· {ev.researchLine}</span>}
                           </div>
@@ -1129,14 +1268,18 @@ ${logsSummary}`;
                           className="tabular-nums text-[12px]"
                           style={{ color: "var(--text-secondary)" }}
                         >
-                          {formatSlashDate(ev.targetDate)}
+                          {fmtDate(ev.targetDate)}
                         </span>
                         <Badge
                           variant={d < 0 ? "danger" : d <= 7 ? "amber" : "accent"}
                           size="xs"
-                          className="min-w-[64px] justify-center tabular-nums"
+                          className="min-w-[68px] justify-center tabular-nums"
                         >
-                          {d < 0 ? `逾期 ${Math.abs(d)} 天` : d === 0 ? "就是今天" : `剩 ${d} 天`}
+                          {d < 0
+                            ? tr("逾期 {n} 天", "{n}d overdue", { n: Math.abs(d) })
+                            : d === 0
+                              ? tr("就是今天", "Today")
+                              : tr("剩 {n} 天", "{n}d left", { n: d })}
                         </Badge>
                       </div>
                     </button>
@@ -1151,10 +1294,16 @@ ${logsSummary}`;
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  研究线分布
+                  {tr("研究线分布", "Research Line Distribution")}
                 </h2>
                 <Badge variant="muted" size="xs">
-                  <AnimatedNumber value={topics.length} /> 条
+                  {isEn ? (
+                    <AnimatedNumber value={topics.length} />
+                  ) : (
+                    <>
+                      <AnimatedNumber value={topics.length} /> 条
+                    </>
+                  )}
                 </Badge>
               </div>
               <button
@@ -1164,7 +1313,7 @@ ${logsSummary}`;
                 style={{ color: "var(--accent)" }}
               >
                 <GitBranch className="h-3.5 w-3.5" />
-                管理研究线
+                {tr("管理研究线", "Manage Lines")}
               </button>
             </div>
 
@@ -1172,14 +1321,14 @@ ${logsSummary}`;
               <EmptyState
                 compact
                 icon={<GitBranch className="h-5 w-5" />}
-                title="暂无研究线统计"
+                title={tr("暂无研究线统计", "No research line data yet")}
                 action={
                   <button
                     type="button"
                     onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
                     className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
                   >
-                    配置研究线
+                    {tr("配置研究线", "Configure Lines")}
                   </button>
                 }
               />
@@ -1202,11 +1351,11 @@ ${logsSummary}`;
               <div className="flex items-center gap-2">
                 <Lightbulb className="h-4 w-4" style={{ color: "var(--accent)" }} />
                 <h2 className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  快速记下 Idea
+                  {tr("快速记下 Idea", "Quick Idea")}
                 </h2>
               </div>
               <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                全局快捷键 Ctrl+I
+                {tr("全局快捷键 Ctrl+I", "Shortcut Ctrl+I")}
               </span>
             </div>
 
@@ -1217,7 +1366,10 @@ ${logsSummary}`;
                   type="text"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
-                  placeholder="一句话记下灵感或假设，回车保存..."
+                  placeholder={tr(
+                    "一句话记下灵感或假设，回车保存...",
+                    "Jot down an idea or hypothesis, press Enter...",
+                  )}
                   className="orion-input flex-1 px-3 py-2 text-[13px]"
                 />
                 <button
@@ -1230,7 +1382,7 @@ ${logsSummary}`;
                   ) : (
                     <Send className="h-3.5 w-3.5" />
                   )}
-                  记下
+                  {tr("记下", "Save")}
                 </button>
               </div>
               <div className="flex items-center gap-2">
@@ -1239,7 +1391,7 @@ ${logsSummary}`;
                   list="dashboard-research-lines"
                   value={quickLine}
                   onChange={(e) => setQuickLine(e.target.value)}
-                  placeholder="研究线（可选）"
+                  placeholder={tr("研究线（可选）", "Research line (optional)")}
                   className="orion-input w-44 px-2.5 py-1 text-[12px]"
                 />
                 <datalist id="dashboard-research-lines">
@@ -1253,7 +1405,7 @@ ${logsSummary}`;
                   className="ml-auto inline-flex items-center gap-1 text-[12px] hover:underline"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  进入 Idea 库
+                  {tr("进入 Idea 库", "Open Ideas")}
                   <ArrowRight className="h-3 w-3" />
                 </button>
               </div>
@@ -1265,10 +1417,16 @@ ${logsSummary}`;
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  最近实验记录
+                  {tr("最近实验记录", "Recent Lab Logs")}
                 </h2>
                 <Badge variant="emerald" size="xs">
-                  <AnimatedNumber value={overview?.recentLogs.length ?? 0} /> 条
+                  {isEn ? (
+                    <AnimatedNumber value={overview?.recentLogs.length ?? 0} />
+                  ) : (
+                    <>
+                      <AnimatedNumber value={overview?.recentLogs.length ?? 0} /> 条
+                    </>
+                  )}
                 </Badge>
               </div>
               <button
@@ -1277,7 +1435,7 @@ ${logsSummary}`;
                 className="inline-flex items-center gap-1 text-[12px] font-medium transition-opacity hover:opacity-80"
                 style={{ color: "var(--accent)" }}
               >
-                实验中心
+                {tr("实验中心", "Lab Center")}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -1286,24 +1444,23 @@ ${logsSummary}`;
               <EmptyState
                 compact
                 icon={<FlaskConical className="h-5 w-5" />}
-                title="暂无近期实验记录"
+                title={tr("暂无近期实验记录", "No recent lab logs")}
                 action={
                   <button
                     type="button"
                     onClick={() => onNavigate("lab", { labTab: "daily" })}
                     className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
                   >
-                    记录今日实验
+                    {tr("记录今日实验", "Log Today's Lab")}
                   </button>
                 }
               />
             ) : (
               <div className="flex flex-col gap-2">
                 {overview.recentLogs.slice(0, 5).map((log) => {
-                  const meta = LOG_STATUS_META[log.status] ?? {
-                    label: log.status,
-                    variant: "default" as const,
-                  };
+                  const meta = LOG_STATUS_META[log.status];
+                  const statusLabel = meta ? (isEn ? meta.en : meta.zh) : log.status;
+                  const statusVariant = meta?.variant ?? ("default" as const);
                   const checkedCount = log.stepChecks.filter((s) => s.checked).length;
                   return (
                     <button
@@ -1325,20 +1482,20 @@ ${logsSummary}`;
                         >
                           {log.title}
                         </span>
-                        <Badge variant={meta.variant} size="xs" className="shrink-0">
-                          {meta.label}
+                        <Badge variant={statusVariant} size="xs" className="shrink-0">
+                          {statusLabel}
                         </Badge>
                       </div>
                       <div
                         className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        <span className="tabular-nums">{log.date}</span>
+                        <span className="tabular-nums">{fmtDate(log.date)}</span>
                         {log.sopTitle && <span>· {log.sopTitle}</span>}
                         {log.stepChecks.length > 0 && (
                           <span className="inline-flex items-center gap-0.5 tabular-nums">
                             · <CheckCircle2 className="h-3 w-3" /> {checkedCount}/
-                            {log.stepChecks.length} 步
+                            {log.stepChecks.length} {tr("步", "steps")}
                           </span>
                         )}
                       </div>
@@ -1357,13 +1514,13 @@ ${logsSummary}`;
             )}
           </section>
 
-          {/* Codex Research Briefing Panel (Live Streaming + Cancel) */}
+          {/* Research Briefing Panel (Live Streaming + Cancel) */}
           <section className="orion-card flex flex-col p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4" style={{ color: "var(--accent)" }} />
                 <h2 className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  科研简报
+                  {tr("科研简报", "Research Briefing")}
                 </h2>
                 {briefRunning && <PulseDot color="var(--accent)" size={6} />}
               </div>
@@ -1376,7 +1533,7 @@ ${logsSummary}`;
                     className="orion-btn-danger px-2.5 py-1 text-[12px]"
                   >
                     <Square className="h-3 w-3 fill-current" />
-                    停止
+                    {tr("停止", "Stop")}
                   </button>
                 ) : (
                   <>
@@ -1385,10 +1542,11 @@ ${logsSummary}`;
                         type="button"
                         onClick={() => {
                           void navigator.clipboard.writeText(briefMarkdown);
-                          toast.success("已复制科研简报");
+                          toast.success(tr("已复制科研简报", "Briefing copied"));
                         }}
                         className="orion-btn-ghost p-1.5"
-                        title="复制 Markdown"
+                        title={tr("复制 Markdown", "Copy Markdown")}
+                        aria-label={tr("复制 Markdown", "Copy Markdown")}
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
@@ -1399,7 +1557,7 @@ ${logsSummary}`;
                       className="orion-btn-primary px-3 py-1 text-[12px]"
                     >
                       <Sparkles className="h-3 w-3" />
-                      {briefMarkdown ? "重新生成" : "生成简报"}
+                      {briefMarkdown ? tr("重新生成", "Regenerate") : tr("生成简报", "Generate")}
                     </button>
                   </>
                 )}
@@ -1464,11 +1622,14 @@ ${logsSummary}`;
                 }}
               >
                 <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                  点击「生成简报」，汇总近期节点、文献与实验动态。
+                  {tr(
+                    "点击「生成简报」，汇总近期节点、文献与实验动态。",
+                    "Click Generate to summarize upcoming milestones, papers, and lab logs.",
+                  )}
                 </p>
                 {briefSessionKey && briefRunning && (
                   <p className="mt-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    正在流式接收输出...
+                    {tr("正在流式接收输出...", "Streaming response...")}
                   </p>
                 )}
               </div>
@@ -1482,7 +1643,7 @@ ${logsSummary}`;
         open={quickLoginOpen}
         onClose={() => setQuickLoginOpen(false)}
         size="md"
-        title="登录 GPT / Codex 引擎"
+        title={tr("登录 GPT / Codex 引擎", "Sign in to GPT / Codex")}
       >
         <CodexLoginPanel
           compact

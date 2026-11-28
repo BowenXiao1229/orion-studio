@@ -3,12 +3,28 @@ import * as echarts from "echarts";
 import { motion } from "motion/react";
 import { Filter, Sparkles, X } from "lucide-react";
 import type { ResearchTopic, Scholar, ScholarPaper } from "../../types/orion";
+import { useI18n } from "../I18nContext";
 import { AnimatedNumber, ORION_SPRING_PILL } from "../Motion";
 import {
   extractMonthKey,
   getLast12Months,
   type ResolvedTheme,
 } from "./useOrionTheme";
+
+const EN_MONTH_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
 
 export type TimeWindowKey = "30d" | "90d" | "1y" | "all";
 
@@ -49,12 +65,24 @@ export function ScholarAnalytics({
   onInspectPaper,
   filteredCount,
 }: ScholarAnalyticsProps) {
+  const { locale, isEn, tr } = useI18n();
   const heatmapRef = useRef<HTMLDivElement | null>(null);
   const heatmapChartRef = useRef<echarts.ECharts | null>(null);
   const monthlyRef = useRef<HTMLDivElement | null>(null);
   const monthlyChartRef = useRef<echarts.ECharts | null>(null);
 
   const months = useMemo(() => getLast12Months(), []);
+  const localizedMonths = useMemo(
+    () =>
+      months.map((m) => {
+        const mNum = Number(m.key.slice(5, 7));
+        return {
+          ...m,
+          displayLabel: isEn ? (EN_MONTH_SHORT[mNum - 1] ?? m.label) : m.label,
+        };
+      }),
+    [months, isEn],
+  );
   const monthIndexMap = useMemo(() => {
     const map = new Map<string, number>();
     months.forEach((m, idx) => map.set(m.key, idx));
@@ -228,6 +256,11 @@ export function ScholarAnalytics({
           const [mIdx, sIdx, count] = p.value;
           const scholar = heatmapScholars[sIdx];
           const month = months[mIdx];
+          if (isEn) {
+            return `<div style="font-weight:600;margin-bottom:2px">${scholar?.name ?? ""}</div>
+            <div style="opacity:0.8">${month?.key ?? ""}: <b>${count}</b> ${count === 1 ? "paper" : "papers"}</div>
+            <div style="font-size:11px;opacity:0.6;margin-top:2px">Click cell to filter this scholar &amp; month</div>`;
+          }
           return `<div style="font-weight:600;margin-bottom:2px">${scholar?.name ?? ""}</div>
             <div style="opacity:0.8">${month?.key ?? ""}：<b>${count}</b> 篇论文</div>
             <div style="font-size:11px;opacity:0.6;margin-top:2px">点击格子筛选该学者该月论文</div>`;
@@ -242,7 +275,7 @@ export function ScholarAnalytics({
       xAxis: {
         type: "category",
         position: "top",
-        data: months.map((m) => m.label),
+        data: localizedMonths.map((m) => m.displayLabel),
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
@@ -274,7 +307,7 @@ export function ScholarAnalytics({
       },
       series: [
         {
-          name: "月度产出",
+          name: tr("月度产出", "Monthly Output"),
           type: "heatmap",
           data: heatmapStats.cells.map(([mIdx, sIdx, val]) => {
             const scholar = heatmapScholars[sIdx];
@@ -326,7 +359,11 @@ export function ScholarAnalytics({
     heatmapScholars,
     heatmapStats,
     months,
+    localizedMonths,
     theme,
+    locale,
+    isEn,
+    tr,
     selectedScholarId,
     selectedMonthKey,
     onSelectScholarId,
@@ -382,7 +419,7 @@ export function ScholarAnalytics({
       },
       xAxis: {
         type: "category",
-        data: months.map((m) => m.label),
+        data: localizedMonths.map((m) => m.displayLabel),
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
@@ -408,7 +445,7 @@ export function ScholarAnalytics({
       },
       series: [
         {
-          name: "触及我的课题",
+          name: tr("触及我的课题", "Topic Hits"),
           type: "bar",
           stack: "output",
           barWidth: "56%",
@@ -419,7 +456,7 @@ export function ScholarAnalytics({
           },
         },
         {
-          name: "其他",
+          name: tr("其他", "Other"),
           type: "bar",
           stack: "output",
           barWidth: "56%",
@@ -457,7 +494,7 @@ export function ScholarAnalytics({
       if (!month) return;
       onSelectMonthKey(selectedMonthKey === month.key ? null : month.key);
     });
-  }, [monthlyStats, months, theme, selectedMonthKey, onSelectMonthKey]);
+  }, [monthlyStats, months, localizedMonths, theme, locale, tr, selectedMonthKey, onSelectMonthKey]);
 
   const legendColors =
     theme === "dark"
@@ -470,9 +507,26 @@ export function ScholarAnalytics({
     <section className="space-y-4">
       {/* Unified Filter Bar (Ref 2 top strip) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-sm font-semibold text-[var(--text-primary)]">动态分析</span>
+        <span className="text-sm font-semibold text-[var(--text-primary)]">
+          {tr("动态分析", "Activity Analytics")}
+        </span>
         <span className="text-xs tabular-nums text-[var(--text-muted)]">
-          当前 <strong className="text-[var(--text-primary)]"><AnimatedNumber value={filteredCount} /></strong> 篇
+          {isEn ? (
+            <>
+              <strong className="text-[var(--text-primary)]">
+                <AnimatedNumber value={filteredCount} />
+              </strong>{" "}
+              {filteredCount === 1 ? "paper" : "papers"}
+            </>
+          ) : (
+            <>
+              当前{" "}
+              <strong className="text-[var(--text-primary)]">
+                <AnimatedNumber value={filteredCount} />
+              </strong>{" "}
+              篇
+            </>
+          )}
         </span>
       </div>
 
@@ -483,10 +537,10 @@ export function ScholarAnalytics({
         <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
           {(
             [
-              { key: "30d", label: "30 天" },
-              { key: "90d", label: "90 天" },
-              { key: "1y", label: "1 年" },
-              { key: "all", label: "全部" },
+              { key: "30d", label: tr("30 天", "30d") },
+              { key: "90d", label: tr("90 天", "90d") },
+              { key: "1y", label: tr("1 年", "1y") },
+              { key: "all", label: tr("全部", "All") },
             ] as const
           ).map((item) => {
             const active = timeWindow === item.key;
@@ -521,7 +575,7 @@ export function ScholarAnalytics({
           onChange={(e) => onSelectScholarId(e.target.value || null)}
           className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
         >
-          <option value="">全部学者</option>
+          <option value="">{tr("全部学者", "All Scholars")}</option>
           {scholars.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}
@@ -535,7 +589,7 @@ export function ScholarAnalytics({
           onChange={(e) => onSelectTopic(e.target.value || null)}
           className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
         >
-          <option value="">全部主题</option>
+          <option value="">{tr("全部主题", "All Topics")}</option>
           {topics.map((t) => (
             <option key={t.id} value={t.name}>
               {t.name}
@@ -554,7 +608,7 @@ export function ScholarAnalytics({
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            全部
+            {tr("全部", "All")}
           </button>
           <button
             type="button"
@@ -565,7 +619,7 @@ export function ScholarAnalytics({
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            触及我的课题
+            {tr("触及我的课题", "Topic Hits")}
           </button>
         </div>
 
@@ -596,7 +650,7 @@ export function ScholarAnalytics({
             className="inline-flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-500/10 px-2 py-1 text-xs text-[var(--amber,#f97316)]"
           >
             <Filter className="h-3 w-3" />
-            月份: {selectedMonthKey}
+            {tr("月份: {month}", "Month: {month}", { month: selectedMonthKey })}
             <X className="h-3 w-3" />
           </button>
         )}
@@ -609,7 +663,7 @@ export function ScholarAnalytics({
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                发表热力图
+                {tr("发表热力图", "Publication Heatmap")}
               </h3>
               {selectedMonthKey && (
                 <button
@@ -620,14 +674,14 @@ export function ScholarAnalytics({
                   }}
                   className="text-xs text-[var(--accent)] hover:underline"
                 >
-                  清除筛选
+                  {tr("清除筛选", "Clear Filter")}
                 </button>
               )}
             </div>
 
             {heatmapScholars.length === 0 ? (
               <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
-                暂无学者数据
+                {tr("暂无学者数据", "No scholar data yet")}
               </div>
             ) : (
               <>
@@ -641,7 +695,11 @@ export function ScholarAnalytics({
                       style={{ backgroundColor: c }}
                     />
                   ))}
-                  <span className="tabular-nums">{heatmapStats.maxCount} 篇</span>
+                  <span className="tabular-nums">
+                    {isEn
+                      ? `${heatmapStats.maxCount} ${heatmapStats.maxCount === 1 ? "paper" : "papers"}`
+                      : `${heatmapStats.maxCount} 篇`}
+                  </span>
                 </div>
               </>
             )}
@@ -649,21 +707,23 @@ export function ScholarAnalytics({
             {/* Topic Distribution */}
             <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
               <div className="mb-3 flex items-center justify-between">
-                <h4 className="text-sm font-semibold text-[var(--text-primary)]">主题分布</h4>
+                <h4 className="text-sm font-semibold text-[var(--text-primary)]">
+                  {tr("主题分布", "Topic Distribution")}
+                </h4>
                 {selectedTopic && (
                   <button
                     type="button"
                     onClick={() => onSelectTopic(null)}
                     className="text-xs text-[var(--accent)] hover:underline"
                   >
-                    显示全部
+                    {tr("显示全部", "Show All")}
                   </button>
                 )}
               </div>
 
               {topicDistribution.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                  暂无匹配主题
+                  {tr("暂无匹配主题", "No matching topics")}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -716,19 +776,21 @@ export function ScholarAnalytics({
         <div className="flex flex-col gap-4 xl:col-span-5">
           <div className="flex flex-1 flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">每月产出</h3>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                {tr("每月产出", "Monthly Output")}
+              </h3>
               <div className="flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-[2px] bg-[#f97316]" />
-                  触及我的课题
+                  {tr("触及我的课题", "Topic Hits")}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-[2px] bg-[#3b82f6]" />
-                  其他
+                  {tr("其他", "Other")}
                 </span>
                 {monthlyStats.undatedCount > 0 && (
                   <span className="text-[var(--text-muted)]">
-                    无月份 {monthlyStats.undatedCount}
+                    {tr("无月份 {n}", "Undated {n}", { n: monthlyStats.undatedCount })}
                   </span>
                 )}
               </div>
@@ -741,16 +803,17 @@ export function ScholarAnalytics({
               <div className="mb-2.5 flex items-center justify-between">
                 <h4 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                   <Sparkles className="h-3.5 w-3.5 text-[#f97316]" />
-                  最近触及我的课题
+                  {tr("最近触及我的课题", "Recent Topic Hits")}
                 </h4>
                 <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                  <AnimatedNumber value={recentHits.length} /> 篇
+                  <AnimatedNumber value={recentHits.length} />{" "}
+                  {isEn ? (recentHits.length === 1 ? "paper" : "papers") : "篇"}
                 </span>
               </div>
 
               {recentHits.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-subtle)] py-8 text-center text-xs text-[var(--text-muted)]">
-                  暂无命中论文
+                  {tr("暂无命中论文", "No matching papers yet")}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -768,7 +831,7 @@ export function ScholarAnalytics({
                           {paper.title}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                          <span className="tabular-nums">{shortDate || "近期"}</span>
+                          <span className="tabular-nums">{shortDate || tr("近期", "Recent")}</span>
                           {paper.matchedTopics.length > 0 && (
                             <>
                               <span>·</span>

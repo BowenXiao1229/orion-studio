@@ -21,6 +21,7 @@ import {
   scholarRunCodexPatrol,
 } from "../../lib/tauri";
 import { AiModelSelector } from "../AiModelSelector";
+import { useI18n } from "../I18nContext";
 import { AnimatedNumber, SpringDrawer } from "../Motion";
 import { renderMarkdownHtml } from "./useOrionTheme";
 
@@ -37,6 +38,10 @@ export function PatrolStreamDrawer({
   topics,
   onPatrolFinished,
 }: PatrolStreamDrawerProps) {
+  const { tr } = useI18n();
+  const trRef = useRef(tr);
+  trRef.current = tr;
+
   const [daysBack, setDaysBack] = useState<number>(14);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
@@ -93,11 +98,26 @@ export function PatrolStreamDrawer({
         } else if (ev.kind === "message" && ev.text) {
           setMarkdown(ev.text);
         } else if (ev.kind === "tool_start") {
-          setStatusLogs((prev) => [...prev.slice(-12), `原生检索: ${ev.toolName || "多源学术库"}`]);
+          setStatusLogs((prev) => [
+            ...prev.slice(-12),
+            trRef.current("原生检索: {name}", "Native search: {name}", {
+              name: ev.toolName || trRef.current("多源学术库", "Multi-source DB"),
+            }),
+          ]);
         } else if (ev.kind === "tool_end") {
-          setStatusLogs((prev) => [...prev.slice(-12), `检索完成: ${ev.toolName || "多源学术库"}`]);
+          setStatusLogs((prev) => [
+            ...prev.slice(-12),
+            trRef.current("检索完成: {name}", "Search done: {name}", {
+              name: ev.toolName || trRef.current("多源学术库", "Multi-source DB"),
+            }),
+          ]);
         } else if (ev.kind === "thinking" && ev.text) {
-          setStatusLogs((prev) => [...prev.slice(-12), `分析中: ${ev.text!.slice(0, 70)}`]);
+          setStatusLogs((prev) => [
+            ...prev.slice(-12),
+            trRef.current("分析中: {text}", "Analyzing: {text}", {
+              text: ev.text!.slice(0, 70),
+            }),
+          ]);
         } else if (ev.kind === "status" && ev.status) {
           setStatusLogs((prev) => [...prev.slice(-12), ev.status!]);
         } else if (ev.kind === "usage" && ev.usage) {
@@ -131,7 +151,11 @@ export function PatrolStreamDrawer({
 
       const u3 = await listenCodexError((payload) => {
         if (!matchesCurrentPatrol(payload.runId, payload.sessionKey)) return;
-        setErrorMsg(payload.cancelled ? "巡检已手动终止" : payload.message || payload.code);
+        setErrorMsg(
+          payload.cancelled
+            ? trRef.current("巡检已手动终止", "Patrol stopped by user")
+            : payload.message || payload.code,
+        );
         setRunning(false);
         awaitingRunRef.current = false;
         activeRunIdRef.current = null;
@@ -155,7 +179,13 @@ export function PatrolStreamDrawer({
   async function handleStartPatrol() {
     setErrorMsg(null);
     setMarkdown("");
-    setStatusLogs([`正在通过内置多源学术引擎与 ${selectedModel || "AI 模型"} 启动巡检...`]);
+    setStatusLogs([
+      tr(
+        "正在通过内置多源学术引擎与 {model} 启动巡检...",
+        "Starting patrol via built-in multi-source engine & {model}...",
+        { model: selectedModel || tr("AI 模型", "AI model") },
+      ),
+    ]);
     setUsage(null);
     setDurationMs(null);
     setRunning(true);
@@ -207,7 +237,7 @@ export function PatrolStreamDrawer({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                深度学术巡检
+                {tr("深度学术巡检", "Deep Academic Patrol")}
               </h2>
             </div>
           </div>
@@ -225,7 +255,7 @@ export function PatrolStreamDrawer({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-[var(--text-muted)]">回溯范围:</span>
+                <span className="text-[var(--text-muted)]">{tr("回溯范围:", "Lookback:")}</span>
                 {[7, 14, 30, 90].map((d) => (
                   <button
                     key={d}
@@ -238,7 +268,7 @@ export function PatrolStreamDrawer({
                         : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                     }`}
                   >
-                    近 {d} 天
+                    {tr("近 {d} 天", "{d}d", { d })}
                   </button>
                 ))}
               </div>
@@ -251,7 +281,7 @@ export function PatrolStreamDrawer({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-500/90 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-500"
               >
                 <Square className="h-3 w-3 fill-current" />
-                停止巡检
+                {tr("停止巡检", "Stop Patrol")}
               </button>
             ) : (
               <button
@@ -260,7 +290,7 @@ export function PatrolStreamDrawer({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                立即开始巡检
+                {tr("立即开始巡检", "Start Patrol")}
               </button>
             )}
           </div>
@@ -268,7 +298,7 @@ export function PatrolStreamDrawer({
           {/* Model Selector + Built-in Native RAG Badge Row */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-[var(--text-muted)]">巡检模型:</span>
+              <span className="text-[11px] text-[var(--text-muted)]">{tr("巡检模型:", "Model:")}</span>
               <AiModelSelector
                 variant="inline"
                 align="left"
@@ -288,13 +318,13 @@ export function PatrolStreamDrawer({
               title="PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv"
             >
               <Database className="h-3 w-3 shrink-0" />
-              <span>Native RAG · 6 源</span>
+              <span>{tr("Native RAG · 6 源", "Native RAG · 6 Sources")}</span>
             </span>
           </div>
 
           {topics.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-[var(--text-muted)]">聚焦主题:</span>
+              <span className="text-[11px] text-[var(--text-muted)]">{tr("聚焦主题:", "Focus Topics:")}</span>
               {topics.map((t) => {
                 const active = selectedTopicIds.includes(t.id);
                 return (
@@ -354,12 +384,14 @@ export function PatrolStreamDrawer({
               {running ? (
                 <>
                   <Loader2 className="mb-2 h-6 w-6 animate-spin text-[var(--accent)]" />
-                  巡检中 ({selectedModel || "AI"})...
+                  {tr("巡检中 ({model})...", "Patrolling ({model})...", {
+                    model: selectedModel || "AI",
+                  })}
                 </>
               ) : (
                 <>
                   <Radar className="mb-2 h-7 w-7 opacity-40" />
-                  选择时间窗口与模型后开始巡检
+                  {tr("选择时间窗口与模型后开始巡检", "Choose a time window and model to start patrol")}
                 </>
               )}
             </div>
@@ -371,11 +403,13 @@ export function PatrolStreamDrawer({
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-5 py-2.5 text-[11px] text-[var(--text-muted)]">
             <span className="inline-flex items-center gap-1 text-[var(--emerald,#10b981)]">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              巡检完成{durationMs !== null ? ` · ${(durationMs / 1000).toFixed(1)}s` : ""}
+              {tr("巡检完成", "Patrol complete")}
+              {durationMs !== null ? ` · ${(durationMs / 1000).toFixed(1)}s` : ""}
             </span>
             {usage && (
               <span className="tabular-nums">
-                Tokens: 输入 <AnimatedNumber value={usage.inputTokens} localeString /> · 输出{" "}
+                {tr("Tokens: 输入", "Tokens: In")}{" "}
+                <AnimatedNumber value={usage.inputTokens} localeString /> · {tr("输出", "Out")}{" "}
                 <AnimatedNumber value={usage.outputTokens} localeString />
               </span>
             )}

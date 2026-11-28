@@ -24,14 +24,36 @@ pub fn restore_main_window(app: &AppHandle) {
     }
 }
 
+fn is_english_lang(raw: &str) -> bool {
+    raw.trim().to_ascii_lowercase().starts_with("en")
+}
+
+fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    is_en: bool,
+) -> tauri::Result<Menu<R>> {
+    let (show_label, settings_label, quit_label) = if is_en {
+        ("Show Orion Studio", "Settings", "Quit Orion Studio")
+    } else {
+        ("显示 Orion Studio", "设置", "彻底退出 Orion Studio")
+    };
+    let show_item = MenuItem::with_id(manager, MENU_SHOW, show_label, true, None::<&str>)?;
+    let settings_item =
+        MenuItem::with_id(manager, MENU_SETTINGS, settings_label, true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(manager)?;
+    let quit_item = MenuItem::with_id(manager, MENU_QUIT, quit_label, true, None::<&str>)?;
+    Menu::with_items(manager, &[&show_item, &settings_item, &separator, &quit_item])
+}
+
 /// Initialize the Windows/desktop system tray icon and context menu.
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, MENU_SHOW, "显示 Orion Studio", true, None::<&str>)?;
-    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "设置", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT, "彻底退出 Orion Studio", true, None::<&str>)?;
+    let initial_en = app
+        .try_state::<AppState>()
+        .and_then(|state| state.lock_db().ok().and_then(|conn| db::get_setting(&conn, "language").ok().flatten()))
+        .map(|lang| is_english_lang(&lang))
+        .unwrap_or(false);
 
-    let menu = Menu::with_items(app, &[&show_item, &settings_item, &separator, &quit_item])?;
+    let menu = build_tray_menu(app, initial_en)?;
 
     let tray_icon = Image::from_bytes(include_bytes!("../icons/tray.png"))
         .ok()
@@ -75,6 +97,16 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     }
 
     let _tray = builder.build(app)?;
+    Ok(())
+}
+
+/// Update tray context menu labels dynamically when UI locale changes.
+#[tauri::command]
+pub fn tray_set_language(app: AppHandle, lang: String) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let menu = build_tray_menu(&app, is_english_lang(&lang)).map_err(|e| e.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -150,5 +182,15 @@ mod tests {
         assert!(!parse_bool_setting("off", true));
         assert!(parse_bool_setting("", true));
         assert!(!parse_bool_setting("unknown", false));
+    }
+
+    #[test]
+    fn is_english_lang_handles_locales() {
+        assert!(is_english_lang("en"));
+        assert!(is_english_lang("en-US"));
+        assert!(is_english_lang(" EN "));
+        assert!(!is_english_lang("zh-CN"));
+        assert!(!is_english_lang("auto"));
+        assert!(!is_english_lang(""));
     }
 }

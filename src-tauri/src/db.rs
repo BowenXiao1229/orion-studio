@@ -7,6 +7,22 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+fn default_language() -> String {
+    "auto".to_string()
+}
+
+pub fn normalize_language_pref(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase().replace('_', "-");
+    match lower.as_str() {
+        "" | "auto" | "system" => "auto",
+        "zh" | "zh-cn" | "zh-hans" | "zh-sg" | "zh-hans-cn" => "zh-CN",
+        "en" | "en-us" | "en-gb" | "en-au" | "en-ca" => "en",
+        _ if lower.starts_with("zh-") => "zh-CN",
+        _ if lower.starts_with("en-") => "en",
+        _ => "auto",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -38,6 +54,9 @@ pub struct AppSettings {
     pub custom_api_saved_models: Vec<String>,
     // v1.5 UI layout preferences
     pub nav_order: Vec<String>,
+    // v1.5.2 UI language preference ("auto" | "zh-CN" | "en")
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 pub fn now_iso() -> String {
@@ -386,6 +405,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
         custom_api_model: get("custom_api_model", ""),
         custom_api_saved_models,
         nav_order,
+        language: normalize_language_pref(&get("language", "auto")).to_string(),
     })
 }
 
@@ -397,7 +417,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
     let codex_path = detect_default_codex_path();
     let codex_model = detect_default_codex_model();
 
-    let defaults: [(&str, &str); 25] = [
+    let defaults: [(&str, &str); 26] = [
         ("theme", "dark"),
         ("zotero_dir", &zotero_dir),
         ("codex_path", &codex_path),
@@ -423,6 +443,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         ("custom_api_model", ""),
         ("custom_api_saved_models_json", "[]"),
         ("nav_order", "[]"),
+        ("language", "auto"),
     ];
 
     let mut stmt = conn.prepare(
@@ -740,6 +761,7 @@ mod tests {
         assert!(settings.custom_api_model.is_empty());
         assert!(settings.custom_api_saved_models.is_empty());
         assert!(settings.nav_order.is_empty());
+        assert_eq!(settings.language, "auto");
 
         set_setting(&conn, "zotero_api_key", "secret-dummy-value").unwrap();
         set_setting(&conn, "ncbi_api_key", "ncbi-secret-key").unwrap();
@@ -952,5 +974,39 @@ model = "should-ignore-section"
             )
             .unwrap();
         assert_eq!(persisted_zh, "原始英文摘要的中文译文。");
+    }
+
+    #[test]
+    fn test_language_setting_default_and_persistence() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+
+        set_setting(&conn, "theme", "light").unwrap();
+        set_setting(&conn, "user_name", "Dr. Researcher").unwrap();
+
+        let initial = load_app_settings(&conn).unwrap();
+        assert_eq!(initial.language, "auto");
+        assert_eq!(initial.theme, "light");
+        assert_eq!(initial.user_name, "Dr. Researcher");
+
+        set_setting(&conn, "language", "en").unwrap();
+        let en_settings = load_app_settings(&conn).unwrap();
+        assert_eq!(en_settings.language, "en");
+        assert_eq!(en_settings.theme, "light");
+        assert_eq!(en_settings.user_name, "Dr. Researcher");
+
+        set_setting(&conn, "language", "zh-CN").unwrap();
+        // Re-running init_db must not overwrite user's chosen language
+        init_db(&conn).unwrap();
+        let zh_settings = load_app_settings(&conn).unwrap();
+        assert_eq!(zh_settings.language, "zh-CN");
+        assert_eq!(zh_settings.theme, "light");
+        assert_eq!(zh_settings.user_name, "Dr. Researcher");
+
+        // Verify serde default fallback when `language` is absent in JSON
+        let mut json_val = serde_json::to_value(&zh_settings).unwrap();
+        json_val.as_object_mut().unwrap().remove("language");
+        let deserialized: AppSettings = serde_json::from_value(json_val).unwrap();
+        assert_eq!(deserialized.language, "auto");
     }
 }

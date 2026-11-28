@@ -31,6 +31,7 @@ import {
 import { Badge, cn, getErrorMessage } from "./SharedUi";
 import { MotionCollapse } from "./Motion";
 import { useToast } from "./ToastContext";
+import { useI18n } from "./I18nContext";
 
 export interface CodexLoginPanelProps {
   status: CodexStatus | null;
@@ -42,11 +43,19 @@ export interface CodexLoginPanelProps {
 
 const AUTH_MODE_META: Record<
   string,
-  { label: string; variant: "emerald" | "accent" | "amber" | "muted" }
+  { labelZh: string; labelEn: string; variant: "emerald" | "accent" | "amber" | "muted" }
 > = {
-  chatgpt: { label: "ChatGPT OAuth 已登录", variant: "emerald" },
-  api_key: { label: "API Key 已登录", variant: "accent" },
-  none: { label: "未登录认证", variant: "amber" },
+  chatgpt: {
+    labelZh: "ChatGPT OAuth 已登录",
+    labelEn: "ChatGPT OAuth Signed In",
+    variant: "emerald",
+  },
+  api_key: {
+    labelZh: "API Key 已登录",
+    labelEn: "API Key Signed In",
+    variant: "accent",
+  },
+  none: { labelZh: "未登录认证", labelEn: "Not Signed In", variant: "amber" },
 };
 
 const INSTALL_CMD = "npm install -g @openai/codex";
@@ -59,6 +68,7 @@ export function CodexLoginPanel({
   className,
 }: CodexLoginPanelProps) {
   const toast = useToast();
+  const { tr } = useI18n();
 
   const [internalStatus, setInternalStatus] = useState<CodexStatus | null>(externalStatus);
   const status = externalStatus ?? internalStatus;
@@ -102,11 +112,11 @@ export function CodexLoginPanel({
       const fresh = await codexGetStatus();
       applyStatus(fresh);
     } catch (err) {
-      toast.error(getErrorMessage(err), "检测 Codex 状态失败");
+      toast.error(getErrorMessage(err), tr("检测 Codex 状态失败", "Failed to check Codex status"));
     } finally {
       setChecking(false);
     }
-  }, [applyStatus, toast]);
+  }, [applyStatus, toast, tr]);
 
   useEffect(() => {
     if (externalStatus === null && isTauriRuntime()) {
@@ -169,10 +179,12 @@ export function CodexLoginPanel({
 
         if (payload.success) {
           setAuthError(null);
-          toast.success(payload.message || "ChatGPT / Codex 登录成功");
+          toast.success(
+            payload.message || tr("ChatGPT / Codex 登录成功", "Signed in to ChatGPT / Codex"),
+          );
         } else {
-          setAuthError(payload.message || "Codex 登录未完成");
-          toast.error(payload.message || "Codex 登录失败");
+          setAuthError(payload.message || tr("Codex 登录未完成", "Codex sign-in did not complete"));
+          toast.error(payload.message || tr("Codex 登录失败", "Codex sign-in failed"));
         }
       });
       if (disposed) {
@@ -187,11 +199,16 @@ export function CodexLoginPanel({
       unEv?.();
       unDone?.();
     };
-  }, [applyStatus, toast]);
+  }, [applyStatus, toast, tr]);
 
   const handleStartLogin = async (mode: CodexLoginMode) => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以完成 ChatGPT / Codex 登录");
+      toast.warning(
+        tr(
+          "请在桌面端运行以完成 ChatGPT / Codex 登录",
+          "Run in the desktop app to sign in with ChatGPT / Codex",
+        ),
+      );
       return;
     }
     setAuthError(null);
@@ -202,8 +219,11 @@ export function CodexLoginPanel({
     activeLoginIdRef.current = null;
     setAuthStageMessage(
       mode === "browser"
-        ? "正在启动本地 OAuth 回调并打开系统浏览器..."
-        : "正在向 OpenAI 请求设备登录码...",
+        ? tr(
+            "正在启动本地 OAuth 回调并打开系统浏览器...",
+            "Starting local OAuth callback and opening your browser...",
+          )
+        : tr("正在向 OpenAI 请求设备登录码...", "Requesting a device sign-in code from OpenAI..."),
     );
 
     try {
@@ -215,7 +235,7 @@ export function CodexLoginPanel({
       activeLoginIdRef.current = null;
       const msg = getErrorMessage(err);
       setAuthError(msg);
-      toast.error(msg, "启动 Codex 登录失败");
+      toast.error(msg, tr("启动 Codex 登录失败", "Failed to start Codex sign-in"));
     }
   };
 
@@ -231,7 +251,7 @@ export function CodexLoginPanel({
     setVerificationUrl(null);
     setUserCode(null);
     setAuthStageMessage("");
-    toast.info("已取消本次登录流程");
+    toast.info(tr("已取消本次登录流程", "Sign-in cancelled"));
   };
 
   const handleApiKeyLogin = async (e: React.FormEvent) => {
@@ -239,7 +259,7 @@ export function CodexLoginPanel({
     const key = apiKeyInput.trim();
     if (!key) return;
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行");
+      toast.warning(tr("请在桌面端运行", "Desktop app required"));
       return;
     }
     setSubmittingApiKey(true);
@@ -251,14 +271,19 @@ export function CodexLoginPanel({
       setApiKeyOpen(false);
       window.dispatchEvent(new Event("orion:ai-updated"));
       if (next.authenticated) {
-        toast.success("已使用 OpenAI API Key 登录 Codex CLI");
+        toast.success(
+          tr("已使用 OpenAI API Key 登录 Codex CLI", "Signed in to Codex CLI with OpenAI API key"),
+        );
       } else {
-        toast.warning(next.authSummary || "登录完成，但认证状态尚未就绪");
+        toast.warning(
+          next.authSummary ||
+            tr("登录完成，但认证状态尚未就绪", "Sign-in finished, but authentication is not ready"),
+        );
       }
     } catch (err) {
       const msg = getErrorMessage(err);
       setAuthError(msg);
-      toast.error(msg, "API Key 登录失败");
+      toast.error(msg, tr("API Key 登录失败", "API key sign-in failed"));
     } finally {
       setSubmittingApiKey(false);
     }
@@ -272,9 +297,9 @@ export function CodexLoginPanel({
       const next = await codexLogout();
       applyStatus(next);
       window.dispatchEvent(new Event("orion:ai-updated"));
-      toast.success("已退出 Codex 登录");
+      toast.success(tr("已退出 Codex 登录", "Signed out of Codex"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "退出登录失败");
+      toast.error(getErrorMessage(err), tr("退出登录失败", "Sign-out failed"));
     } finally {
       setLoggingOut(false);
     }
@@ -290,9 +315,13 @@ export function CodexLoginPanel({
         setCopiedInstallCmd(true);
         window.setTimeout(() => setCopiedInstallCmd(false), 1800);
       }
-      toast.success(which === "code" ? "已复制设备码" : "已复制安装命令");
+      toast.success(
+        which === "code"
+          ? tr("已复制设备码", "Device code copied")
+          : tr("已复制安装命令", "Install command copied"),
+      );
     } catch {
-      toast.error("复制到剪贴板失败");
+      toast.error(tr("复制到剪贴板失败", "Failed to copy to clipboard"));
     }
   };
 
@@ -327,15 +356,15 @@ export function CodexLoginPanel({
             <Terminal className="h-3 w-3" />
             {status
               ? status.binaryExists
-                ? status.version || "已检测到 Codex CLI"
-                : "未检测到 Codex CLI"
-              : "正在检测 Codex CLI..."}
+                ? status.version || tr("已检测到 Codex CLI", "Codex CLI detected")
+                : tr("未检测到 Codex CLI", "Codex CLI not found")
+              : tr("正在检测 Codex CLI...", "Checking Codex CLI...")}
           </Badge>
 
           {status?.binaryExists && (
             <Badge variant={authBadge.variant} size="sm">
               <ShieldCheck className="h-3 w-3" />
-              {authBadge.label}
+              {tr(authBadge.labelZh, authBadge.labelEn)}
             </Badge>
           )}
         </div>
@@ -345,11 +374,11 @@ export function CodexLoginPanel({
             type="button"
             disabled={checking || isLoggingIn}
             onClick={() => void handleRefreshStatus()}
-            title="重新检测 Codex CLI 与登录状态"
+            title={tr("重新检测 Codex CLI 与登录状态", "Re-check Codex CLI and sign-in status")}
             className="orion-btn-ghost px-2 py-1 text-[11.5px]"
           >
             <RefreshCw className={cn("h-3 w-3", checking && "animate-spin")} />
-            刷新状态
+            {tr("刷新状态", "Refresh")}
           </button>
 
           {status?.binaryExists && status.authenticated && !isLoggingIn && (
@@ -364,7 +393,7 @@ export function CodexLoginPanel({
               ) : (
                 <LogOut className="h-3 w-3" />
               )}
-              退出登录
+              {tr("退出登录", "Sign Out")}
             </button>
           )}
         </div>
@@ -389,9 +418,14 @@ export function CodexLoginPanel({
           <div className="flex items-start gap-2 text-[12px]" style={{ color: "var(--amber)" }}>
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              <div className="font-semibold">未检测到本机 Codex CLI</div>
+              <div className="font-semibold">
+                {tr("未检测到本机 Codex CLI", "Local Codex CLI not found")}
+              </div>
               <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                安装 Codex CLI（需 Node.js 18+）或切换为「自定义 API」。
+                {tr(
+                  "安装 Codex CLI（需 Node.js 18+）或切换为「自定义 API」。",
+                  "Install Codex CLI (requires Node.js 18+) or switch to Custom API.",
+                )}
               </p>
             </div>
           </div>
@@ -413,12 +447,12 @@ export function CodexLoginPanel({
               {copiedInstallCmd ? (
                 <>
                   <Check className="h-3 w-3" style={{ color: "var(--emerald)" }} />
-                  已复制
+                  {tr("已复制", "Copied")}
                 </>
               ) : (
                 <>
                   <Copy className="h-3 w-3" />
-                  复制命令
+                  {tr("复制命令", "Copy")}
                 </>
               )}
             </button>
@@ -431,7 +465,7 @@ export function CodexLoginPanel({
               className="orion-btn-secondary px-2.5 py-1.5 text-[12px]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              安装文档
+              {tr("安装文档", "Install Docs")}
             </button>
             {onSwitchToCustomApi && (
               <button
@@ -440,7 +474,7 @@ export function CodexLoginPanel({
                 className="orion-btn-primary px-3 py-1.5 text-[12px]"
               >
                 <Globe className="h-3.5 w-3.5" />
-                一键切换至自定义 API 模式
+                {tr("一键切换至自定义 API 模式", "Switch to Custom API")}
               </button>
             )}
           </div>
@@ -461,8 +495,8 @@ export function CodexLoginPanel({
               <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               <span>
                 {loggingInMode === "device"
-                  ? "设备码登录等待授权中..."
-                  : "浏览器 ChatGPT OAuth 登录中..."}
+                  ? tr("设备码登录等待授权中...", "Waiting for device authorization...")
+                  : tr("浏览器 ChatGPT OAuth 登录中...", "Signing in via browser OAuth...")}
               </span>
             </div>
             <button
@@ -471,7 +505,7 @@ export function CodexLoginPanel({
               className="orion-btn-secondary px-2.5 py-1 text-[11.5px]"
             >
               <X className="h-3 w-3" />
-              取消登录
+              {tr("取消登录", "Cancel")}
             </button>
           </div>
 
@@ -494,7 +528,7 @@ export function CodexLoginPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      一次性设备验证码 (User Code)
+                      {tr("一次性设备验证码 (User Code)", "One-Time Device Code")}
                     </div>
                     <div
                       className="mt-1 inline-flex items-center rounded-lg border px-3.5 py-1.5 font-mono text-[20px] font-bold tracking-[0.18em]"
@@ -515,12 +549,12 @@ export function CodexLoginPanel({
                     {copiedCode ? (
                       <>
                         <Check className="h-3.5 w-3.5" />
-                        已复制
+                        {tr("已复制", "Copied")}
                       </>
                     ) : (
                       <>
                         <Copy className="h-3.5 w-3.5" />
-                        复制验证码
+                        {tr("复制验证码", "Copy Code")}
                       </>
                     )}
                   </button>
@@ -531,7 +565,7 @@ export function CodexLoginPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="min-w-0 flex-1">
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      授权验证页面
+                      {tr("授权验证页面", "Verification Page")}
                     </div>
                     <button
                       type="button"
@@ -549,7 +583,7 @@ export function CodexLoginPanel({
                     className="orion-btn-secondary shrink-0 px-2.5 py-1 text-[11.5px]"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    打开验证页
+                    {tr("打开验证页", "Open Page")}
                   </button>
                 </div>
               )}
@@ -591,7 +625,9 @@ export function CodexLoginPanel({
               )}
             >
               <Globe className="h-3.5 w-3.5" />
-              {status.authenticated ? "切换账号（浏览器登录）" : "浏览器登录 ChatGPT"}
+              {status.authenticated
+                ? tr("切换账号（浏览器登录）", "Switch Account (Browser)")
+                : tr("浏览器登录 ChatGPT", "Sign in with ChatGPT")}
             </button>
 
             <button
@@ -600,7 +636,7 @@ export function CodexLoginPanel({
               className="orion-btn-secondary px-3 py-1.5 text-[12px]"
             >
               <Smartphone className="h-3.5 w-3.5" />
-              设备码登录 (Device Auth)
+              {tr("设备码登录 (Device Auth)", "Device Code Sign-In")}
             </button>
 
             <button
@@ -609,7 +645,7 @@ export function CodexLoginPanel({
               className="orion-btn-ghost px-2.5 py-1.5 text-[12px]"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              OpenAI API Key 登录
+              {tr("OpenAI API Key 登录", "Sign in with API Key")}
               {apiKeyOpen ? (
                 <ChevronUp className="h-3 w-3" />
               ) : (
@@ -629,7 +665,10 @@ export function CodexLoginPanel({
               }}
             >
               <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                通过 `codex login --with-api-key` 认证，密钥由 Codex 本地托管。
+                {tr(
+                  "通过 `codex login --with-api-key` 认证，密钥由 Codex 本地托管。",
+                  "Authenticates via `codex login --with-api-key`; credentials are stored locally by Codex.",
+                )}
               </div>
               <div className="flex gap-2">
                 <input
@@ -650,7 +689,7 @@ export function CodexLoginPanel({
                   ) : (
                     <KeyRound className="h-3.5 w-3.5" />
                   )}
-                  认证登录
+                  {tr("认证登录", "Sign In")}
                 </button>
               </div>
             </form>

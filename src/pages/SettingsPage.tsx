@@ -9,6 +9,7 @@ import {
   GitBranch,
   Globe,
   KeyRound,
+  Languages,
   Loader2,
   Monitor,
   Moon,
@@ -32,6 +33,7 @@ import type {
   AiProviderStatus,
   AppSettings,
   CodexStatus,
+  LanguagePref,
   ReasoningEffort,
   ZoteroFlushResult,
   ZoteroPendingWrite,
@@ -54,7 +56,6 @@ import {
   Badge,
   type PageProps,
   cn,
-  formatShortDateTime,
   getErrorMessage,
 } from "../components/SharedUi";
 import { AiModelSelector } from "../components/AiModelSelector";
@@ -69,37 +70,76 @@ import {
 } from "../components/Motion";
 import { useTheme, type ThemePreference } from "../components/ThemeContext";
 import { useToast } from "../components/ToastContext";
+import { resolveLocale, useI18n } from "../components/I18nContext";
 
-const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string; desc: string }> = [
-  { value: "low", label: "低 (Low)", desc: "快速响应" },
-  { value: "medium", label: "中 (Medium)", desc: "默认推荐" },
-  { value: "high", label: "高 (High)", desc: "深度推理" },
-  { value: "xhigh", label: "极高 (XHigh)", desc: "复杂科研分析" },
+const EFFORT_OPTIONS: Array<{
+  value: ReasoningEffort;
+  labelZh: string;
+  labelEn: string;
+  descZh: string;
+  descEn: string;
+}> = [
+  { value: "low", labelZh: "低 (Low)", labelEn: "Low", descZh: "快速响应", descEn: "Fast response" },
+  {
+    value: "medium",
+    labelZh: "中 (Medium)",
+    labelEn: "Medium",
+    descZh: "默认推荐",
+    descEn: "Balanced (Recommended)",
+  },
+  { value: "high", labelZh: "高 (High)", labelEn: "High", descZh: "深度推理", descEn: "Deep reasoning" },
+  {
+    value: "xhigh",
+    labelZh: "极高 (XHigh)",
+    labelEn: "XHigh",
+    descZh: "复杂科研分析",
+    descEn: "Complex research analysis",
+  },
 ];
 
-const WRITE_MODE_LABEL: Record<ZoteroStatus["writeMode"], string> = {
-  direct_sqlite: "直接写入本地 SQLite",
-  web_api: "Zotero Web API v3 实时回写",
-  queued: "安全离线回写队列（Zotero 运行中）",
+const WRITE_MODE_LABEL: Record<ZoteroStatus["writeMode"], readonly [string, string]> = {
+  direct_sqlite: ["直接写入本地 SQLite", "Direct local SQLite"],
+  web_api: ["Zotero Web API v3 实时回写", "Zotero Web API v3 live sync"],
+  queued: ["安全离线回写队列（Zotero 运行中）", "Safe write-back queue (Zotero running)"],
 };
 
-const BLOCKED_REASON_LABEL: Record<string, string> = {
-  zotero_running: "检测到 Zotero Desktop 正在运行，请先完全退出 Zotero 后再同步回写。",
-  sqlite_locked: "Zotero 数据库当前被其他进程锁定，请关闭 Zotero 后稍后重试。",
-  db_missing: "未找到本地 zotero.sqlite 数据库文件，请先检查 Zotero 数据目录配置。",
+const BLOCKED_REASON_LABEL: Record<string, readonly [string, string]> = {
+  zotero_running: [
+    "检测到 Zotero Desktop 正在运行，请先完全退出 Zotero 后再同步回写。",
+    "Zotero Desktop is running. Quit Zotero completely before syncing pending writes.",
+  ],
+  sqlite_locked: [
+    "Zotero 数据库当前被其他进程锁定，请关闭 Zotero 后稍后重试。",
+    "The Zotero database is locked by another process. Close Zotero and try again.",
+  ],
+  db_missing: [
+    "未找到本地 zotero.sqlite 数据库文件，请先检查 Zotero 数据目录配置。",
+    "Local zotero.sqlite not found. Check your Zotero data directory setting.",
+  ],
 };
 
-function formatBlockedFlushReason(res: ZoteroFlushResult): string {
+function formatBlockedFlushReason(
+  res: ZoteroFlushResult,
+  tr: (zh: string, en: string) => string,
+): string {
   const firstErr = res.errors?.[0]?.trim();
   if (firstErr) return firstErr;
   if (res.blockedReason && BLOCKED_REASON_LABEL[res.blockedReason]) {
-    return BLOCKED_REASON_LABEL[res.blockedReason];
+    const pair = BLOCKED_REASON_LABEL[res.blockedReason];
+    return tr(pair[0], pair[1]);
   }
-  return res.blockedReason || "检测到 Zotero 正在运行，请先关闭 Zotero Desktop 后再同步。";
+  return (
+    res.blockedReason ||
+    tr(
+      "检测到 Zotero 正在运行，请先关闭 Zotero Desktop 后再同步。",
+      "Zotero Desktop is running. Close Zotero before syncing.",
+    )
+  );
 }
 
 export default function SettingsPage(_props: PageProps) {
   const { theme, setTheme } = useTheme();
+  const { tr, languagePref, systemLocale, setLanguagePref, fmtDateTime } = useI18n();
   const toast = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -203,6 +243,23 @@ export default function SettingsPage(_props: PageProps) {
     void loadAll();
   }, [loadAll]);
 
+  const handleSelectLanguage = async (next: LanguagePref) => {
+    if (next === languagePref) return;
+    await setLanguagePref(next);
+    const nextLocale = resolveLocale(next, systemLocale);
+    if (next === "auto") {
+      toast.success(
+        nextLocale === "en"
+          ? "Language set to System (English)"
+          : "界面语言已切换为跟随系统（简体中文）",
+      );
+    } else if (nextLocale === "en") {
+      toast.success("Language switched to English");
+    } else {
+      toast.success("界面语言已切换为简体中文");
+    }
+  };
+
   const handleSaveProfile = async () => {
     setSavingProfile(true);
     try {
@@ -212,9 +269,9 @@ export default function SettingsPage(_props: PageProps) {
       });
       hydrateFromSettings(next);
       window.dispatchEvent(new Event("orion:settings-updated"));
-      toast.success("已更新个人科研档案");
+      toast.success(tr("已更新个人科研档案", "Researcher profile updated"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存失败");
+      toast.error(getErrorMessage(err), tr("保存失败", "Save failed"));
     } finally {
       setSavingProfile(false);
     }
@@ -228,10 +285,18 @@ export default function SettingsPage(_props: PageProps) {
       const next = await settingsUpdate({ close_to_tray: String(checked) });
       hydrateFromSettings(next);
       toast.success(
-        checked ? "已开启：关闭窗口时自动退居系统托盘" : "已关闭：点击关闭按钮将直接退出应用",
+        checked
+          ? tr(
+              "已开启：关闭窗口时自动退居系统托盘",
+              "Enabled: closing the window minimizes to system tray",
+            )
+          : tr(
+              "已关闭：点击关闭按钮将直接退出应用",
+              "Disabled: closing the window quits Orion Studio",
+            ),
       );
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存托盘设置失败");
+      toast.error(getErrorMessage(err), tr("保存托盘设置失败", "Failed to save tray preference"));
     } finally {
       setSavingTray(false);
     }
@@ -241,7 +306,7 @@ export default function SettingsPage(_props: PageProps) {
     try {
       await appQuit();
     } catch (err) {
-      toast.error(getErrorMessage(err), "退出应用失败");
+      toast.error(getErrorMessage(err), tr("退出应用失败", "Failed to quit app"));
     }
   };
 
@@ -254,7 +319,7 @@ export default function SettingsPage(_props: PageProps) {
       setPendingWrites(pending.filter((w) => w.status === "pending" || w.status === "failed"));
       window.dispatchEvent(new Event("orion:zotero-updated"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "Zotero 状态检测失败");
+      toast.error(getErrorMessage(err), tr("Zotero 状态检测失败", "Zotero check failed"));
     } finally {
       setCheckingZotero(false);
     }
@@ -267,9 +332,14 @@ export default function SettingsPage(_props: PageProps) {
       const st = await aiGetStatus();
       setAiStatus(st);
       setCodexStatus(st.codex);
-      toast.info(st.summary || (st.ready ? "AI 引擎已就绪" : "AI 引擎待配置"));
+      toast.info(
+        st.summary ||
+          (st.ready
+            ? tr("AI 引擎已就绪", "AI engine is ready")
+            : tr("AI 引擎待配置", "AI engine requires configuration")),
+      );
     } catch (err) {
-      toast.error(getErrorMessage(err), "AI 状态检测失败");
+      toast.error(getErrorMessage(err), tr("AI 状态检测失败", "AI check failed"));
     } finally {
       setCheckingAi(false);
     }
@@ -315,12 +385,12 @@ export default function SettingsPage(_props: PageProps) {
       window.dispatchEvent(new Event("orion:settings-updated"));
       toast.success(
         aiProviderMode === "custom_api"
-          ? "已保存自定义 OpenAI 兼容 API 配置"
-          : "已保存 GPT / Codex CLI 引擎配置",
+          ? tr("已保存自定义 OpenAI 兼容 API 配置", "Custom OpenAI-compatible API settings saved")
+          : tr("已保存 GPT / Codex CLI 引擎配置", "GPT / Codex CLI engine settings saved"),
       );
       await refreshAiDiagnostics();
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存 AI 引擎配置失败");
+      toast.error(getErrorMessage(err), tr("保存 AI 引擎配置失败", "Failed to save AI settings"));
     } finally {
       setSavingAi(false);
     }
@@ -333,10 +403,10 @@ export default function SettingsPage(_props: PageProps) {
       setSettings(next);
       setCustomApiKeyInput("");
       window.dispatchEvent(new Event("orion:ai-updated"));
-      toast.success("已清除自定义 API Key");
+      toast.success(tr("已清除自定义 API Key", "Custom API key cleared"));
       await refreshAiDiagnostics();
     } catch (err) {
-      toast.error(getErrorMessage(err), "清除密钥失败");
+      toast.error(getErrorMessage(err), tr("清除密钥失败", "Failed to clear key"));
     } finally {
       setSavingAi(false);
     }
@@ -344,7 +414,7 @@ export default function SettingsPage(_props: PageProps) {
 
   const handleSaveManualCustomModel = async (modelId: string, nextSavedModels: string[]) => {
     if (!isTauriRuntime()) {
-      toast.success(`已将 ${modelId} 加入常用模型`);
+      toast.success(tr("已将 {model} 加入常用模型", "Added {model} to saved models", { model: modelId }));
       return;
     }
     try {
@@ -356,9 +426,11 @@ export default function SettingsPage(_props: PageProps) {
       setCustomApiModel(next.customApiModel || modelId);
       setCustomApiSavedModels(next.customApiSavedModels ?? nextSavedModels);
       window.dispatchEvent(new Event("orion:ai-updated"));
-      toast.success(`已保存并选用模型 ${modelId}`);
+      toast.success(
+        tr("已保存并选用模型 {model}", "Saved and selected model {model}", { model: modelId }),
+      );
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存常用模型失败");
+      toast.error(getErrorMessage(err), tr("保存常用模型失败", "Failed to save model"));
     }
   };
 
@@ -376,10 +448,10 @@ export default function SettingsPage(_props: PageProps) {
       const next = await settingsUpdate(updates);
       hydrateFromSettings(next);
       setZoteroApiKeyInput("");
-      toast.success("已保存 Zotero 集成配置");
+      toast.success(tr("已保存 Zotero 集成配置", "Zotero settings saved"));
       await refreshZoteroDiagnostics();
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存 Zotero 配置失败");
+      toast.error(getErrorMessage(err), tr("保存 Zotero 配置失败", "Failed to save Zotero settings"));
     } finally {
       setSavingZotero(false);
     }
@@ -391,9 +463,9 @@ export default function SettingsPage(_props: PageProps) {
       const next = await settingsUpdate({ zotero_api_key: "__CLEAR__" });
       hydrateFromSettings(next);
       setZoteroApiKeyInput("");
-      toast.success("已清除保存的 Zotero Web API 密钥");
+      toast.success(tr("已清除保存的 Zotero Web API 密钥", "Saved Zotero Web API key cleared"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "清除密钥失败");
+      toast.error(getErrorMessage(err), tr("清除密钥失败", "Failed to clear key"));
     } finally {
       setSavingZotero(false);
     }
@@ -406,15 +478,24 @@ export default function SettingsPage(_props: PageProps) {
       const res = await zoteroFlushPendingWrites();
       setLastFlushResult(res);
       if (res.writeModeUsed === "blocked") {
-        toast.warning(formatBlockedFlushReason(res));
+        toast.warning(formatBlockedFlushReason(res, tr));
       } else if (res.failed > 0) {
-        toast.warning(`已同步 ${res.flushed} 条，失败 ${res.failed} 条`);
+        toast.warning(
+          tr("已同步 {flushed} 条，失败 {failed} 条", "Synced {flushed}, failed {failed}", {
+            flushed: res.flushed,
+            failed: res.failed,
+          }),
+        );
       } else {
-        toast.success(`成功同步回写 ${res.flushed} 条记录到 Zotero`);
+        toast.success(
+          tr("成功同步回写 {flushed} 条记录到 Zotero", "Synced {flushed} items to Zotero", {
+            flushed: res.flushed,
+          }),
+        );
       }
       await refreshZoteroDiagnostics();
     } catch (err) {
-      toast.error(getErrorMessage(err), "同步回写失败");
+      toast.error(getErrorMessage(err), tr("同步回写失败", "Zotero sync failed"));
     } finally {
       setFlushing(false);
     }
@@ -424,10 +505,10 @@ export default function SettingsPage(_props: PageProps) {
     try {
       await zoteroDeletePendingWrite(id);
       setPendingWrites((prev) => prev.filter((item) => item.id !== id));
-      toast.success("已移除该待回写项");
+      toast.success(tr("已移除该待回写项", "Removed pending write"));
       window.dispatchEvent(new Event("orion:zotero-updated"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "取消失败");
+      toast.error(getErrorMessage(err), tr("取消失败", "Removal failed"));
     }
   };
 
@@ -464,9 +545,11 @@ export default function SettingsPage(_props: PageProps) {
       setKeywordDraft("");
       setNcbiApiKeyInput("");
       setSemanticScholarApiKeyInput("");
-      toast.success("已保存研究主题关键词与学术检索配置");
+      toast.success(
+        tr("已保存研究主题关键词与学术检索配置", "Research keywords and search settings saved"),
+      );
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存失败");
+      toast.error(getErrorMessage(err), tr("保存失败", "Save failed"));
     } finally {
       setSavingTopics(false);
     }
@@ -478,9 +561,9 @@ export default function SettingsPage(_props: PageProps) {
       const next = await settingsUpdate({ ncbi_api_key: "__CLEAR__" });
       hydrateFromSettings(next);
       setNcbiApiKeyInput("");
-      toast.success("已清除 NCBI PubMed API Key");
+      toast.success(tr("已清除 NCBI PubMed API Key", "NCBI PubMed API key cleared"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "清除失败");
+      toast.error(getErrorMessage(err), tr("清除失败", "Failed to clear key"));
     } finally {
       setSavingTopics(false);
     }
@@ -492,13 +575,24 @@ export default function SettingsPage(_props: PageProps) {
       const next = await settingsUpdate({ semantic_scholar_api_key: "__CLEAR__" });
       hydrateFromSettings(next);
       setSemanticScholarApiKeyInput("");
-      toast.success("已清除 Semantic Scholar API Key");
+      toast.success(tr("已清除 Semantic Scholar API Key", "Semantic Scholar API key cleared"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "清除失败");
+      toast.error(getErrorMessage(err), tr("清除失败", "Failed to clear key"));
     } finally {
       setSavingTopics(false);
     }
   };
+
+  const systemLangName = systemLocale === "en" ? "English" : "简体中文";
+  const languageOptions: Array<{ value: LanguagePref; label: string; hint?: string }> = [
+    {
+      value: "auto",
+      label: tr("跟随系统", "System"),
+      hint: tr("当前：{lang}", "Active: {lang}", { lang: systemLangName }),
+    },
+    { value: "zh-CN", label: "简体中文" },
+    { value: "en", label: "English" },
+  ];
 
   return (
     <div className="mx-auto max-w-[980px] px-6 py-6">
@@ -507,7 +601,7 @@ export default function SettingsPage(_props: PageProps) {
           className="text-[24px] font-semibold tracking-tight"
           style={{ color: "var(--text-primary)" }}
         >
-          设置中心
+          {tr("设置中心", "Settings")}
         </h1>
 
         <button
@@ -516,7 +610,7 @@ export default function SettingsPage(_props: PageProps) {
           className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-          刷新诊断
+          {tr("刷新诊断", "Refresh Diagnostics")}
         </button>
       </div>
 
@@ -527,7 +621,7 @@ export default function SettingsPage(_props: PageProps) {
             <div className="flex items-center gap-2">
               <User className="h-4 w-4" style={{ color: "var(--accent)" }} />
               <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                个人科研档案
+                {tr("个人科研档案", "Researcher Profile")}
               </h2>
             </div>
             <button
@@ -536,7 +630,7 @@ export default function SettingsPage(_props: PageProps) {
               className="orion-btn-secondary px-2.5 py-1 text-[12px]"
             >
               <Wand2 className="h-3.5 w-3.5" />
-              重新打开首次引导
+              {tr("重新打开首次引导", "Re-run Setup Wizard")}
             </button>
           </div>
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -545,13 +639,13 @@ export default function SettingsPage(_props: PageProps) {
                 className="mb-1.5 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                用户名 / 科研称呼
+                {tr("用户名 / 科研称呼", "Display Name")}
               </label>
               <input
                 type="text"
                 value={userName}
                 onChange={(e) => setUserName(e.target.value)}
-                placeholder="例如：Dr. Lin / Alex Chen"
+                placeholder={tr("例如：Dr. Lin / Alex Chen", "e.g., Dr. Lin / Alex Chen")}
                 className="orion-input w-full px-3 py-2 text-[13px]"
               />
             </div>
@@ -561,13 +655,16 @@ export default function SettingsPage(_props: PageProps) {
                 className="mb-1.5 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                所属机构 / 学院 / 课题组（可选）
+                {tr("所属机构 / 学院 / 课题组（可选）", "Institution / Lab (optional)")}
               </label>
               <input
                 type="text"
                 value={userAffiliation}
                 onChange={(e) => setUserAffiliation(e.target.value)}
-                placeholder="例如：AI Research Lab / 生命科学学院"
+                placeholder={tr(
+                  "例如：AI Research Lab / 生命科学学院",
+                  "e.g., AI Research Lab / School of Life Sciences",
+                )}
                 className="orion-input w-full px-3 py-2 text-[13px]"
               />
             </div>
@@ -585,364 +682,101 @@ export default function SettingsPage(_props: PageProps) {
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              保存个人档案
+              {tr("保存个人档案", "Save Profile")}
             </button>
           </div>
         </section>
 
-        {/* 2. Dual AI Provider Engine (GPT / Codex Login vs Custom OpenAI-Compatible API) */}
-        <section className="orion-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {aiProviderMode === "custom_api" ? (
-                <Globe className="h-4 w-4" style={{ color: "var(--purple)" }} />
-              ) : (
-                <Terminal className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              )}
-              <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                AI 推理引擎配置
-              </h2>
-              {aiStatus && (
-                <Badge variant={aiStatus.ready ? "emerald" : "amber"} size="xs" dot>
-                  {aiStatus.ready ? "已就绪" : "待配置"}
-                </Badge>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void refreshAiDiagnostics()}
-              disabled={checkingAi}
-              className="orion-btn-secondary px-2.5 py-1 text-[12px]"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", checkingAi && "animate-spin")} />
-              健康检查
-            </button>
-          </div>
-
-          {/* Segmented Provider Switcher */}
-          <div
-            className="mt-4 grid grid-cols-1 gap-2 rounded-xl border p-1 sm:grid-cols-2"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-subtle)",
-            }}
-          >
-            <button
-              type="button"
-              data-ripple="true"
-              onClick={() => setAiProviderMode("codex_cli")}
-              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors"
-              style={{
-                color:
-                  aiProviderMode === "codex_cli" ? "var(--accent)" : "var(--text-secondary)",
-              }}
-            >
-              {aiProviderMode === "codex_cli" && (
-                <motion.span
-                  layoutId="settings-ai-provider"
-                  transition={ORION_SPRING_PILL}
-                  className="pointer-events-none absolute inset-0 rounded-lg border"
-                  style={{
-                    backgroundColor: "var(--accent-soft)",
-                    borderColor: "var(--accent-border)",
-                  }}
-                />
-              )}
-              <Terminal className="relative z-10 h-4 w-4" />
-              <span className="relative z-10">GPT (ChatGPT / Codex 登录)</span>
-            </button>
-
-            <button
-              type="button"
-              data-ripple="true"
-              onClick={() => setAiProviderMode("custom_api")}
-              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors"
-              style={{
-                color:
-                  aiProviderMode === "custom_api" ? "var(--purple)" : "var(--text-secondary)",
-              }}
-            >
-              {aiProviderMode === "custom_api" && (
-                <motion.span
-                  layoutId="settings-ai-provider"
-                  transition={ORION_SPRING_PILL}
-                  className="pointer-events-none absolute inset-0 rounded-lg border"
-                  style={{
-                    backgroundColor: "var(--purple-soft)",
-                    borderColor: "var(--purple-border)",
-                  }}
-                />
-              )}
-              <Globe className="relative z-10 h-4 w-4" />
-              <span className="relative z-10">自定义 API (OpenAI 兼容)</span>
-            </button>
-          </div>
-
-          <AnimatePresence mode="wait" initial={false}>
-            {/* Mode A: Codex CLI (ChatGPT Login) */}
-            {aiProviderMode === "codex_cli" ? (
-              <motion.div
-                key="settings-provider-codex"
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
-                className="mt-4 space-y-4"
-              >
-              <CodexLoginPanel
-                status={codexStatus}
-                onStatusChange={(next) => {
-                  setCodexStatus(next);
-                  setAiStatus((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          codex: next,
-                          ready:
-                            prev.activeProvider === "codex_cli"
-                              ? next.binaryExists && next.authenticated
-                              : prev.ready,
-                        }
-                      : prev,
-                  );
-                }}
-                onSwitchToCustomApi={() => setAiProviderMode("custom_api")}
-              />
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    className="mb-1.5 block text-[12px] font-medium"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    默认 GPT 模型
-                  </label>
-                  <AiModelSelector
-                    variant="field"
-                    provider="codex_cli"
-                    allowProviderSwitch={false}
-                    value={codexModel}
-                    onChange={setCodexModel}
-                    placeholder="选择 GPT 模型..."
-                  />
-                </div>
-
-                <div>
-                  <label
-                    className="mb-1.5 block text-[12px] font-medium"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    默认推理强度 (Reasoning Effort)
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    {EFFORT_OPTIONS.map((opt) => {
-                      const active = codexEffort === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          data-ripple="true"
-                          onClick={() => setCodexEffort(opt.value)}
-                          title={opt.desc}
-                          className="relative rounded-lg border px-2 py-2 text-center text-[12px] font-medium transition-colors"
-                          style={{
-                            backgroundColor: active ? "transparent" : "var(--bg-elevated)",
-                            borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                            color: active ? "var(--accent)" : "var(--text-secondary)",
-                          }}
-                        >
-                          {active && (
-                            <ActivePill
-                              layoutId="settings-effort-pill"
-                              className="pointer-events-none absolute inset-0 rounded-[7px]"
-                              style={{ backgroundColor: "var(--accent-soft)" }}
-                            />
-                          )}
-                          <span className="relative z-10">{opt.value}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  className="mb-1.5 block text-[12px] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  Codex CLI 可执行文件路径（留空则自动检测 PATH 与全局 npm）
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={codexPath}
-                    onChange={(e) => setCodexPath(e.target.value)}
-                    placeholder="自动检测本机 codex 可执行文件"
-                    className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handlePickCodexBinary()}
-                    className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    浏览...
-                  </button>
-                </div>
-              </div>
-
-              <div
-                className="flex items-center justify-between rounded-xl border p-3.5"
-                style={{ borderColor: "var(--border-subtle)" }}
-              >
-                <div>
-                  <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-                    允许启用用户自配 Codex MCP 工具（可选）
-                  </div>
-                  <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    学术搜索与引用导出已内置，默认关闭即可
-                  </p>
-                </div>
-                <label className="relative inline-flex cursor-pointer items-center">
-                  <input
-                    type="checkbox"
-                    checked={codexUseMcp}
-                    onChange={(e) => setCodexUseMcp(e.target.checked)}
-                    className="peer sr-only"
-                  />
-                  <div
-                    className="h-5 w-9 rounded-full transition-colors"
-                    style={{
-                      backgroundColor: codexUseMcp ? "var(--accent)" : "var(--border-strong)",
-                    }}
-                  />
-                  <span
-                    className={cn(
-                      "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
-                      codexUseMcp && "translate-x-4",
-                    )}
-                  />
-                </label>
-              </div>
-            </motion.div>
-          ) : (
-            /* Mode B: Custom OpenAI-Compatible API */
-            <motion.div
-              key="settings-provider-custom"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
-              className="mt-4"
-            >
-              <CustomApiConfigPanel
-                baseUrl={customApiBaseUrl}
-                onBaseUrlChange={setCustomApiBaseUrl}
-                apiKeyInput={customApiKeyInput}
-                onApiKeyInputChange={setCustomApiKeyInput}
-                apiKeySet={Boolean(settings?.customApiKeySet)}
-                onClearApiKey={handleClearCustomApiKey}
-                model={customApiModel}
-                onModelChange={setCustomApiModel}
-                savedModels={customApiSavedModels}
-                onSavedModelsChange={setCustomApiSavedModels}
-                onSaveManualModel={handleSaveManualCustomModel}
-              />
-            </motion.div>
-          )}
-          </AnimatePresence>
-
-          <div className="mt-4 flex justify-end">
-            <button
-              type="button"
-              disabled={savingAi}
-              onClick={() => void handleSaveAiProvider()}
-              className="orion-btn-primary px-4 py-1.5 text-[13px]"
-            >
-              {savingAi ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              {aiProviderMode === "custom_api" ? "保存并启用自定义 API" : "保存并启用 GPT / Codex"}
-            </button>
-          </div>
-        </section>
-
-        {/* 3. Desktop Window & System Tray Behavior */}
-        <section className="orion-card p-5">
-          <div className="flex items-center gap-2">
-            <AppWindow className="h-4 w-4" style={{ color: "var(--accent)" }} />
-            <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              窗口与系统托盘行为
-            </h2>
-          </div>
-
-          <div
-            className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                关闭窗口时最小化到系统托盘
-              </div>
-              <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                关闭按钮隐藏窗口至托盘，点击托盘图标恢复
-              </p>
-            </div>
-            <label className="relative inline-flex cursor-pointer items-center">
-              <input
-                type="checkbox"
-                disabled={savingTray}
-                checked={closeToTray}
-                onChange={(e) => void handleToggleCloseToTray(e.target.checked)}
-                className="peer sr-only"
-              />
-              <div
-                className="h-5 w-9 rounded-full transition-colors"
-                style={{
-                  backgroundColor: closeToTray ? "var(--accent)" : "var(--border-strong)",
-                }}
-              />
-              <span
-                className={cn(
-                  "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
-                  closeToTray && "translate-x-4",
-                )}
-              />
-            </label>
-          </div>
-
-          <div className="mt-3.5 flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => void handleQuitApp()}
-              className="orion-btn-danger shrink-0 px-3.5 py-1.5 text-[12.5px]"
-            >
-              <Power className="h-3.5 w-3.5" />
-              彻底退出
-            </button>
-          </div>
-        </section>
-
-        {/* 4. Appearance / Theme & Navigation */}
+        {/* 2. Appearance, Language & Navigation */}
         <section className="orion-card p-5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4" style={{ color: "var(--accent)" }} />
             <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              外观与导航
+              {tr("外观、语言与导航", "Appearance & Language")}
             </h2>
           </div>
 
+          {/* Language Selector (Prominent, right beside Theme) */}
+          <div
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3.5"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Languages className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                <span
+                  className="text-[13.5px] font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {tr("界面语言", "Language")}
+                </span>
+                {languagePref === "auto" && (
+                  <Badge variant="accent" size="xs">
+                    {tr("当前：{lang}", "Active: {lang}", { lang: systemLangName })}
+                  </Badge>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {tr(
+                  "即时切换界面与系统托盘语言，无需重启应用",
+                  "Updates UI and system tray language immediately without restart",
+                )}
+              </p>
+            </div>
+
+            <div
+              className="grid grid-cols-3 gap-1 rounded-xl border p-1"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+              role="radiogroup"
+              aria-label={tr("界面语言", "Interface language")}
+            >
+              {languageOptions.map((opt) => {
+                const active = languagePref === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-ripple="true"
+                    onClick={() => void handleSelectLanguage(opt.value)}
+                    title={opt.hint}
+                    className="relative cursor-pointer rounded-lg px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors"
+                    style={{
+                      color: active ? "var(--accent)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {active && (
+                      <ActivePill
+                        layoutId="settings-language-pill"
+                        className="pointer-events-none absolute inset-0 rounded-lg border"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          borderColor: "var(--accent-border)",
+                        }}
+                      />
+                    )}
+                    <span className="relative z-10">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Theme Cards */}
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
             {(
               [
                 {
                   id: "dark" as ThemePreference,
-                  title: "深色模式",
-                  subtitle: "PhD Studio 高密度暗色",
+                  title: tr("深色模式", "Dark"),
+                  subtitle: tr("PhD Studio 高密度暗色", "PhD Studio high-density dark"),
                   icon: Moon,
                   previewBg: "#0c0e12",
                   previewCard: "#13161c",
@@ -950,8 +784,8 @@ export default function SettingsPage(_props: PageProps) {
                 },
                 {
                   id: "light" as ThemePreference,
-                  title: "浅色模式",
-                  subtitle: "ScholarFlow 清爽亮色",
+                  title: tr("浅色模式", "Light"),
+                  subtitle: tr("ScholarFlow 清爽亮色", "ScholarFlow crisp light"),
                   icon: Sun,
                   previewBg: "#f5f7fa",
                   previewCard: "#ffffff",
@@ -959,8 +793,8 @@ export default function SettingsPage(_props: PageProps) {
                 },
                 {
                   id: "system" as ThemePreference,
-                  title: "跟随系统",
-                  subtitle: "自动匹配操作系统外观",
+                  title: tr("跟随系统", "System"),
+                  subtitle: tr("自动匹配操作系统外观", "Matches your OS appearance"),
                   icon: Monitor,
                   previewBg: "linear-gradient(135deg, #0c0e12 50%, #f5f7fa 50%)",
                   previewCard: "#191d26",
@@ -1005,7 +839,7 @@ export default function SettingsPage(_props: PageProps) {
                       <Icon className="h-3.5 w-3.5" />
                       {opt.title}
                     </span>
-                    {active && <Badge variant="accent">当前</Badge>}
+                    {active && <Badge variant="accent">{tr("当前", "Active")}</Badge>}
                   </div>
                   <span className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                     {opt.subtitle}
@@ -1021,22 +855,377 @@ export default function SettingsPage(_props: PageProps) {
           >
             <div>
               <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-                左侧导航排序
+                {tr("左侧导航排序", "Sidebar Navigation Order")}
               </div>
               <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                在左侧导航栏直接上下拖动调整模块顺序
+                {tr(
+                  "在左侧导航栏直接上下拖动调整模块顺序",
+                  "Drag items vertically in the sidebar to reorder modules",
+                )}
               </p>
             </div>
             <button
               type="button"
               onClick={() => {
                 window.dispatchEvent(new Event("orion:nav-order-reset"));
-                toast.success("已恢复默认导航顺序");
+                toast.success(tr("已恢复默认导航顺序", "Navigation order reset to default"));
               }}
               className="orion-btn-secondary px-3 py-1.5 text-[12px]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              恢复默认顺序
+              {tr("恢复默认顺序", "Reset Order")}
+            </button>
+          </div>
+        </section>
+
+        {/* 3. Dual AI Provider Engine (GPT / Codex Login vs Custom OpenAI-Compatible API) */}
+        <section className="orion-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {aiProviderMode === "custom_api" ? (
+                <Globe className="h-4 w-4" style={{ color: "var(--purple)" }} />
+              ) : (
+                <Terminal className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              )}
+              <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                {tr("AI 推理引擎配置", "AI Engine")}
+              </h2>
+              {aiStatus && (
+                <Badge variant={aiStatus.ready ? "emerald" : "amber"} size="xs" dot>
+                  {aiStatus.ready ? tr("已就绪", "Ready") : tr("待配置", "Setup Required")}
+                </Badge>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void refreshAiDiagnostics()}
+              disabled={checkingAi}
+              className="orion-btn-secondary px-2.5 py-1 text-[12px]"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", checkingAi && "animate-spin")} />
+              {tr("健康检查", "Health Check")}
+            </button>
+          </div>
+
+          {/* Segmented Provider Switcher */}
+          <div
+            className="mt-4 grid grid-cols-1 gap-2 rounded-xl border p-1 sm:grid-cols-2"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <button
+              type="button"
+              data-ripple="true"
+              onClick={() => setAiProviderMode("codex_cli")}
+              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors"
+              style={{
+                color:
+                  aiProviderMode === "codex_cli" ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              {aiProviderMode === "codex_cli" && (
+                <motion.span
+                  layoutId="settings-ai-provider"
+                  transition={ORION_SPRING_PILL}
+                  className="pointer-events-none absolute inset-0 rounded-lg border"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    borderColor: "var(--accent-border)",
+                  }}
+                />
+              )}
+              <Terminal className="relative z-10 h-4 w-4" />
+              <span className="relative z-10">
+                {tr("GPT (ChatGPT / Codex 登录)", "GPT (ChatGPT / Codex)")}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-ripple="true"
+              onClick={() => setAiProviderMode("custom_api")}
+              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors"
+              style={{
+                color:
+                  aiProviderMode === "custom_api" ? "var(--purple)" : "var(--text-secondary)",
+              }}
+            >
+              {aiProviderMode === "custom_api" && (
+                <motion.span
+                  layoutId="settings-ai-provider"
+                  transition={ORION_SPRING_PILL}
+                  className="pointer-events-none absolute inset-0 rounded-lg border"
+                  style={{
+                    backgroundColor: "var(--purple-soft)",
+                    borderColor: "var(--purple-border)",
+                  }}
+                />
+              )}
+              <Globe className="relative z-10 h-4 w-4" />
+              <span className="relative z-10">
+                {tr("自定义 API (OpenAI 兼容)", "Custom API (OpenAI-Compatible)")}
+              </span>
+            </button>
+          </div>
+
+          <AnimatePresence mode="wait" initial={false}>
+            {/* Mode A: Codex CLI (ChatGPT Login) */}
+            {aiProviderMode === "codex_cli" ? (
+              <motion.div
+                key="settings-provider-codex"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
+                className="mt-4 space-y-4"
+              >
+                <CodexLoginPanel
+                  status={codexStatus}
+                  onStatusChange={(next) => {
+                    setCodexStatus(next);
+                    setAiStatus((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            codex: next,
+                            ready:
+                              prev.activeProvider === "codex_cli"
+                                ? next.binaryExists && next.authenticated
+                                : prev.ready,
+                          }
+                        : prev,
+                    );
+                  }}
+                  onSwitchToCustomApi={() => setAiProviderMode("custom_api")}
+                />
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      className="mb-1.5 block text-[12px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("默认 GPT 模型", "Default GPT Model")}
+                    </label>
+                    <AiModelSelector
+                      variant="field"
+                      provider="codex_cli"
+                      allowProviderSwitch={false}
+                      value={codexModel}
+                      onChange={setCodexModel}
+                      placeholder={tr("选择 GPT 模型...", "Select GPT model...")}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      className="mb-1.5 block text-[12px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("默认推理强度 (Reasoning Effort)", "Default Reasoning Effort")}
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {EFFORT_OPTIONS.map((opt) => {
+                        const active = codexEffort === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-ripple="true"
+                            onClick={() => setCodexEffort(opt.value)}
+                            title={tr(opt.descZh, opt.descEn)}
+                            className="relative rounded-lg border px-2 py-2 text-center text-[12px] font-medium transition-colors"
+                            style={{
+                              backgroundColor: active ? "transparent" : "var(--bg-elevated)",
+                              borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                              color: active ? "var(--accent)" : "var(--text-secondary)",
+                            }}
+                          >
+                            {active && (
+                              <ActivePill
+                                layoutId="settings-effort-pill"
+                                className="pointer-events-none absolute inset-0 rounded-[7px]"
+                                style={{ backgroundColor: "var(--accent-soft)" }}
+                              />
+                            )}
+                            <span className="relative z-10">{opt.value}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    className="mb-1.5 block text-[12px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {tr(
+                      "Codex CLI 可执行文件路径（留空则自动检测 PATH 与全局 npm）",
+                      "Codex CLI Executable Path (leave blank to auto-detect PATH & global npm)",
+                    )}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={codexPath}
+                      onChange={(e) => setCodexPath(e.target.value)}
+                      placeholder={tr("自动检测本机 codex 可执行文件", "Auto-detect local codex binary")}
+                      className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handlePickCodexBinary()}
+                      className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {tr("浏览...", "Browse...")}
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className="flex items-center justify-between rounded-xl border p-3.5"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
+                      {tr("允许启用用户自配 Codex MCP 工具（可选）", "Enable custom Codex MCP tools (optional)")}
+                    </div>
+                    <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {tr(
+                        "学术搜索与引用导出已内置，默认关闭即可",
+                        "Academic search and citation export are built in; keep disabled unless needed",
+                      )}
+                    </p>
+                  </div>
+                  <label className="relative inline-flex cursor-pointer items-center">
+                    <input
+                      type="checkbox"
+                      checked={codexUseMcp}
+                      onChange={(e) => setCodexUseMcp(e.target.checked)}
+                      className="peer sr-only"
+                    />
+                    <div
+                      className="h-5 w-9 rounded-full transition-colors"
+                      style={{
+                        backgroundColor: codexUseMcp ? "var(--accent)" : "var(--border-strong)",
+                      }}
+                    />
+                    <span
+                      className={cn(
+                        "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+                        codexUseMcp && "translate-x-4",
+                      )}
+                    />
+                  </label>
+                </div>
+              </motion.div>
+            ) : (
+              /* Mode B: Custom OpenAI-Compatible API */
+              <motion.div
+                key="settings-provider-custom"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
+                className="mt-4"
+              >
+                <CustomApiConfigPanel
+                  baseUrl={customApiBaseUrl}
+                  onBaseUrlChange={setCustomApiBaseUrl}
+                  apiKeyInput={customApiKeyInput}
+                  onApiKeyInputChange={setCustomApiKeyInput}
+                  apiKeySet={Boolean(settings?.customApiKeySet)}
+                  onClearApiKey={handleClearCustomApiKey}
+                  model={customApiModel}
+                  onModelChange={setCustomApiModel}
+                  savedModels={customApiSavedModels}
+                  onSavedModelsChange={setCustomApiSavedModels}
+                  onSaveManualModel={handleSaveManualCustomModel}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              disabled={savingAi}
+              onClick={() => void handleSaveAiProvider()}
+              className="orion-btn-primary px-4 py-1.5 text-[13px]"
+            >
+              {savingAi ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              {aiProviderMode === "custom_api"
+                ? tr("保存并启用自定义 API", "Save & Enable Custom API")
+                : tr("保存并启用 GPT / Codex", "Save & Enable GPT / Codex")}
+            </button>
+          </div>
+        </section>
+
+        {/* 4. Desktop Window & System Tray Behavior */}
+        <section className="orion-card p-5">
+          <div className="flex items-center gap-2">
+            <AppWindow className="h-4 w-4" style={{ color: "var(--accent)" }} />
+            <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              {tr("窗口与系统托盘行为", "Window & System Tray")}
+            </h2>
+          </div>
+
+          <div
+            className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                {tr("关闭窗口时最小化到系统托盘", "Minimize to system tray on close")}
+              </div>
+              <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {tr(
+                  "关闭按钮隐藏窗口至托盘，点击托盘图标恢复",
+                  "Hide the window to the tray instead of quitting; click the tray icon to restore",
+                )}
+              </p>
+            </div>
+            <label className="relative inline-flex cursor-pointer items-center">
+              <input
+                type="checkbox"
+                disabled={savingTray}
+                checked={closeToTray}
+                onChange={(e) => void handleToggleCloseToTray(e.target.checked)}
+                className="peer sr-only"
+              />
+              <div
+                className="h-5 w-9 rounded-full transition-colors"
+                style={{
+                  backgroundColor: closeToTray ? "var(--accent)" : "var(--border-strong)",
+                }}
+              />
+              <span
+                className={cn(
+                  "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+                  closeToTray && "translate-x-4",
+                )}
+              />
+            </label>
+          </div>
+
+          <div className="mt-3.5 flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => void handleQuitApp()}
+              className="orion-btn-danger shrink-0 px-3.5 py-1.5 text-[12.5px]"
+            >
+              <Power className="h-3.5 w-3.5" />
+              {tr("彻底退出", "Quit Orion Studio")}
             </button>
           </div>
         </section>
@@ -1047,7 +1236,7 @@ export default function SettingsPage(_props: PageProps) {
             <div className="flex items-center gap-2">
               <BookOpen className="h-4 w-4" style={{ color: "var(--accent)" }} />
               <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                Zotero 7 本地集成与安全回写
+                {tr("Zotero 7 本地集成与安全回写", "Zotero 7 Integration & Safe Write-Back")}
               </h2>
             </div>
             <button
@@ -1057,7 +1246,7 @@ export default function SettingsPage(_props: PageProps) {
               className="orion-btn-secondary px-2.5 py-1 text-[12px]"
             >
               <RefreshCw className={cn("h-3.5 w-3.5", checkingZotero && "animate-spin")} />
-              重新诊断
+              {tr("重新诊断", "Re-check")}
             </button>
           </div>
 
@@ -1071,18 +1260,18 @@ export default function SettingsPage(_props: PageProps) {
             >
               <div>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  数据库状态
+                  {tr("数据库状态", "Database")}
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 text-[13px] font-medium">
                   {zoteroStatus.dbExists ? (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5" style={{ color: "var(--emerald)" }} />
-                      <span>已找到 zotero.sqlite</span>
+                      <span>{tr("已找到 zotero.sqlite", "zotero.sqlite found")}</span>
                     </>
                   ) : (
                     <>
                       <AlertCircle className="h-3.5 w-3.5" style={{ color: "var(--danger)" }} />
-                      <span>未找到数据库</span>
+                      <span>{tr("未找到数据库", "Database not found")}</span>
                     </>
                   )}
                 </div>
@@ -1090,31 +1279,38 @@ export default function SettingsPage(_props: PageProps) {
 
               <div>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  文献库规模
+                  {tr("文献库规模", "Library Size")}
                 </div>
                 <div className="mt-1 tabular-nums text-[13px] font-medium">
-                  <AnimatedNumber value={zoteroStatus.totalItems} /> 篇 ·{" "}
-                  <AnimatedNumber value={zoteroStatus.totalCollections} /> 个分类
+                  <AnimatedNumber value={zoteroStatus.totalItems} />
+                  {tr(" 篇 · ", " items · ")}
+                  <AnimatedNumber value={zoteroStatus.totalCollections} />
+                  {tr(" 个分类", " collections")}
                 </div>
               </div>
 
               <div>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  客户端运行状态
+                  {tr("客户端运行状态", "Zotero Client")}
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 text-[13px] font-medium">
                   <Badge variant={zoteroStatus.zoteroRunning ? "amber" : "emerald"} size="xs" dot>
-                    {zoteroStatus.zoteroRunning ? "Zotero 运行中" : "Zotero 未运行"}
+                    {zoteroStatus.zoteroRunning
+                      ? tr("Zotero 运行中", "Running")
+                      : tr("Zotero 未运行", "Closed")}
                   </Badge>
                 </div>
               </div>
 
               <div>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  当前写入模式
+                  {tr("当前写入模式", "Write Mode")}
                 </div>
                 <div className="mt-1 text-[12.5px] font-medium" style={{ color: "var(--accent)" }}>
-                  {WRITE_MODE_LABEL[zoteroStatus.writeMode]}
+                  {tr(
+                    WRITE_MODE_LABEL[zoteroStatus.writeMode][0],
+                    WRITE_MODE_LABEL[zoteroStatus.writeMode][1],
+                  )}
                 </div>
               </div>
             </div>
@@ -1126,14 +1322,17 @@ export default function SettingsPage(_props: PageProps) {
               className="mb-1.5 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              Zotero 本地数据目录（包含 zotero.sqlite 与 storage/）
+              {tr(
+                "Zotero 本地数据目录（包含 zotero.sqlite 与 storage/）",
+                "Zotero Data Directory (containing zotero.sqlite and storage/)",
+              )}
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={zoteroDir}
                 onChange={(e) => setZoteroDir(e.target.value)}
-                placeholder="例如 C:\Users\YourName\Zotero"
+                placeholder={tr("例如 C:\\Users\\YourName\\Zotero", "e.g., C:\\Users\\YourName\\Zotero")}
                 className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
               />
               <button
@@ -1142,7 +1341,7 @@ export default function SettingsPage(_props: PageProps) {
                 className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                选择目录
+                {tr("选择目录", "Choose Folder")}
               </button>
             </div>
           </div>
@@ -1158,17 +1357,21 @@ export default function SettingsPage(_props: PageProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="flex items-center gap-2 text-[13.5px] font-semibold">
-                  <span>Zotero 待回写队列</span>
+                  <span>{tr("Zotero 待回写队列", "Pending Zotero Write-Back Queue")}</span>
                   <Badge
                     variant={pendingWrites.length > 0 ? "amber" : "emerald"}
                     size="xs"
                     className="tabular-nums"
                   >
-                    <AnimatedNumber value={pendingWrites.length} /> 条待同步
+                    <AnimatedNumber value={pendingWrites.length} />
+                    {tr(" 条待同步", " pending")}
                   </Badge>
                 </div>
                 <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  Zotero 运行时变更暂存于此，关闭 Zotero 后同步写回（写前自动备份）
+                  {tr(
+                    "Zotero 运行时变更暂存于此，关闭 Zotero 后同步写回（写前自动备份）",
+                    "Changes made while Zotero is open are queued here and synced safely after Zotero closes (with automatic backup)",
+                  )}
                 </p>
               </div>
               <button
@@ -1182,7 +1385,7 @@ export default function SettingsPage(_props: PageProps) {
                 ) : (
                   <UploadCloud className="h-3.5 w-3.5" />
                 )}
-                立即同步回 Zotero
+                {tr("立即同步回 Zotero", "Sync to Zotero Now")}
               </button>
             </div>
 
@@ -1201,8 +1404,26 @@ export default function SettingsPage(_props: PageProps) {
                 }}
               >
                 {lastFlushResult.writeModeUsed === "blocked"
-                  ? `已安全暂停回写：${formatBlockedFlushReason(lastFlushResult)}`
-                  : `回写完成：成功 ${lastFlushResult.flushed} 条，失败 ${lastFlushResult.failed} 条，剩余 ${lastFlushResult.remaining} 条${lastFlushResult.backupPath ? `（已自动备份至 ${lastFlushResult.backupPath}）` : ""}`}
+                  ? tr(
+                      "已安全暂停回写：{reason}",
+                      "Write-back paused safely: {reason}",
+                      { reason: formatBlockedFlushReason(lastFlushResult, tr) },
+                    )
+                  : `${tr(
+                      "回写完成：成功 {flushed} 条，失败 {failed} 条，剩余 {remaining} 条",
+                      "Sync complete: {flushed} synced, {failed} failed, {remaining} remaining",
+                      {
+                        flushed: lastFlushResult.flushed,
+                        failed: lastFlushResult.failed,
+                        remaining: lastFlushResult.remaining,
+                      },
+                    )}${
+                      lastFlushResult.backupPath
+                        ? tr("（已自动备份至 {path}）", " (backup saved to {path})", {
+                            path: lastFlushResult.backupPath,
+                          })
+                        : ""
+                    }`}
               </div>
             )}
 
@@ -1225,10 +1446,10 @@ export default function SettingsPage(_props: PageProps) {
                         size="xs"
                       >
                         {item.writeType === "delete_annotation"
-                          ? "删除高亮"
+                          ? tr("删除高亮", "Delete Highlight")
                           : item.writeType === "annotation"
-                            ? "PDF 批注"
-                            : "文献笔记"}
+                            ? tr("PDF 批注", "PDF Annotation")
+                            : tr("文献笔记", "Item Note")}
                       </Badge>
                       <span
                         className="font-mono text-[11.5px]"
@@ -1237,7 +1458,7 @@ export default function SettingsPage(_props: PageProps) {
                         {item.targetItemKey}
                       </span>
                       <span className="truncate text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                        {formatShortDateTime(item.createdAt)}
+                        {fmtDateTime(item.createdAt)}
                         {item.errorMessage ? ` · ${item.errorMessage}` : ""}
                       </span>
                     </div>
@@ -1245,7 +1466,7 @@ export default function SettingsPage(_props: PageProps) {
                       type="button"
                       onClick={() => void handleCancelPendingItem(item.id)}
                       className="orion-btn-ghost p-1"
-                      title="取消此待回写项"
+                      title={tr("取消此待回写项", "Remove queued write")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1263,10 +1484,13 @@ export default function SettingsPage(_props: PageProps) {
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Zotero Web API v3（可选）
+                  {tr("Zotero Web API v3（可选）", "Zotero Web API v3 (Optional)")}
                 </div>
                 <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                  开启后经官方 API 实时同步批注与笔记
+                  {tr(
+                    "开启后经官方 API 实时同步批注与笔记",
+                    "Sync annotations and notes live through the official Zotero API",
+                  )}
                 </p>
               </div>
               <label className="relative inline-flex cursor-pointer items-center">
@@ -1304,7 +1528,10 @@ export default function SettingsPage(_props: PageProps) {
                     type="text"
                     value={zoteroUserId}
                     onChange={(e) => setZoteroUserId(e.target.value)}
-                    placeholder="数字 User ID（在 zotero.org/settings/keys 查看）"
+                    placeholder={tr(
+                      "数字 User ID（在 zotero.org/settings/keys 查看）",
+                      "Numeric User ID (see zotero.org/settings/keys)",
+                    )}
                     className="orion-input w-full px-3 py-1.5 text-[12.5px]"
                   />
                 </div>
@@ -1315,13 +1542,13 @@ export default function SettingsPage(_props: PageProps) {
                       className="text-[12px] font-medium"
                       style={{ color: "var(--text-secondary)" }}
                     >
-                      API Key（只写不回显）
+                      {tr("API Key（只写不回显）", "API Key (write-only)")}
                     </label>
                     {settings?.zoteroApiKeySet && (
                       <div className="flex items-center gap-1.5">
                         <Badge variant="emerald" size="xs">
                           <KeyRound className="h-2.5 w-2.5" />
-                          已安全设置
+                          {tr("已安全设置", "Saved")}
                         </Badge>
                         <button
                           type="button"
@@ -1329,7 +1556,7 @@ export default function SettingsPage(_props: PageProps) {
                           className="text-[11px] hover:underline"
                           style={{ color: "var(--danger)" }}
                         >
-                          清除
+                          {tr("清除", "Clear")}
                         </button>
                       </div>
                     )}
@@ -1341,8 +1568,8 @@ export default function SettingsPage(_props: PageProps) {
                     autoComplete="new-password"
                     placeholder={
                       settings?.zoteroApiKeySet
-                        ? "已保存密钥（留空保持不变，输入将覆盖）"
-                        : "粘贴具有写入权限的 Zotero API Key"
+                        ? tr("已保存密钥（留空保持不变，输入将覆盖）", "Saved securely (leave blank to keep)")
+                        : tr("粘贴具有写入权限的 Zotero API Key", "Paste a Zotero API key with write access")
                     }
                     className="orion-input w-full px-3 py-1.5 text-[12.5px]"
                   />
@@ -1363,7 +1590,7 @@ export default function SettingsPage(_props: PageProps) {
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              保存 Zotero 配置
+              {tr("保存 Zotero 配置", "Save Zotero Settings")}
             </button>
           </div>
         </section>
@@ -1374,7 +1601,7 @@ export default function SettingsPage(_props: PageProps) {
             <div className="flex items-center gap-2">
               <Tag className="h-4 w-4" style={{ color: "var(--accent)" }} />
               <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                研究线与学术检索配置
+                {tr("研究线与学术检索配置", "Research Lines & Academic Search")}
               </h2>
             </div>
             <button
@@ -1383,7 +1610,7 @@ export default function SettingsPage(_props: PageProps) {
               className="orion-btn-secondary px-3 py-1 text-[12px]"
             >
               <GitBranch className="h-3.5 w-3.5" />
-              管理研究线
+              {tr("管理研究线", "Manage Research Lines")}
             </button>
           </div>
 
@@ -1393,7 +1620,7 @@ export default function SettingsPage(_props: PageProps) {
                 className="mb-1.5 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                研究主题关键词 (<AnimatedNumber value={keywords.length} />)
+                {tr("研究主题关键词", "Research Keywords")} (<AnimatedNumber value={keywords.length} />)
               </label>
               <div className="mb-2.5 flex flex-wrap gap-1.5">
                 {keywords.map((kw) => (
@@ -1412,7 +1639,7 @@ export default function SettingsPage(_props: PageProps) {
                       onClick={() => setKeywords((prev) => prev.filter((item) => item !== kw))}
                       className="hover:opacity-75"
                       style={{ color: "var(--text-muted)" }}
-                      aria-label={`移除 ${kw}`}
+                      aria-label={tr("移除 {kw}", "Remove {kw}", { kw })}
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -1420,7 +1647,10 @@ export default function SettingsPage(_props: PageProps) {
                 ))}
                 {keywords.length === 0 && (
                   <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                    暂无关键词，可在下方添加您的研究方向关键词
+                    {tr(
+                      "暂无关键词，可在下方添加您的研究方向关键词",
+                      "No keywords yet. Add your research topics below.",
+                    )}
                   </span>
                 )}
               </div>
@@ -1436,7 +1666,10 @@ export default function SettingsPage(_props: PageProps) {
                       addKeyword();
                     }
                   }}
-                  placeholder="输入中英文研究关键词（如 machine learning, genomics, single-cell），回车添加..."
+                  placeholder={tr(
+                    "输入中英文研究关键词（如 machine learning, genomics, single-cell），回车添加...",
+                    "Enter keywords (e.g., machine learning, genomics, single-cell) and press Enter...",
+                  )}
                   className="orion-input flex-1 px-3 py-2 text-[13px]"
                 />
                 <button
@@ -1445,7 +1678,7 @@ export default function SettingsPage(_props: PageProps) {
                   className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  添加
+                  {tr("添加", "Add")}
                 </button>
               </div>
             </div>
@@ -1456,7 +1689,10 @@ export default function SettingsPage(_props: PageProps) {
                   className="mb-1.5 block text-[12px] font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  OpenAlex / Unpaywall 礼貌邮箱（可选）
+                  {tr(
+                    "OpenAlex / Unpaywall 礼貌邮箱（可选）",
+                    "OpenAlex / Unpaywall Email (optional)",
+                  )}
                 </label>
                 <input
                   type="email"
@@ -1473,13 +1709,13 @@ export default function SettingsPage(_props: PageProps) {
                     className="text-[12px] font-medium"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    NCBI / PubMed API Key（可选）
+                    {tr("NCBI / PubMed API Key（可选）", "NCBI / PubMed API Key (optional)")}
                   </label>
                   {settings?.ncbiApiKeySet && (
                     <div className="flex items-center gap-1.5">
                       <Badge variant="emerald" size="xs">
                         <KeyRound className="h-2.5 w-2.5" />
-                        已设置
+                        {tr("已设置", "Saved")}
                       </Badge>
                       <button
                         type="button"
@@ -1487,7 +1723,7 @@ export default function SettingsPage(_props: PageProps) {
                         className="text-[11px] hover:underline"
                         style={{ color: "var(--danger)" }}
                       >
-                        清除
+                        {tr("清除", "Clear")}
                       </button>
                     </div>
                   )}
@@ -1499,8 +1735,11 @@ export default function SettingsPage(_props: PageProps) {
                   autoComplete="new-password"
                   placeholder={
                     settings?.ncbiApiKeySet
-                      ? "已保存（留空保持不变）"
-                      : "免费无需填写即可使用（填后 10 req/s）"
+                      ? tr("已保存（留空保持不变）", "Saved (leave blank to keep)")
+                      : tr(
+                          "免费无需填写即可使用（填后 10 req/s）",
+                          "Optional (raises limit to 10 req/s)",
+                        )
                   }
                   className="orion-input w-full px-3 py-2 text-[13px]"
                 />
@@ -1512,13 +1751,13 @@ export default function SettingsPage(_props: PageProps) {
                     className="text-[12px] font-medium"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    Semantic Scholar API Key（可选）
+                    {tr("Semantic Scholar API Key（可选）", "Semantic Scholar API Key (optional)")}
                   </label>
                   {settings?.semanticScholarApiKeySet && (
                     <div className="flex items-center gap-1.5">
                       <Badge variant="emerald" size="xs">
                         <KeyRound className="h-2.5 w-2.5" />
-                        已设置
+                        {tr("已设置", "Saved")}
                       </Badge>
                       <button
                         type="button"
@@ -1526,7 +1765,7 @@ export default function SettingsPage(_props: PageProps) {
                         className="text-[11px] hover:underline"
                         style={{ color: "var(--danger)" }}
                       >
-                        清除
+                        {tr("清除", "Clear")}
                       </button>
                     </div>
                   )}
@@ -1538,8 +1777,8 @@ export default function SettingsPage(_props: PageProps) {
                   autoComplete="new-password"
                   placeholder={
                     settings?.semanticScholarApiKeySet
-                      ? "已保存（留空保持不变）"
-                      : "可选免费密钥，避免公共限流"
+                      ? tr("已保存（留空保持不变）", "Saved (leave blank to keep)")
+                      : tr("可选免费密钥，避免公共限流", "Optional free key to avoid rate limits")
                   }
                   className="orion-input w-full px-3 py-2 text-[13px]"
                 />
@@ -1559,7 +1798,7 @@ export default function SettingsPage(_props: PageProps) {
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              保存学术配置
+              {tr("保存学术配置", "Save Academic Settings")}
             </button>
           </div>
         </section>

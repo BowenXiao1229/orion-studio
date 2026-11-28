@@ -48,6 +48,7 @@ import {
   topicList,
 } from "../../lib/tauri";
 import { AiModelSelector } from "../AiModelSelector";
+import { useI18n } from "../I18nContext";
 import { renderMarkdownHtml } from "../scholars/useOrionTheme";
 import {
   ActivePill,
@@ -60,6 +61,7 @@ import {
   StaggerItem,
 } from "../Motion";
 import { LabMentionTextarea, RichMentionText } from "./LabMentionTextarea";
+import { formatSopGroupName } from "./SopEditorView";
 
 interface LabDailyLogViewProps {
   sops: LabSop[];
@@ -73,31 +75,53 @@ interface LabDailyLogViewProps {
 }
 
 const MOOD_TAGS = [
-  { id: "正常推进", cls: "border-sky-500/35 bg-sky-500/10 text-sky-400" },
-  { id: "发现现象", cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-400" },
-  { id: "遇到异常", cls: "border-red-500/35 bg-red-500/10 text-red-400" },
-  { id: "待复核", cls: "border-amber-500/35 bg-amber-500/10 text-amber-400" },
+  { id: "正常推进", zh: "正常推进", en: "On Track", cls: "border-sky-500/35 bg-sky-500/10 text-sky-400" },
+  { id: "发现现象", zh: "发现现象", en: "Observation", cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-400" },
+  { id: "遇到异常", zh: "遇到异常", en: "Issue", cls: "border-red-500/35 bg-red-500/10 text-red-400" },
+  { id: "待复核", zh: "待复核", en: "Needs Review", cls: "border-amber-500/35 bg-amber-500/10 text-amber-400" },
 ] as const;
 
-const STATUS_META: Record<LabLogStatus, { label: string; cls: string }> = {
+const BUILTIN_MOOD_EN: Record<string, string> = {
+  正常推进: "On Track",
+  发现现象: "Observation",
+  遇到异常: "Issue",
+  待复核: "Needs Review",
+  日报小结: "Daily Summary",
+};
+
+function formatMoodTag(tag: string, isEn: boolean): string {
+  if (!tag) return "";
+  if (isEn) return BUILTIN_MOOD_EN[tag] ?? tag;
+  for (const [zh, en] of Object.entries(BUILTIN_MOOD_EN)) {
+    if (tag.toLowerCase() === en.toLowerCase()) return zh;
+  }
+  return tag;
+}
+
+const STATUS_META: Record<LabLogStatus, { zh: string; en: string; cls: string }> = {
   planned: {
-    label: "计划中",
+    zh: "计划中",
+    en: "Planned",
     cls: "border-slate-500/35 bg-slate-500/10 text-[var(--text-secondary)]",
   },
   running: {
-    label: "进行中",
+    zh: "进行中",
+    en: "In Progress",
     cls: "border-blue-500/35 bg-blue-500/10 text-[var(--accent)]",
   },
   completed: {
-    label: "已完成",
+    zh: "已完成",
+    en: "Completed",
     cls: "border-emerald-500/35 bg-emerald-500/10 text-[var(--emerald,#10b981)]",
   },
   failed: {
-    label: "异常",
+    zh: "异常",
+    en: "Issue",
     cls: "border-red-500/35 bg-red-500/10 text-[var(--danger,#ef4444)]",
   },
   archived: {
-    label: "已归档",
+    zh: "已归档",
+    en: "Archived",
     cls: "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]",
   },
 };
@@ -121,12 +145,21 @@ function shiftIsoDate(iso: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
-function formatShortDay(iso: string): string {
+function formatShortDay(iso: string, isEn: boolean): string {
   const today = todayIso();
-  if (iso === today) return "今天";
-  if (iso === shiftIsoDate(today, -1)) return "昨天";
+  if (iso === today) return isEn ? "Today" : "今天";
+  if (iso === shiftIsoDate(today, -1)) return isEn ? "Yesterday" : "昨天";
   const parts = iso.split("-");
-  return parts.length === 3 ? `${parts[1]}/${parts[2]}` : iso;
+  if (parts.length === 3) {
+    if (isEn) {
+      const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      if (!Number.isNaN(dt.getTime())) {
+        return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(dt);
+      }
+    }
+    return `${parts[1]}/${parts[2]}`;
+  }
+  return iso;
 }
 
 function formatTimeHm(iso: string): string {
@@ -145,6 +178,9 @@ export function LabDailyLogView({
   onLogsMutated,
   showToast,
 }: LabDailyLogViewProps) {
+  const { isEn, tr, fmtDate } = useI18n();
+  const trRef = useRef(tr);
+  trRef.current = tr;
   const [selectedDate, setSelectedDate] = useState<string>(initialDate || todayIso());
   const [todayLogs, setTodayLogs] = useState<LabLog[]>([]);
   const [recentLogs, setRecentLogs] = useState<LabLog[]>([]);
@@ -245,7 +281,11 @@ export function LabDailyLogView({
         return next;
       });
     } catch (err) {
-      showToast(`加载当日记录失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        trRef.current("加载当日记录失败：{err}", "Failed to load daily records: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setLoading(false);
     }
@@ -332,7 +372,9 @@ export function LabDailyLogView({
       const u3 = await listenCodexError((payload) => {
         if (!matches(payload.runId, payload.sessionKey)) return;
         setAiRunning(false);
-        setAiError(payload.cancelled ? "已停止" : payload.message || payload.code);
+        setAiError(
+          payload.cancelled ? trRef.current("已停止", "Stopped") : payload.message || payload.code,
+        );
         aiRunIdRef.current = null;
         aiSessionKeyRef.current = null;
       });
@@ -393,11 +435,12 @@ export function LabDailyLogView({
     const q = sopFilter.trim().toLowerCase();
     if (!q) return sops.slice(0, 12);
     return sops
-      .filter((s) =>
-        `${s.title} ${s.groupName} ${s.tags.join(" ")}`.toLowerCase().includes(q),
-      )
+      .filter((s) => {
+        const displayGroup = formatSopGroupName(s.groupName || "", isEn);
+        return `${s.title} ${s.groupName} ${displayGroup} ${s.tags.join(" ")}`.toLowerCase().includes(q);
+      })
       .slice(0, 16);
-  }, [sops, sopFilter]);
+  }, [sops, sopFilter, isEn]);
 
   async function handleSaveNote() {
     if (!noteContent.trim() || savingNote) return;
@@ -417,9 +460,13 @@ export function LabDailyLogView({
       setNoteMoodTag("");
       await loadDateData(selectedDate);
       onLogsMutated?.();
-      showToast(editingNoteId ? "已更新随手记" : "已记录今日随手记");
+      showToast(editingNoteId ? tr("已更新随手记", "Note updated") : tr("已记录今日随手记", "Note saved"));
     } catch (err) {
-      showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("保存失败：{err}", "Save failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setSavingNote(false);
     }
@@ -444,9 +491,13 @@ export function LabDailyLogView({
         setNoteMentions([]);
       }
       await loadDateData(selectedDate);
-      showToast("已删除随手记");
+      showToast(tr("已删除随手记", "Note deleted"));
     } catch (err) {
-      showToast(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("删除失败：{err}", "Delete failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -506,7 +557,7 @@ export function LabDailyLogView({
       window.setTimeout(() => focusLogCard(inRecent.id), 220);
       return;
     }
-    showToast(`未找到实验「${ref.title}」`);
+    showToast(tr("未找到实验「{title}」", 'Experiment "{title}" not found', { title: ref.title }));
   }
 
   async function handleStartFromSop(sop: LabSop) {
@@ -529,9 +580,13 @@ export function LabDailyLogView({
       await loadDateData(selectedDate);
       onLogsMutated?.();
       focusLogCard(created.id);
-      showToast(`已新建今日实验「${created.title}」`);
+      showToast(tr("已新建今日实验「{title}」", 'Started experiment "{title}"', { title: created.title }));
     } catch (err) {
-      showToast(`创建失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("创建失败：{err}", "Create failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setCreatingLogForSop(null);
     }
@@ -556,9 +611,13 @@ export function LabDailyLogView({
       await loadDateData(selectedDate);
       onLogsMutated?.();
       focusLogCard(created.id);
-      showToast(`已新建实验「${created.title}」`);
+      showToast(tr("已新建实验「{title}」", 'Created experiment "{title}"', { title: created.title }));
     } catch (err) {
-      showToast(`创建失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("创建失败：{err}", "Create failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setCreatingBlank(false);
     }
@@ -583,7 +642,11 @@ export function LabDailyLogView({
       await loadDateData(selectedDate);
       onLogsMutated?.();
     } catch (err) {
-      showToast(`状态更新失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("状态更新失败：{err}", "Failed to update status: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -623,7 +686,11 @@ export function LabDailyLogView({
       await loadDateData(selectedDate);
       onLogsMutated?.();
     } catch (err) {
-      showToast(`步骤保存失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("步骤保存失败：{err}", "Failed to save step: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -651,9 +718,13 @@ export function LabDailyLogView({
       }));
       await loadDateData(selectedDate);
       onLogsMutated?.();
-      showToast("实验记录已保存");
+      showToast(tr("实验记录已保存", "Lab log saved"));
     } catch (err) {
-      showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("保存失败：{err}", "Save failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setSavingLogId(null);
     }
@@ -664,16 +735,20 @@ export function LabDailyLogView({
       await labLogDelete(id);
       await loadDateData(selectedDate);
       onLogsMutated?.();
-      showToast("已删除实验记录");
+      showToast(tr("已删除实验记录", "Lab log deleted"));
     } catch (err) {
-      showToast(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("删除失败：{err}", "Delete failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
   async function handleGenerateAiSummary() {
     if (aiRunning) return;
     if (todayLogs.length === 0 && dailyNotes.length === 0) {
-      showToast("当日暂无实验或随手记可供整理");
+      showToast(tr("当日暂无实验或随手记可供整理", "No experiments or notes to summarize for this day"));
       return;
     }
     setAiOutput("");
@@ -684,11 +759,13 @@ export function LabDailyLogView({
       .map((l) => {
         const done = l.stepChecks.filter((s) => s.checked).length;
         const total = l.stepChecks.length;
+        const statusMeta = STATUS_META[l.status];
+        const statusLabel = statusMeta ? (isEn ? statusMeta.en : statusMeta.zh) : l.status;
         return [
-          `- ${l.title} [${STATUS_META[l.status]?.label ?? l.status}]${l.researchLine ? ` · ${l.researchLine}` : ""}${total > 0 ? ` · 步骤 ${done}/${total}` : ""}`,
-          l.observations ? `  现象：${l.observations}` : "",
-          l.conclusions ? `  结论：${l.conclusions}` : "",
-          l.nextActions ? `  后续：${l.nextActions}` : "",
+          `- ${l.title} [${statusLabel}]${l.researchLine ? ` · ${l.researchLine}` : ""}${total > 0 ? (isEn ? ` · Steps ${done}/${total}` : ` · 步骤 ${done}/${total}`) : ""}`,
+          l.observations ? (isEn ? `  Observations: ${l.observations}` : `  现象：${l.observations}`) : "",
+          l.conclusions ? (isEn ? `  Conclusions: ${l.conclusions}` : `  结论：${l.conclusions}`) : "",
+          l.nextActions ? (isEn ? `  Next: ${l.nextActions}` : `  后续：${l.nextActions}`) : "",
         ]
           .filter(Boolean)
           .join("\n");
@@ -698,11 +775,22 @@ export function LabDailyLogView({
     const notesSummary = dailyNotes
       .map(
         (n) =>
-          `- [${formatTimeHm(n.createdAt)}]${n.moodTag ? ` [${n.moodTag}]` : ""}${n.researchLine ? ` (${n.researchLine})` : ""} ${n.content}`,
+          `- [${formatTimeHm(n.createdAt)}]${n.moodTag ? ` [${formatMoodTag(n.moodTag, isEn)}]` : ""}${n.researchLine ? ` (${n.researchLine})` : ""} ${n.content}`,
       )
       .join("\n");
 
-    const prompt = `请根据 ${selectedDate} 的实验记录与随手记，输出精炼的中文实验日报（Markdown 格式，避免空话）：
+    const prompt = isEn
+      ? `Based on the lab logs and quick notes for ${selectedDate}, write a concise daily lab summary in English (Markdown, no fluff):
+1) Key Progress
+2) Issues & Troubleshooting (omit if none)
+3) Top Priorities for Tomorrow (max 3 items)
+
+[Experiments]
+${logsSummary || "None"}
+
+[Quick Notes]
+${notesSummary || "None"}`
+      : `请根据 ${selectedDate} 的实验记录与随手记，输出精炼的中文实验日报（Markdown 格式，避免空话）：
 1) 核心进展
 2) 异常与排查点（无则省略）
 3) 明日优先动作（3 条以内）
@@ -755,9 +843,13 @@ ${notesSummary || "无"}`;
         moodTag: "日报小结",
       });
       await loadDateData(selectedDate);
-      showToast("已保存为当日随手记");
+      showToast(tr("已保存为当日随手记", "Saved as daily note"));
     } catch (err) {
-      showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("保存失败：{err}", "Save failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -770,7 +862,8 @@ ${notesSummary || "无"}`;
           <div className="inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
             <button
               type="button"
-              title="前一天"
+              title={tr("前一天", "Previous day")}
+              aria-label={tr("前一天", "Previous day")}
               onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
               className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -789,7 +882,8 @@ ${notesSummary || "无"}`;
             </div>
             <button
               type="button"
-              title="后一天"
+              title={tr("后一天", "Next day")}
+              aria-label={tr("后一天", "Next day")}
               onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
               className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -803,7 +897,7 @@ ${notesSummary || "无"}`;
               onClick={() => setSelectedDate(todayIso())}
               className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-90"
             >
-              回到今天
+              {tr("回到今天", "Back to Today")}
             </button>
           )}
 
@@ -821,7 +915,7 @@ ${notesSummary || "无"}`;
                       : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {formatShortDay(d)}
+                  {formatShortDay(d, isEn)}
                 </button>
               );
             })}
@@ -830,21 +924,21 @@ ${notesSummary || "无"}`;
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <span>实验</span>
+            <span>{tr("实验", "Experiments")}</span>
             <span className="font-semibold tabular-nums text-[var(--text-primary)]">
               <AnimatedNumber value={dayStats.logCount} />
             </span>
           </div>
           <div className="h-3 w-px bg-[var(--border-subtle)]" />
           <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <span>完成</span>
+            <span>{tr("完成", "Completed")}</span>
             <span className="font-semibold tabular-nums text-[var(--emerald,#10b981)]">
               <AnimatedNumber value={dayStats.completed} />
             </span>
           </div>
           <div className="h-3 w-px bg-[var(--border-subtle)]" />
           <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <span>随手记</span>
+            <span>{tr("随手记", "Notes")}</span>
             <span className="font-semibold tabular-nums text-[var(--text-primary)]">
               <AnimatedNumber value={dayStats.noteCount} />
             </span>
@@ -854,7 +948,10 @@ ${notesSummary || "无"}`;
               <div className="h-3 w-px bg-[var(--border-subtle)]" />
               <div className="flex items-center gap-2">
                 <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
-                  步骤 {dayStats.doneSteps}/{dayStats.totalSteps}
+                  {tr("步骤 {done}/{total}", "Steps {done}/{total}", {
+                    done: dayStats.doneSteps,
+                    total: dayStats.totalSteps,
+                  })}
                 </span>
                 <AnimatedProgressBar
                   value={dayStats.stepPct}
@@ -873,7 +970,11 @@ ${notesSummary || "无"}`;
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {editingNoteId ? "编辑随手记" : isToday ? "今日随手记" : `${selectedDate} 随手记`}
+                  {editingNoteId
+                    ? tr("编辑随手记", "Edit Note")
+                    : isToday
+                      ? tr("今日随手记", "Today's Notes")
+                      : tr("{date} 随手记", "Notes · {date}", { date: fmtDate(selectedDate) })}
                 </span>
                 <div className="flex flex-wrap items-center gap-1">
                   {MOOD_TAGS.map((tag) => {
@@ -889,7 +990,7 @@ ${notesSummary || "无"}`;
                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                       >
-                        {tag.id}
+                        {isEn ? tag.en : tag.zh}
                       </button>
                     );
                   })}
@@ -902,7 +1003,7 @@ ${notesSummary || "无"}`;
                   onChange={(e) => setNoteResearchLine(e.target.value)}
                   className="h-7 max-w-[160px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 >
-                  <option value="">研究线（可选）</option>
+                  <option value="">{tr("研究线（可选）", "Research line (optional)")}</option>
                   {researchLineNames.map((name) => (
                     <option key={name} value={name}>
                       {name}
@@ -914,7 +1015,7 @@ ${notesSummary || "无"}`;
                   onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
                   className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
-                  管理
+                  {tr("管理", "Manage")}
                 </button>
               </div>
             </div>
@@ -941,10 +1042,10 @@ ${notesSummary || "无"}`;
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <AtSign className="h-3 w-3" />
-                  引用实验 / SOP
+                  {tr("引用实验 / SOP", "Link Experiment / SOP")}
                 </button>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  Ctrl+Enter 保存
+                  {tr("Ctrl+Enter 保存", "Ctrl+Enter to save")}
                 </span>
               </div>
 
@@ -960,7 +1061,7 @@ ${notesSummary || "无"}`;
                     }}
                     className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   >
-                    取消
+                    {tr("取消", "Cancel")}
                   </button>
                 )}
                 <button
@@ -975,7 +1076,7 @@ ${notesSummary || "无"}`;
                   ) : (
                     <Send className="h-3 w-3" />
                   )}
-                  {editingNoteId ? "更新" : "记录"}
+                  {editingNoteId ? tr("更新", "Update") : tr("记录", "Post")}
                 </button>
               </div>
             </div>
@@ -985,7 +1086,7 @@ ${notesSummary || "无"}`;
             <section className="space-y-2">
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-semibold text-[var(--text-secondary)]">
-                  当日随手记 ({dailyNotes.length})
+                  {tr("当日随手记", "Daily Notes")} ({dailyNotes.length})
                 </h3>
               </div>
               <div className="space-y-2">
@@ -999,7 +1100,7 @@ ${notesSummary || "无"}`;
                           </span>
                           {note.moodTag && (
                             <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)]">
-                              {note.moodTag}
+                              {formatMoodTag(note.moodTag, isEn)}
                             </span>
                           )}
                           {note.researchLine && (
@@ -1011,7 +1112,8 @@ ${notesSummary || "无"}`;
                         <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                           <button
                             type="button"
-                            title="编辑"
+                            title={tr("编辑", "Edit")}
+                            aria-label={tr("编辑", "Edit")}
                             onClick={() => handleStartEditNote(note)}
                             className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           >
@@ -1019,7 +1121,8 @@ ${notesSummary || "无"}`;
                           </button>
                           <button
                             type="button"
-                            title="删除"
+                            title={tr("删除", "Delete")}
+                            aria-label={tr("删除", "Delete")}
                             onClick={() => void handleDeleteNote(note.id)}
                             className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
                           >
@@ -1042,20 +1145,26 @@ ${notesSummary || "无"}`;
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <h3 className="text-xs font-semibold text-[var(--text-secondary)]">
-                {isToday ? "今日实验" : `${selectedDate} 实验`} (<AnimatedNumber value={todayLogs.length} />)
+                {isToday
+                  ? tr("今日实验", "Today's Experiments")
+                  : tr("{date} 实验", "Experiments · {date}", { date: fmtDate(selectedDate) })}{" "}
+                (<AnimatedNumber value={todayLogs.length} />)
               </h3>
             </div>
 
             {loading ? (
               <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-10 text-xs text-[var(--text-muted)]">
                 <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                载入中...
+                {tr("载入中...", "Loading...")}
               </div>
             ) : todayLogs.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-10 text-center">
                 <FlaskConical className="mx-auto mb-2 h-7 w-7 text-[var(--text-muted)]/40" />
                 <p className="text-xs text-[var(--text-muted)]">
-                  当日暂无实验，从右侧选择 SOP 或新建空白实验开始。
+                  {tr(
+                    "当日暂无实验，从右侧选择 SOP 或新建空白实验开始。",
+                    "No experiments logged for this day. Pick an SOP or start a blank log on the right.",
+                  )}
                 </p>
               </div>
             ) : (
@@ -1100,11 +1209,11 @@ ${notesSummary || "无"}`;
                                 }
                                 className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] font-medium outline-none ${meta.cls}`}
                               >
-                                <option value="planned">计划中</option>
-                                <option value="running">进行中</option>
-                                <option value="completed">已完成</option>
-                                <option value="failed">异常</option>
-                                <option value="archived">已归档</option>
+                                <option value="planned">{tr("计划中", "Planned")}</option>
+                                <option value="running">{tr("进行中", "In Progress")}</option>
+                                <option value="completed">{tr("已完成", "Completed")}</option>
+                                <option value="failed">{tr("异常", "Issue")}</option>
+                                <option value="archived">{tr("已归档", "Archived")}</option>
                               </select>
                               <button
                                 type="button"
@@ -1129,7 +1238,10 @@ ${notesSummary || "无"}`;
                               {totalSteps > 0 && (
                                 <div className="inline-flex items-center gap-2">
                                   <span className="tabular-nums text-[var(--accent)]">
-                                    {doneSteps}/{totalSteps} 步
+                                    {tr("{done}/{total} 步", "{done}/{total} steps", {
+                                      done: doneSteps,
+                                      total: totalSteps,
+                                    })}
                                   </span>
                                   <AnimatedProgressBar
                                     value={pct}
@@ -1154,17 +1266,17 @@ ${notesSummary || "无"}`;
                             <button
                               type="button"
                               onClick={() => handleMentionLogInComposer(log)}
-                              title="在随手记中 @ 引用该实验"
+                              title={tr("在随手记中 @ 引用该实验", "Mention this experiment in a note")}
                               className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:opacity-90"
                             >
                               <AtSign className="h-3 w-3" />
-                              引用
+                              {tr("引用", "Mention")}
                             </button>
                             {log.sopId && (
                               <button
                                 type="button"
                                 onClick={() => onOpenSop(log.sopId!)}
-                                title="打开对应 SOP"
+                                title={tr("打开对应 SOP", "Open linked SOP")}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                               >
                                 <ExternalLink className="h-3 w-3" />
@@ -1186,12 +1298,13 @@ ${notesSummary || "无"}`;
                                   expanded ? "rotate-180" : ""
                                 }`}
                               />
-                              {expanded ? "收起" : "详情"}
+                              {expanded ? tr("收起", "Collapse") : tr("详情", "Details")}
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleDeleteLog(log.id)}
-                              title="删除"
+                              title={tr("删除", "Delete")}
+                              aria-label={tr("删除", "Delete")}
                               className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1231,7 +1344,7 @@ ${notesSummary || "无"}`;
                                             Step {sc.step}
                                           </span>
                                           <span className={sc.checked ? "line-through opacity-70" : ""}>
-                                            {sopStep?.title || `步骤 ${sc.step}`}
+                                            {sopStep?.title || tr("步骤 {n}", "Step {n}", { n: sc.step })}
                                           </span>
                                         </button>
                                         {sopStep?.params && (
@@ -1258,7 +1371,7 @@ ${notesSummary || "无"}`;
                                               },
                                             }));
                                           }}
-                                          placeholder="实际参数..."
+                                          placeholder={tr("实际参数...", "Actual parameters...")}
                                           className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                                         />
                                         <input
@@ -1278,7 +1391,7 @@ ${notesSummary || "无"}`;
                                               },
                                             }));
                                           }}
-                                          placeholder="偏差备注..."
+                                          placeholder={tr("偏差备注...", "Deviation notes...")}
                                           className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                                         />
                                       </div>
@@ -1291,7 +1404,7 @@ ${notesSummary || "无"}`;
                             <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
                               <div>
                                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                  现象观察
+                                  {tr("现象观察", "Observations")}
                                 </label>
                                 <textarea
                                   rows={2}
@@ -1306,13 +1419,13 @@ ${notesSummary || "无"}`;
                                       },
                                     }))
                                   }
-                                  placeholder="指标、条带、曲线..."
+                                  placeholder={tr("指标、条带、曲线...", "Metrics, gel bands, curves...")}
                                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                                 />
                               </div>
                               <div>
                                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                  结论分析
+                                  {tr("结论分析", "Conclusions")}
                                 </label>
                                 <textarea
                                   rows={2}
@@ -1327,13 +1440,13 @@ ${notesSummary || "无"}`;
                                       },
                                     }))
                                   }
-                                  placeholder="结果与原因..."
+                                  placeholder={tr("结果与原因...", "Outcome and root cause...")}
                                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                                 />
                               </div>
                               <div>
                                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                  下一步
+                                  {tr("下一步", "Next Steps")}
                                 </label>
                                 <textarea
                                   rows={2}
@@ -1348,7 +1461,7 @@ ${notesSummary || "无"}`;
                                       },
                                     }))
                                   }
-                                  placeholder="重复或下游分析..."
+                                  placeholder={tr("重复或下游分析...", "Replicates or downstream analysis...")}
                                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                                 />
                               </div>
@@ -1367,7 +1480,7 @@ ${notesSummary || "无"}`;
                                   ) : (
                                     <Check className="h-3 w-3" />
                                   )}
-                                  保存变更
+                                  {tr("保存变更", "Save Changes")}
                                 </button>
                               </div>
                             )}
@@ -1385,12 +1498,14 @@ ${notesSummary || "无"}`;
         <div className="space-y-4 xl:col-span-4">
           <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xs">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-[var(--text-primary)]">新建今日实验</h3>
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                {tr("新建今日实验", "New Experiment")}
+              </h3>
               <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
                 {(
                   [
-                    { id: "sop" as const, label: "按 SOP" },
-                    { id: "blank" as const, label: "空白实验" },
+                    { id: "sop" as const, label: tr("按 SOP", "From SOP") },
+                    { id: "blank" as const, label: tr("空白实验", "Blank") },
                   ] as const
                 ).map((t) => {
                   const active = quickTab === t.id;
@@ -1425,7 +1540,7 @@ ${notesSummary || "无"}`;
                   <input
                     value={sopFilter}
                     onChange={(e) => setSopFilter(e.target.value)}
-                    placeholder="搜索 SOP 快速开始..."
+                    placeholder={tr("搜索 SOP 快速开始...", "Search SOPs to quick-start...")}
                     className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                   />
                 </div>
@@ -1433,7 +1548,7 @@ ${notesSummary || "无"}`;
                 <div className="max-h-72 space-y-1 overflow-y-auto pr-0.5">
                   {filteredQuickSops.length === 0 ? (
                     <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                      暂无匹配 SOP
+                      {tr("暂无匹配 SOP", "No matching SOPs")}
                     </div>
                   ) : (
                     filteredQuickSops.map((sop) => (
@@ -1456,7 +1571,8 @@ ${notesSummary || "无"}`;
                               {sop.title}
                             </div>
                             <div className="truncate text-[10px] text-[var(--text-muted)]">
-                              {sop.groupName} · {sop.steps.length} 步
+                              {formatSopGroupName(sop.groupName, isEn)} ·{" "}
+                              {tr("{n} 步", "{n} steps", { n: sop.steps.length })}
                             </div>
                           </div>
                         </button>
@@ -1471,7 +1587,7 @@ ${notesSummary || "无"}`;
                           ) : (
                             <Plus className="h-3 w-3" />
                           )}
-                          开始
+                          {tr("开始", "Start")}
                         </button>
                       </div>
                     ))
@@ -1482,25 +1598,28 @@ ${notesSummary || "无"}`;
               <form onSubmit={(e) => void handleCreateBlankLog(e)} className="space-y-2.5">
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                    实验名称 *
+                    {tr("实验名称 *", "Experiment Title *")}
                   </label>
                   <input
                     value={blankTitle}
                     onChange={(e) => setBlankTitle(e.target.value)}
-                    placeholder="如：批次 #3 样本质控 / 参数消融测试"
+                    placeholder={tr(
+                      "如：批次 #3 样本质控 / 参数消融测试",
+                      "e.g. Batch #3 Sample QC / Ablation Study",
+                    )}
                     className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                    所属研究线
+                    {tr("所属研究线", "Research Line")}
                   </label>
                   <select
                     value={blankLine}
                     onChange={(e) => setBlankLine(e.target.value)}
                     className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   >
-                    <option value="">不指定</option>
+                    <option value="">{tr("不指定", "Unspecified")}</option>
                     {researchLineNames.map((name) => (
                       <option key={name} value={name}>
                         {name}
@@ -1511,17 +1630,17 @@ ${notesSummary || "无"}`;
                 {timelineEvents.length > 0 && (
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      关联里程碑（可选）
+                      {tr("关联里程碑（可选）", "Linked Milestone (Optional)")}
                     </label>
                     <select
                       value={blankTimelineId}
                       onChange={(e) => setBlankTimelineId(e.target.value)}
                       className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                     >
-                      <option value="">不关联</option>
+                      <option value="">{tr("不关联", "None")}</option>
                       {timelineEvents.slice(0, 20).map((ev) => (
                         <option key={ev.id} value={ev.id}>
-                          [{ev.targetDate}] {ev.title}
+                          [{fmtDate(ev.targetDate)}] {ev.title}
                         </option>
                       ))}
                     </select>
@@ -1537,7 +1656,7 @@ ${notesSummary || "无"}`;
                   ) : (
                     <Plus className="h-3.5 w-3.5" />
                   )}
-                  创建实验
+                  {tr("创建实验", "Create Experiment")}
                 </button>
               </form>
             )}
@@ -1547,7 +1666,9 @@ ${notesSummary || "无"}`;
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">当日实验小结</h3>
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  {tr("当日实验小结", "Daily AI Summary")}
+                </h3>
                 {aiRunning && <PulseDot color="var(--accent)" size={6} />}
               </div>
               <div className="flex items-center gap-1.5">
@@ -1565,7 +1686,7 @@ ${notesSummary || "无"}`;
                     className="orion-btn-danger h-7 rounded-lg px-2.5 text-[11px] font-medium"
                   >
                     <Square className="h-2.5 w-2.5 fill-current" />
-                    停止
+                    {tr("停止", "Stop")}
                   </button>
                 ) : (
                   <button
@@ -1575,7 +1696,7 @@ ${notesSummary || "无"}`;
                     className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90"
                   >
                     <Play className="h-2.5 w-2.5 fill-current" />
-                    整理
+                    {tr("整理", "Summarize")}
                   </button>
                 )}
               </div>
@@ -1609,7 +1730,7 @@ ${notesSummary || "无"}`;
                   ) : (
                     <Copy className="h-3 w-3" />
                   )}
-                  {aiCopied ? "已复制" : "复制"}
+                  {aiCopied ? tr("已复制", "Copied") : tr("复制", "Copy")}
                 </button>
                 <button
                   type="button"
@@ -1617,7 +1738,7 @@ ${notesSummary || "无"}`;
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:opacity-90"
                 >
                   <BookOpen className="h-3 w-3" />
-                  存为随手记
+                  {tr("存为随手记", "Save as Note")}
                 </button>
               </div>
             </RevealBox>

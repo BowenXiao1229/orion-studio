@@ -39,7 +39,12 @@ import {
   timelineList,
 } from "../lib/tauri";
 import type { PageProps } from "../components/SharedUi";
-import { parseMarkdownToSopDraft, SopEditorView } from "../components/lab/SopEditorView";
+import { type AppLocale, useI18n } from "../components/I18nContext";
+import {
+  formatSopGroupName,
+  parseMarkdownToSopDraft,
+  SopEditorView,
+} from "../components/lab/SopEditorView";
 import { LabNotebookView } from "../components/lab/LabNotebookView";
 import { LabCodexModal } from "../components/lab/LabCodexModal";
 import { LabDailyLogView } from "../components/lab/LabDailyLogView";
@@ -60,33 +65,35 @@ const WET_GROUP_ORDER = [
   "蛋白与免疫",
   "分子生物学",
   "细胞培养与原代提取",
+  "细胞培养",
   "动物模型与鉴定",
 ];
 
-const DRY_GROUP_ORDER = ["生物信息学", "数据科学", "计算建模"];
-
-function formatShortDate(iso: string): string {
-  if (!iso) return "";
-  const clean = iso.slice(0, 10);
-  const parts = clean.split("-");
-  if (parts.length === 3) return `${parts[1]}.${parts[2]}`;
-  return clean;
-}
+const DRY_GROUP_ORDER = [
+  "生物信息学",
+  "数据科学",
+  "计算建模",
+  "计算与方法学",
+  "评测基准",
+];
 
 function groupSopsByDomain(
   items: LabSop[],
   preferredOrder: string[],
+  isEn: boolean,
 ): Array<{ groupName: string; items: LabSop[] }> {
   const buckets = new Map<string, LabSop[]>();
   for (const item of items) {
-    const key = item.groupName?.trim() || "未分组";
+    const key = formatSopGroupName(item.groupName || "", isEn);
     const list = buckets.get(key) ?? [];
     list.push(item);
     buckets.set(key, list);
   }
 
   const orderIndex = new Map<string, number>();
-  preferredOrder.forEach((name, idx) => orderIndex.set(name, idx));
+  preferredOrder.forEach((name, idx) =>
+    orderIndex.set(formatSopGroupName(name, isEn), idx),
+  );
 
   return Array.from(buckets.entries())
     .sort(([a], [b]) => {
@@ -95,7 +102,7 @@ function groupSopsByDomain(
       if (ia !== undefined && ib !== undefined) return ia - ib;
       if (ia !== undefined) return -1;
       if (ib !== undefined) return 1;
-      return a.localeCompare(b, "zh-CN");
+      return a.localeCompare(b, isEn ? "en-US" : "zh-CN");
     })
     .map(([groupName, groupItems]) => ({ groupName, items: groupItems }));
 }
@@ -107,7 +114,46 @@ function isDraftSop(sop: LabSop): boolean {
   );
 }
 
-function buildSopMarkdown(sop: LabSop): string {
+function buildSopMarkdown(sop: LabSop, locale: AppLocale): string {
+  const isEn = locale === "en";
+  if (isEn) {
+    const lines: string[] = [
+      `# ${sop.title}`,
+      "",
+      `- **Category**: ${sop.category === "wet" ? "Wet Lab" : "Dry Lab"} / ${formatSopGroupName(sop.groupName, true)}`,
+      `- **Version**: ${sop.version} · **Updated**: ${sop.updatedAt.slice(0, 10)}`,
+      sop.tags.length > 0 ? `- **Tags**: ${sop.tags.join(", ")}` : "",
+      "",
+      "## Summary",
+      sop.summary || "(None)",
+      "",
+      "## Objective",
+      sop.objective || "(None)",
+      "",
+      "## Principle",
+      sop.principle || "(None)",
+      "",
+      `## ${sop.category === "wet" ? "Applicable Sample Types" : "Applicable Data Types"}`,
+      sop.sampleTypes || "(None)",
+      "",
+      `## ${sop.category === "wet" ? "Reagents & Consumables" : "Compute Environment & Dependencies"}`,
+      sop.reagentsOrEnv || "(None)",
+      "",
+      "## Standard Procedure",
+      "",
+    ].filter((x) => x !== undefined);
+
+    for (const s of sop.steps) {
+      lines.push(`### Step ${s.step} · ${s.title}`);
+      if (s.purpose) lines.push(`- **Purpose**: ${s.purpose}`);
+      if (s.operation) lines.push(`- **Operation**: ${s.operation}`);
+      if (s.params) lines.push(`- **Parameters**: ${s.params}`);
+      if (s.notes) lines.push(`- **Notes**: ${s.notes}`);
+      lines.push("");
+    }
+    return lines.join("\n");
+  }
+
   const lines: string[] = [
     `# ${sop.title}`,
     "",
@@ -146,7 +192,7 @@ function buildSopMarkdown(sop: LabSop): string {
 }
 
 function renderReagentLine(line: string) {
-  const match = line.match(/^(【[^】]+】)\s*(.*)$/);
+  const match = line.match(/^((?:【[^】]+】|\[[^\]]+\]))\s*(.*)$/);
   if (match) {
     return (
       <span>
@@ -159,6 +205,7 @@ function renderReagentLine(line: string) {
 }
 
 export function LabCenterPage({ onNavigate, navContext }: PageProps) {
+  const { locale, isEn, tr, fmtDate } = useI18n();
   const [workspaceTab, setWorkspaceTab] = useState<LabWorkspaceTab>(() =>
     navContext?.sopId || navContext?.labTab === "library" ? "library" : "daily",
   );
@@ -259,10 +306,11 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
       const stepHay = s.steps
         .map((st) => `${st.title} ${st.operation} ${st.params} ${st.notes}`)
         .join(" ");
-      const hay = `${s.title} ${s.groupName} ${s.tags.join(" ")} ${s.summary} ${s.reagentsOrEnv} ${stepHay}`.toLowerCase();
+      const displayGroup = formatSopGroupName(s.groupName || "", isEn);
+      const hay = `${s.title} ${s.groupName} ${displayGroup} ${s.tags.join(" ")} ${s.summary} ${s.reagentsOrEnv} ${stepHay}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [sops, searchQuery]);
+  }, [sops, searchQuery, isEn]);
 
   const wetSops = useMemo(
     () => filteredSops.filter((s) => s.category === "wet"),
@@ -274,12 +322,12 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
   );
 
   const wetGroups = useMemo(
-    () => groupSopsByDomain(wetSops, WET_GROUP_ORDER),
-    [wetSops],
+    () => groupSopsByDomain(wetSops, WET_GROUP_ORDER, isEn),
+    [wetSops, isEn],
   );
   const dryGroups = useMemo(
-    () => groupSopsByDomain(drySops, DRY_GROUP_ORDER),
-    [drySops],
+    () => groupSopsByDomain(drySops, DRY_GROUP_ORDER, isEn),
+    [drySops, isEn],
   );
 
   const activeSop = useMemo(
@@ -306,7 +354,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
       setSelectedSopId(saved.id);
       setCreatingNew(false);
       setRightMode("preview");
-      showToast(`已保存 SOP「${saved.title}」`);
+      showToast(tr("已保存 SOP「{title}」", 'Saved SOP "{title}"', { title: saved.title }));
     } finally {
       setSavingSop(false);
     }
@@ -317,12 +365,17 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
     setCreatingNew(false);
     setRightMode("preview");
     await loadSopsAndTimeline();
-    showToast("已删除该 SOP");
+    showToast(tr("已删除该 SOP", "SOP deleted"));
   }
 
   async function handleSyncBuiltinSops() {
     if (!isTauriRuntime()) {
-      setErrorBanner("请在桌面端执行内置 SOP 导入。");
+      setErrorBanner(
+        tr(
+          "请在桌面端执行内置 SOP 导入。",
+          "Built-in SOP import is only available in the desktop app.",
+        ),
+      );
       return;
     }
     setSyncingBuiltin(true);
@@ -331,12 +384,28 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
       const report = await labSopSyncBuiltin();
       await loadSopsAndTimeline();
       if (report.inserted > 0) {
-        showToast(`已导入 ${report.inserted} 份内置 SOP（保留已有 ${report.skipped} 份）`);
+        showToast(
+          tr(
+            "已导入 {inserted} 份内置 SOP（保留已有 {skipped} 份）",
+            "Imported {inserted} built-in SOPs ({skipped} existing kept)",
+            { inserted: report.inserted, skipped: report.skipped },
+          ),
+        );
       } else {
-        showToast(`内置 ${report.total} 份 SOP 均已存在`);
+        showToast(
+          tr(
+            "内置 {total} 份 SOP 均已存在",
+            "All {total} built-in SOPs are already imported",
+            { total: report.total },
+          ),
+        );
       }
     } catch (err) {
-      setErrorBanner(`导入内置 SOP 失败：${err instanceof Error ? err.message : String(err)}`);
+      setErrorBanner(
+        tr("导入内置 SOP 失败：{err}", "Failed to import built-in SOPs: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setSyncingBuiltin(false);
     }
@@ -355,7 +424,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
       for (const file of files) {
         const text = await file.text();
         const stem = file.name.replace(/\.(md|markdown|txt)$/i, "");
-        const draft = parseMarkdownToSopDraft(stem, text, activeSop?.category ?? "wet");
+        const draft = parseMarkdownToSopDraft(stem, text, activeSop?.category ?? "wet", locale);
         const saved = await labSopUpsert(draft);
         created.push(saved);
       }
@@ -367,12 +436,18 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
         setWorkspaceTab("library");
         showToast(
           created.length === 1
-            ? `已导入「${created[0].title}」`
-            : `已导入 ${created.length} 份 Markdown SOP`,
+            ? tr("已导入「{title}」", 'Imported "{title}"', { title: created[0].title })
+            : tr("已导入 {count} 份 Markdown SOP", "Imported {count} Markdown SOPs", {
+                count: created.length,
+              }),
         );
       }
     } catch (err) {
-      setErrorBanner(`导入 Markdown 失败：${err instanceof Error ? err.message : String(err)}`);
+      setErrorBanner(
+        tr("导入 Markdown 失败：{err}", "Failed to import Markdown: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setImportingMd(false);
     }
@@ -381,18 +456,18 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
   async function handleUpsertLog(payload: LabLogInput) {
     await labLogUpsert(payload);
     await loadLogsForSop(selectedSopId);
-    showToast("实验记录已保存");
+    showToast(tr("实验记录已保存", "Lab log saved"));
   }
 
   async function handleDeleteLog(id: string) {
     await labLogDelete(id);
     await loadLogsForSop(selectedSopId);
-    showToast("实验记录已删除");
+    showToast(tr("实验记录已删除", "Lab log deleted"));
   }
 
   function handleExportMarkdown() {
     if (!activeSop) return;
-    const md = buildSopMarkdown(activeSop);
+    const md = buildSopMarkdown(activeSop, locale);
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -402,7 +477,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast("已导出 Markdown");
+    showToast(tr("已导出 Markdown", "Exported Markdown"));
   }
 
   function handleExportPdf() {
@@ -447,10 +522,14 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
         <div className="inline-flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-xs">
           {(
             [
-              { id: "daily" as LabWorkspaceTab, label: "今日实验", icon: CalendarCheck2 },
+              {
+                id: "daily" as LabWorkspaceTab,
+                label: tr("今日实验", "Today's Lab"),
+                icon: CalendarCheck2,
+              },
               {
                 id: "library" as LabWorkspaceTab,
-                label: "SOP 知识库",
+                label: tr("SOP 知识库", "SOP Library"),
                 icon: BookOpen,
                 count: sops.length,
               },
@@ -508,7 +587,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
             className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
           >
             <GitBranch className="h-3.5 w-3.5" />
-            研究线
+            {tr("研究线", "Research Lines")}
           </button>
         </div>
       </div>
@@ -521,7 +600,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
             onClick={() => void loadSopsAndTimeline()}
             className="rounded-md bg-red-500/15 px-2.5 py-0.5 font-medium hover:bg-red-500/25"
           >
-            重试
+            {tr("重试", "Retry")}
           </button>
         </div>
       )}
@@ -548,7 +627,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
             <aside className="orion-lab-no-print flex h-full w-[276px] shrink-0 flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-xs">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
-                  SOP 目录
+                  {tr("SOP 目录", "SOP Catalog")}
                 </h2>
                 <span className="rounded-md bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
                   <AnimatedNumber value={filteredSops.length} />/<AnimatedNumber value={sops.length} />
@@ -561,7 +640,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜名称、试剂、参数、标签..."
+                  placeholder={tr("搜名称、试剂、参数、标签...", "Search title, reagents, params, tags...")}
                   className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
@@ -579,7 +658,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       <ChevronRight className="h-3.5 w-3.5" />
                     )}
                     <FlaskConical className="h-3.5 w-3.5 text-sky-400" />
-                    <span>湿实验 Wet Lab</span>
+                    <span>{tr("湿实验 Wet Lab", "Wet Lab")}</span>
                     <span className="ml-auto text-[11px] tabular-nums opacity-75">
                       <AnimatedNumber value={wetSops.length} />
                     </span>
@@ -633,10 +712,13 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                                       <span className="truncate">{sop.title}</span>
                                       {draft && (
                                         <span
-                                          title="含待校准/待完善项"
+                                          title={tr(
+                                            "含待校准/待完善项",
+                                            "Contains items pending calibration / refinement",
+                                          )}
                                           className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-medium text-amber-500"
                                         >
-                                          待校
+                                          {tr("待校", "Draft")}
                                         </span>
                                       )}
                                     </button>
@@ -649,7 +731,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       })}
                       {wetSops.length === 0 && (
                         <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-                          暂无匹配条目
+                          {tr("暂无匹配条目", "No matching items")}
                         </div>
                       )}
                     </div>
@@ -668,7 +750,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       <ChevronRight className="h-3.5 w-3.5" />
                     )}
                     <Cpu className="h-3.5 w-3.5 text-violet-400" />
-                    <span>干实验 Dry Lab</span>
+                    <span>{tr("干实验 Dry Lab", "Dry Lab")}</span>
                     <span className="ml-auto text-[11px] tabular-nums opacity-75">
                       <AnimatedNumber value={drySops.length} />
                     </span>
@@ -729,7 +811,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       })}
                       {drySops.length === 0 && (
                         <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-                          暂无匹配条目
+                          {tr("暂无匹配条目", "No matching items")}
                         </div>
                       )}
                     </div>
@@ -748,7 +830,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                   className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/50 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  新建 SOP
+                  {tr("新建 SOP", "New SOP")}
                 </button>
 
                 <div className="grid grid-cols-2 gap-1.5">
@@ -756,7 +838,10 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                     type="button"
                     disabled={syncingBuiltin}
                     onClick={() => void handleSyncBuiltinSops()}
-                    title="补全内置湿/干实验 SOP 模板（不覆盖个人修改）"
+                    title={tr(
+                      "补全内置湿/干实验 SOP 模板（不覆盖个人修改）",
+                      "Import built-in wet/dry lab SOP templates without overwriting edits",
+                    )}
                     className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
                   >
                     {syncingBuiltin ? (
@@ -764,14 +849,14 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                     ) : (
                       <BookOpen className="h-3 w-3" />
                     )}
-                    <span className="truncate">导入内置库</span>
+                    <span className="truncate">{tr("导入内置库", "Built-in SOPs")}</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={importingMd}
                     onClick={() => mdImportInputRef.current?.click()}
-                    title="导入本地 .md 文件为 SOP"
+                    title={tr("导入本地 .md 文件为 SOP", "Import local .md files as SOPs")}
                     className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
                   >
                     {importingMd ? (
@@ -779,7 +864,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                     ) : (
                       <FileUp className="h-3 w-3" />
                     )}
-                    <span className="truncate">导入 MD</span>
+                    <span className="truncate">{tr("导入 MD", "Import MD")}</span>
                   </button>
                 </div>
               </div>
@@ -789,7 +874,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
               {loading ? (
                 <div className="flex flex-1 items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
                   <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                  载入中...
+                  {tr("载入中...", "Loading...")}
                 </div>
               ) : creatingNew ? (
                 <DocumentStage docKey="new-sop">
@@ -808,7 +893,9 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
               ) : !activeSop ? (
                 <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center">
                   <FlaskConical className="mb-3 h-9 w-9 text-[var(--text-muted)]/40" />
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">暂无 SOP</h3>
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                    {tr("暂无 SOP", "No SOPs Yet")}
+                  </h3>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
@@ -821,7 +908,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       ) : (
                         <BookOpen className="h-3.5 w-3.5" />
                       )}
-                      导入内置库
+                      {tr("导入内置库", "Import Built-in")}
                     </button>
                     <button
                       type="button"
@@ -829,7 +916,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       <FileUp className="h-3.5 w-3.5" />
-                      导入 MD
+                      {tr("导入 MD", "Import MD")}
                     </button>
                     <button
                       type="button"
@@ -840,7 +927,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      新建 SOP
+                      {tr("新建 SOP", "New SOP")}
                     </button>
                   </div>
                 </div>
@@ -859,18 +946,22 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                               : "bg-violet-500/15 text-violet-400"
                           }`}
                         >
-                          {activeSop.category === "wet" ? "湿实验" : "干实验"}
+                          {activeSop.category === "wet"
+                            ? tr("湿实验", "Wet Lab")
+                            : tr("干实验", "Dry Lab")}
                         </span>
                         {activeSop.groupName && (
                           <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--accent)]">
-                            {activeSop.groupName}
+                            {formatSopGroupName(activeSop.groupName, isEn)}
                           </span>
                         )}
                         <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                           {activeSop.version || "v1.0"}
                         </span>
                         <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                          更新 {formatShortDate(activeSop.updatedAt)}
+                          {tr("更新 {date}", "Updated {date}", {
+                            date: fmtDate(activeSop.updatedAt),
+                          })}
                         </span>
                       </div>
                     </div>
@@ -878,7 +969,12 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                     {activeIsDraft && (
                       <div className="mt-3 flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-500">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        <span>含待校准参数，正式实验前请在编辑模式核对。</span>
+                        <span>
+                          {tr(
+                            "含待校准参数，正式实验前请在编辑模式核对。",
+                            "Contains parameters pending calibration. Review in Edit mode before running.",
+                          )}
+                        </span>
                       </div>
                     )}
 
@@ -898,11 +994,11 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                         <div className="inline-flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
                           {(
                             [
-                              { id: "preview" as LabRightMode, label: "预览", icon: Eye },
-                              { id: "edit" as LabRightMode, label: "编辑", icon: Edit3 },
+                              { id: "preview" as LabRightMode, label: tr("预览", "Preview"), icon: Eye },
+                              { id: "edit" as LabRightMode, label: tr("编辑", "Edit"), icon: Edit3 },
                               {
                                 id: "logs" as LabRightMode,
-                                label: "记录",
+                                label: tr("记录", "Logs"),
                                 icon: ClipboardList,
                               },
                             ] as const
@@ -948,7 +1044,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                           className="orion-btn-secondary h-8 rounded-xl px-3 text-xs"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          导出 MD
+                          {tr("导出 MD", "Export MD")}
                         </button>
 
                         <button
@@ -958,7 +1054,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                           className="orion-btn-secondary h-8 rounded-xl px-3 text-xs"
                         >
                           <Printer className="h-3.5 w-3.5" />
-                          导出 PDF
+                          {tr("导出 PDF", "Export PDF")}
                         </button>
 
                         <button
@@ -968,7 +1064,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                           className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent)] transition-all hover:opacity-90 active:scale-[0.965]"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
-                          AI 审阅
+                          {tr("AI 审阅", "AI Review")}
                         </button>
                       </div>
                     </div>
@@ -977,21 +1073,27 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                   {rightMode === "preview" && (
                     <div className="space-y-4">
                       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
-                        <h2 className="text-sm font-bold text-[var(--text-primary)]">实验简介</h2>
+                        <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                          {tr("实验简介", "Summary")}
+                        </h2>
                         <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-[var(--text-secondary)]">
                           {activeSop.summary || "—"}
                         </p>
                       </section>
 
                       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
-                        <h2 className="text-sm font-bold text-[var(--text-primary)]">实验目的</h2>
+                        <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                          {tr("实验目的", "Objective")}
+                        </h2>
                         <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-[var(--text-secondary)]">
                           {activeSop.objective || "—"}
                         </p>
                       </section>
 
                       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
-                        <h2 className="text-sm font-bold text-[var(--text-primary)]">实验原理</h2>
+                        <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                          {tr("实验原理", "Principle")}
+                        </h2>
                         <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-[var(--text-secondary)]">
                           {activeSop.principle || "—"}
                         </p>
@@ -1000,14 +1102,16 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
                         <div className="flex items-center justify-between">
                           <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                            {activeSop.category === "wet" ? "适用样本类型" : "适用数据类型"}
+                            {activeSop.category === "wet"
+                              ? tr("适用样本类型", "Applicable Sample Types")
+                              : tr("适用数据类型", "Applicable Data Types")}
                           </h2>
                           <button
                             type="button"
                             onClick={() => setRightMode("edit")}
                             className="orion-lab-no-print rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                           >
-                            编辑
+                            {tr("编辑", "Edit")}
                           </button>
                         </div>
                         <div className="mt-3 flex flex-wrap gap-2">
@@ -1021,14 +1125,18 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                               </span>
                             ))
                           ) : (
-                            <span className="text-xs text-[var(--text-muted)]">未指定</span>
+                            <span className="text-xs text-[var(--text-muted)]">
+                              {tr("未指定", "Not specified")}
+                            </span>
                           )}
                         </div>
                       </section>
 
                       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
                         <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                          {activeSop.category === "wet" ? "试剂、耗材与设备" : "计算环境与依赖"}
+                          {activeSop.category === "wet"
+                            ? tr("试剂、耗材与设备", "Reagents, Consumables & Equipment")
+                            : tr("计算环境与依赖", "Compute Environment & Dependencies")}
                         </h2>
                         {reagentLines.length > 0 ? (
                           <div className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -1047,15 +1155,18 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
                         <div className="mb-4 flex items-center justify-between">
                           <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                            标准实验流程
+                            {tr("标准实验流程", "Standard Procedure")}
                           </h2>
                           <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                            <AnimatedNumber value={activeSop.steps.length} /> 步
+                            <AnimatedNumber value={activeSop.steps.length} />{" "}
+                            {tr("步", "steps")}
                           </span>
                         </div>
 
                         {activeSop.steps.length === 0 ? (
-                          <p className="text-xs text-[var(--text-muted)]">暂无步骤</p>
+                          <p className="text-xs text-[var(--text-muted)]">
+                            {tr("暂无步骤", "No steps yet")}
+                          </p>
                         ) : (
                           <div className="space-y-3">
                             {activeSop.steps.map((step, idx) => (
@@ -1073,8 +1184,10 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                                   <div className="mt-3 space-y-2 text-xs leading-relaxed">
                                     {step.purpose && (
                                       <div className="flex gap-2.5">
-                                        <span className="w-12 shrink-0 text-[var(--text-muted)]">
-                                          目的：
+                                        <span
+                                          className={`shrink-0 text-[var(--text-muted)] ${isEn ? "w-20" : "w-12"}`}
+                                        >
+                                          {tr("目的：", "Purpose:")}
                                         </span>
                                         <span className="text-[var(--text-secondary)]">
                                           {step.purpose}
@@ -1083,8 +1196,10 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                                     )}
                                     {step.operation && (
                                       <div className="flex gap-2.5">
-                                        <span className="w-12 shrink-0 text-[var(--text-muted)]">
-                                          操作：
+                                        <span
+                                          className={`shrink-0 text-[var(--text-muted)] ${isEn ? "w-20" : "w-12"}`}
+                                        >
+                                          {tr("操作：", "Operation:")}
                                         </span>
                                         <span className="whitespace-pre-wrap text-[var(--text-primary)]">
                                           {step.operation}
@@ -1095,7 +1210,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                                       <div className="grid grid-cols-1 gap-2 border-t border-[var(--border-subtle)] pt-2.5 sm:grid-cols-2">
                                         <div className="flex gap-2">
                                           <span className="shrink-0 text-[var(--text-muted)]">
-                                            参数：
+                                            {tr("参数：", "Parameters:")}
                                           </span>
                                           <span className="whitespace-pre-wrap font-medium text-[var(--text-primary)]">
                                             {step.params || "—"}
@@ -1103,7 +1218,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                                         </div>
                                         <div className="flex gap-2">
                                           <span className="shrink-0 text-[var(--text-muted)]">
-                                            注意：
+                                            {tr("注意：", "Notes:")}
                                           </span>
                                           <span className="whitespace-pre-wrap text-[var(--amber,#f59e0b)]">
                                             {step.notes || "—"}

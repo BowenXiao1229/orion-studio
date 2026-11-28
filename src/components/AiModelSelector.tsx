@@ -25,6 +25,7 @@ import {
 } from "../lib/tauri";
 import { MotionCollapse, MotionPopover, ORION_SPRING_PILL } from "./Motion";
 import { cn } from "./SharedUi";
+import { useI18n } from "./I18nContext";
 
 export interface AiModelSelectorProps {
   /** Currently selected model slug */
@@ -50,12 +51,12 @@ export interface AiModelSelectorProps {
   onOpenSettings?: () => void;
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  cache: "本地",
-  discovered: "已识别",
-  config: "默认",
-  manual: "手动",
-  preset: "推荐",
+const SOURCE_LABELS: Record<string, readonly [string, string]> = {
+  cache: ["本地", "Local"],
+  discovered: ["已识别", "Detected"],
+  config: ["默认", "Default"],
+  manual: ["手动", "Manual"],
+  preset: ["推荐", "Preset"],
 };
 
 const FALLBACK_GPT_MODELS: AiModelOption[] = [
@@ -106,10 +107,11 @@ export function AiModelSelector({
   disabled = false,
   persistManualModel = true,
   persistSelection = false,
-  placeholder = "选择 AI 模型...",
+  placeholder,
   className,
   onOpenSettings,
 }: AiModelSelectorProps) {
+  const { tr } = useI18n();
   const selectorUid = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const manualInputRef = useRef<HTMLInputElement | null>(null);
@@ -408,8 +410,14 @@ export function AiModelSelector({
   };
 
   const isCustomApi = activeProvider === "custom_api";
-  const displayValue = value.trim() || placeholder;
+  const resolvedPlaceholder = placeholder ?? tr("选择 AI 模型...", "Select AI model...");
+  const displayValue = value.trim() || resolvedPlaceholder;
   const isField = variant === "field";
+
+  const formatSourceLabel = (source: string) => {
+    const pair = SOURCE_LABELS[source];
+    return pair ? tr(pair[0], pair[1]) : source;
+  };
 
   return (
     <div ref={containerRef} className={cn("relative inline-block", isField && "w-full", className)}>
@@ -418,7 +426,14 @@ export function AiModelSelector({
         type="button"
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        title={`当前${isCustomApi ? "自定义 API" : "Codex GPT"}模型：${value || "默认"}（点击快速切换）`}
+        title={tr(
+          "当前{provider}模型：{model}（点击快速切换）",
+          "Active {provider} model: {model} (click to switch)",
+          {
+            provider: isCustomApi ? tr("自定义 API", "Custom API") : "Codex GPT",
+            model: value || tr("默认", "Default"),
+          },
+        )}
         className={cn(
           "flex items-center justify-between gap-1.5 border transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50",
           isField
@@ -519,7 +534,7 @@ export function AiModelSelector({
                   />
                 )}
                 <Globe className="relative z-10 h-3 w-3" />
-                <span className="relative z-10">自定义 API</span>
+                <span className="relative z-10">{tr("自定义 API", "Custom API")}</span>
               </button>
             </div>
           </div>
@@ -540,7 +555,11 @@ export function AiModelSelector({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={isCustomApi ? "筛选 API 模型..." : "筛选 GPT 模型..."}
+                  placeholder={
+                    isCustomApi
+                      ? tr("筛选 API 模型...", "Filter API models...")
+                      : tr("筛选 GPT 模型...", "Filter GPT models...")
+                  }
                   className="h-6 w-full rounded-md border bg-transparent pr-2 pl-6 text-[11.5px] outline-none"
                   style={{
                     borderColor: "var(--border-subtle)",
@@ -557,7 +576,9 @@ export function AiModelSelector({
                   className="h-3 w-3"
                   style={{ color: isCustomApi ? "var(--purple)" : "var(--accent)" }}
                 />
-                {isCustomApi ? "切换自定义 API 模型" : "切换 Codex GPT 模型"}
+                {isCustomApi
+                  ? tr("切换自定义 API 模型", "Switch Custom API Model")
+                  : tr("切换 Codex GPT 模型", "Switch Codex GPT Model")}
               </span>
             )}
             <div className="flex items-center gap-1">
@@ -565,7 +586,11 @@ export function AiModelSelector({
                 type="button"
                 onClick={() => void fetchModelsFor(activeProvider)}
                 disabled={loadingModels}
-                title={isCustomApi ? "重新自动识别 API 模型列表" : "从本机 Codex 缓存刷新模型列表"}
+                title={
+                  isCustomApi
+                    ? tr("重新自动识别 API 模型列表", "Re-discover models from API")
+                    : tr("从本机 Codex 缓存刷新模型列表", "Refresh models from local Codex cache")
+                }
                 className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
                 style={{ color: "var(--text-muted)" }}
               >
@@ -578,7 +603,7 @@ export function AiModelSelector({
                     setOpen(false);
                     onOpenSettings();
                   }}
-                  title="打开 AI 引擎设置"
+                  title={tr("打开 AI 引擎设置", "Open AI Engine Settings")}
                   className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
                   style={{ color: "var(--text-muted)" }}
                 >
@@ -600,8 +625,11 @@ export function AiModelSelector({
             >
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                未能自动识别模型列表，请在下方手动填写模型名称
-                {discoveryError ? `（${discoveryError.slice(0, 60)}）` : ""}
+                {tr(
+                  "未能自动识别模型列表，请在下方手动填写模型名称",
+                  "Could not auto-discover models. Enter a model ID below.",
+                )}
+                {discoveryError ? ` (${discoveryError.slice(0, 60)})` : ""}
               </span>
             </div>
           </MotionCollapse>
@@ -614,7 +642,9 @@ export function AiModelSelector({
                 style={{ color: "var(--text-muted)" }}
               >
                 <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
-                {isCustomApi ? "正在自动识别模型列表..." : "正在读取本机 Codex 模型..."}
+                {isCustomApi
+                  ? tr("正在自动识别模型列表...", "Discovering available models...")
+                  : tr("正在读取本机 Codex 模型...", "Loading local Codex models...")}
               </div>
             ) : filteredModels.length === 0 ? (
               <div
@@ -622,8 +652,8 @@ export function AiModelSelector({
                 style={{ color: "var(--text-muted)" }}
               >
                 {searchQuery.trim()
-                  ? `未匹配到 “${searchQuery.trim()}”`
-                  : "暂无候选模型，请在下方手动输入模型 ID"}
+                  ? tr("未匹配到 “{q}”", 'No models matching "{q}"', { q: searchQuery.trim() })
+                  : tr("暂无候选模型，请在下方手动输入模型 ID", "No models available. Enter a model ID below.")}
               </div>
             ) : (
               filteredModels.map((m) => {
@@ -669,14 +699,14 @@ export function AiModelSelector({
                           color: "var(--text-muted)",
                         }}
                       >
-                        {SOURCE_LABELS[m.source] ?? m.source}
+                        {formatSourceLabel(m.source)}
                       </span>
                       {m.source === "manual" && (
                         <span
                           role="button"
                           tabIndex={-1}
                           onClick={(e) => void handleRemoveManualModel(e, m.id)}
-                          title="移除常用模型"
+                          title={tr("移除常用模型", "Remove saved model")}
                           className="rounded p-0.5 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-red-500/15 hover:text-[var(--danger)]"
                         >
                           <X className="h-3 w-3" />
@@ -701,7 +731,9 @@ export function AiModelSelector({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
                   <span style={{ color: "var(--text-secondary)" }}>
-                    {isCustomApi ? "手动填写模型名称" : "输入自定义 GPT 模型 ID"}
+                    {isCustomApi
+                      ? tr("手动填写模型名称", "Enter model ID manually")
+                      : tr("输入自定义 GPT 模型 ID", "Enter custom GPT model ID")}
                   </span>
                   {!isCustomApi && (
                     <button
@@ -710,7 +742,7 @@ export function AiModelSelector({
                       className="text-[10.5px] hover:underline"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      收起
+                      {tr("收起", "Hide")}
                     </button>
                   )}
                 </div>
@@ -726,7 +758,11 @@ export function AiModelSelector({
                         void handleSaveManualModel();
                       }
                     }}
-                    placeholder={isCustomApi ? "如 gpt-4o / deepseek-chat" : "例如 gpt-5.4 / o3"}
+                    placeholder={
+                      isCustomApi
+                        ? tr("如 gpt-4o / deepseek-chat", "e.g., gpt-4o / deepseek-chat")
+                        : tr("例如 gpt-5.4 / o3", "e.g., gpt-5.4 / o3")
+                    }
                     className="orion-input h-7 flex-1 px-2 font-mono text-[11.5px]"
                   />
                   <button
@@ -735,7 +771,7 @@ export function AiModelSelector({
                     onClick={() => void handleSaveManualModel()}
                     className="orion-btn-primary h-7 shrink-0 px-2.5 text-[11px]"
                   >
-                    {savingManual ? <Loader2 className="h-3 w-3 animate-spin" /> : "使用"}
+                    {savingManual ? <Loader2 className="h-3 w-3 animate-spin" /> : tr("使用", "Use")}
                   </button>
                 </div>
               </div>
@@ -747,7 +783,7 @@ export function AiModelSelector({
                 style={{ color: "var(--accent)" }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                手动输入模型 ID...
+                {tr("手动输入模型 ID...", "Enter model ID manually...")}
               </button>
             )}
           </div>

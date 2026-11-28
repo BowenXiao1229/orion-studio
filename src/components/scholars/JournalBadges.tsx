@@ -1,5 +1,6 @@
 import { BookOpen } from "lucide-react";
 import type { JournalMetrics } from "../../types/orion";
+import { useI18n } from "../I18nContext";
 
 export interface JournalBadgesProps {
   venue?: string | null;
@@ -7,6 +8,36 @@ export interface JournalBadgesProps {
   /** "card" for compact high-density Paper Cards; "drawer" for detailed Preview Drawer header */
   variant?: "card" | "drawer";
   className?: string;
+}
+
+const CAS_CATEGORY_EN: Record<string, string> = {
+  医学: "Medicine",
+  生物学: "Biology",
+  综合性期刊: "Multidisciplinary",
+  农林科学: "Agriculture & Forestry",
+  环境科学与生态学: "Environmental Science & Ecology",
+  化学: "Chemistry",
+  工程技术: "Engineering",
+  数学: "Mathematics",
+  物理与天体物理: "Physics & Astronomy",
+  地球科学: "Earth Sciences",
+  材料科学: "Materials Science",
+  计算机科学: "Computer Science",
+  心理学: "Psychology",
+  经济学: "Economics",
+  法学: "Law",
+  教育学: "Education",
+  管理学: "Management",
+  人文科学: "Humanities",
+  社会科学: "Social Sciences",
+  艺术学: "Arts",
+};
+
+function formatCasCategoryEn(raw?: string | null): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (CAS_CATEGORY_EN[trimmed]) return CAS_CATEGORY_EN[trimmed];
+  return /^[\x20-\x7E]+$/.test(trimmed) ? trimmed : "";
 }
 
 export function formatImpactFactor(value: number): string {
@@ -24,17 +55,32 @@ interface PartitionBadgeSpec {
 function getPartitionBadgeSpec(
   metrics: JournalMetrics,
   variant: "card" | "drawer",
+  isEn: boolean,
 ): PartitionBadgeSpec | null {
-  const edition = metrics.edition?.trim() || "CAS 2025 / JCR 2024";
-  const categorySuffix = metrics.casCategory ? `（${metrics.casCategory}）` : "";
+  const rawEdition = metrics.edition?.trim();
+  const edition = rawEdition
+    ? isEn
+      ? rawEdition.replace(/\s*\/\s*/g, " · ")
+      : rawEdition
+    : isEn
+      ? "CAS 2025 · JCR 2024"
+      : "CAS 2025 / JCR 2024";
+  const categorySuffixZh = metrics.casCategory ? `（${metrics.casCategory}）` : "";
+  const categoryEn = formatCasCategoryEn(metrics.casCategory);
+  const categorySuffixEn = categoryEn ? ` (${categoryEn})` : "";
 
   if (metrics.casZone && metrics.casZone >= 1 && metrics.casZone <= 4) {
-    const prefix = variant === "drawer" ? "中科院 " : "";
     const topSuffix = metrics.casTop ? " Top" : "";
-    const label = `${prefix}${metrics.casZone}区${topSuffix}`;
-    const tooltip = `中科院 ${metrics.casZone}区${topSuffix}${categorySuffix}${
-      metrics.jcrQuartile ? ` · JCR ${metrics.jcrQuartile}` : ""
-    } · ${edition}`;
+    const label = isEn
+      ? `CAS Q${metrics.casZone}${topSuffix}`
+      : `${variant === "drawer" ? "中科院 " : ""}${metrics.casZone}区${topSuffix}`;
+    const tooltip = isEn
+      ? `CAS Q${metrics.casZone}${topSuffix}${categorySuffixEn}${
+          metrics.jcrQuartile ? ` · JCR ${metrics.jcrQuartile}` : ""
+        } · ${edition}`
+      : `中科院 ${metrics.casZone}区${topSuffix}${categorySuffixZh}${
+          metrics.jcrQuartile ? ` · JCR ${metrics.jcrQuartile}` : ""
+        } · ${edition}`;
 
     if (metrics.casZone === 1 && metrics.casTop) {
       return {
@@ -78,10 +124,11 @@ function getPartitionBadgeSpec(
 
   const q = metrics.jcrQuartile?.trim().toUpperCase();
   if (q === "Q1" || q === "Q2" || q === "Q3" || q === "Q4") {
+    const label = isEn ? `JCR ${q}` : q;
     const tooltip = `JCR ${q} · ${edition}`;
     if (q === "Q1") {
       return {
-        label: q,
+        label,
         tooltip,
         className:
           "border-[var(--amber-border)] bg-[var(--amber-soft)] text-[var(--amber)] font-semibold",
@@ -89,7 +136,7 @@ function getPartitionBadgeSpec(
     }
     if (q === "Q2") {
       return {
-        label: q,
+        label,
         tooltip,
         className:
           "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium",
@@ -97,14 +144,14 @@ function getPartitionBadgeSpec(
     }
     if (q === "Q3") {
       return {
-        label: q,
+        label,
         tooltip,
         className:
           "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] font-medium",
       };
     }
     return {
-      label: q,
+      label,
       tooltip,
       className:
         "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] font-medium",
@@ -120,11 +167,12 @@ export function JournalBadges({
   variant = "card",
   className = "",
 }: JournalBadgesProps) {
+  const { isEn, tr } = useI18n();
   const rawVenue = (venue || "").trim();
   const displayName = (metrics?.canonicalName || rawVenue).trim();
   if (!displayName && !metrics) return null;
 
-  const partition = metrics ? getPartitionBadgeSpec(metrics, variant) : null;
+  const partition = metrics ? getPartitionBadgeSpec(metrics, variant, isEn) : null;
   const ifText =
     metrics?.impactFactor != null && metrics.impactFactor > 0
       ? formatImpactFactor(metrics.impactFactor)
@@ -143,15 +191,33 @@ export function JournalBadges({
   const journalTooltipParts: string[] = [];
   if (displayName) journalTooltipParts.push(displayName);
   if (rawVenue && rawVenue.toLowerCase() !== displayName.toLowerCase()) {
-    journalTooltipParts.push(`原文刊名: ${rawVenue}`);
+    journalTooltipParts.push(tr("原文刊名: {venue}", "Original venue: {venue}", { venue: rawVenue }));
   }
-  if (metrics?.casCategory) journalTooltipParts.push(`大类: ${metrics.casCategory}`);
+  if (metrics?.casCategory) {
+    if (isEn) {
+      const catEn = formatCasCategoryEn(metrics.casCategory);
+      if (catEn) journalTooltipParts.push(`Category: ${catEn}`);
+    } else {
+      journalTooltipParts.push(`大类: ${metrics.casCategory}`);
+    }
+  }
   if (metrics?.issn) journalTooltipParts.push(`ISSN: ${metrics.issn}`);
 
+  const ifEdition = metrics?.edition?.trim()
+    ? isEn
+      ? metrics.edition.trim().replace(/\s*\/\s*/g, " · ")
+      : metrics.edition.trim()
+    : "JCR 2024";
   const ifTooltip = ifText
-    ? `JCR 影响因子 IF ${ifText}${metrics?.jcrQuartile ? ` (${metrics.jcrQuartile})` : ""} · ${metrics?.edition || "JCR 2024"}`
+    ? isEn
+      ? `JCR Impact Factor ${ifText}${metrics?.jcrQuartile ? ` (${metrics.jcrQuartile})` : ""} · ${ifEdition}`
+      : `JCR 影响因子 IF ${ifText}${metrics?.jcrQuartile ? ` (${metrics.jcrQuartile})` : ""} · ${ifEdition}`
     : twoYrText
-      ? `OpenAlex 2年篇均被引 (${twoYrText})，非 Clarivate JCR IF`
+      ? tr(
+          "OpenAlex 2年篇均被引 ({val})，非 Clarivate JCR IF",
+          "OpenAlex 2-yr mean citedness ({val}), not Clarivate JCR IF",
+          { val: twoYrText },
+        )
       : "";
 
   return (
@@ -213,7 +279,9 @@ export function JournalBadges({
             isDrawer ? "px-2 py-1 text-[11px]" : "px-1.5 py-[3px] text-[10.5px]"
           }`}
         >
-          <span className="text-[9.5px] text-[var(--text-muted)]">2yr引用</span>
+          <span className="text-[9.5px] text-[var(--text-muted)]">
+            {tr("2yr引用", "2yr Cite")}
+          </span>
           <span className="font-medium">{twoYrText}</span>
         </span>
       )}

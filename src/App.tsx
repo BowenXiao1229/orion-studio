@@ -117,6 +117,7 @@ function OrionAppShell() {
 
     window.addEventListener("orion:zotero-updated", onZoteroChanged);
     window.addEventListener("orion:settings-updated", onSettingsChanged);
+    window.addEventListener("orion:settings-changed", onSettingsChanged);
     window.addEventListener("orion:ai-updated", onAiChanged);
     window.addEventListener("orion:open-onboarding", onOpenOnboarding);
     window.addEventListener("orion:open-research-lines", onOpenResearchLines);
@@ -125,6 +126,7 @@ function OrionAppShell() {
     return () => {
       window.removeEventListener("orion:zotero-updated", onZoteroChanged);
       window.removeEventListener("orion:settings-updated", onSettingsChanged);
+      window.removeEventListener("orion:settings-changed", onSettingsChanged);
       window.removeEventListener("orion:ai-updated", onAiChanged);
       window.removeEventListener("orion:open-onboarding", onOpenOnboarding);
       window.removeEventListener("orion:open-research-lines", onOpenResearchLines);

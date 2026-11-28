@@ -9,10 +9,28 @@ import {
 } from "lucide-react";
 import type { ScholarPaper } from "../../types/orion";
 import { openExternalUrl } from "../../lib/tauri";
+import { useI18n } from "../I18nContext";
 import { AnimatedNumber, CheckBounce, SPRING_SNAPPY, motion } from "../Motion";
 import { JournalBadges } from "./JournalBadges";
 import { ScholarAvatar } from "./ScholarAvatar";
-import { formatRelativeDateZh, getPaperGrade } from "./useOrionTheme";
+import { getPaperGrade } from "./useOrionTheme";
+
+function formatPaperRelativeDate(
+  dateStr: string,
+  fallbackCreatedAt: string | undefined,
+  fmtRelative: (input: string | number | Date) => string,
+  tr: (zh: string, en: string) => string,
+): string {
+  const raw = (dateStr || fallbackCreatedAt || "").trim();
+  if (!raw) return tr("近期", "Recent");
+  const normalized = raw.length === 7 ? `${raw}-01` : raw.length === 4 ? `${raw}-01-01` : raw;
+  const ts = Date.parse(normalized);
+  if (Number.isNaN(ts)) return raw.slice(0, 10);
+  const diffDays = Math.floor((Date.now() - ts) / 86_400_000);
+  if (diffDays <= 0) return tr("今天", "Today");
+  if (diffDays === 1) return tr("昨天", "Yesterday");
+  return fmtRelative(normalized);
+}
 
 interface ScholarPaperCardProps {
   paper: ScholarPaper;
@@ -43,6 +61,7 @@ export function ScholarPaperCard({
   scholarAvatarUrl,
   scholarAvatarBust,
 }: ScholarPaperCardProps) {
+  const { tr, fmtRelative } = useI18n();
   const grade = getPaperGrade(paper.relevanceScore);
   const yearLabel = paper.year ?? (paper.publishedDate ? paper.publishedDate.slice(0, 4) : "2026");
   const hasAbstract = Boolean(paper.abstractText && paper.abstractText.trim().length > 24);
@@ -76,8 +95,8 @@ export function ScholarPaperCard({
     medrxiv: "medRxiv",
     semantic_scholar: "Semantic Scholar",
     native_rag: "Native RAG",
-    codex: "AI 巡检",
-    manual: "手动捕捉",
+    codex: tr("AI 巡检", "AI Patrol"),
+    manual: tr("手动捕捉", "Manual Capture"),
   };
   const sourceLabel = sourceLabelMap[lowerSource] ?? (paper.source || "OpenAlex");
 
@@ -159,7 +178,9 @@ export function ScholarPaperCard({
         {/* Grade & Score + Unread dot (Top-Left) */}
         <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
           <span
-            title={`相关性评分: ${Math.round(paper.relevanceScore)} / 100`}
+            title={tr("相关性评分: {score} / 100", "Relevance score: {score} / 100", {
+              score: Math.round(paper.relevanceScore),
+            })}
             className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs font-bold ${gradeBadgeClass}`}
           >
             <span>{grade}</span>
@@ -169,7 +190,7 @@ export function ScholarPaperCard({
           </span>
           {!paper.isRead && (
             <span
-              title="未读"
+              title={tr("未读", "Unread")}
               className="h-2 w-2 rounded-full bg-[#3b82f6] ring-2 ring-white/85 shadow-xs"
             />
           )}
@@ -179,9 +200,13 @@ export function ScholarPaperCard({
         {onToggleSelect && (
           <button
             type="button"
-            aria-label={selected ? "取消选择该论文" : "选择该论文"}
+            aria-label={selected ? tr("取消选择该论文", "Deselect paper") : tr("选择该论文", "Select paper")}
             aria-pressed={selected}
-            title={selected ? "取消选择 (支持 Shift 连选)" : "勾选 (支持 Shift 连选)"}
+            title={
+              selected
+                ? tr("取消选择 (支持 Shift 连选)", "Deselect (Shift+Click for range)")
+                : tr("勾选 (支持 Shift 连选)", "Select (Shift+Click for range)")
+            }
             onClick={(e) => {
               e.stopPropagation();
               onToggleSelect(paper, e.shiftKey);
@@ -213,7 +238,7 @@ export function ScholarPaperCard({
 
         {/* Relative time + Scholar avatar pill */}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
-          <span>{formatRelativeDateZh(paper.publishedDate, paper.createdAt)}</span>
+          <span>{formatPaperRelativeDate(paper.publishedDate, paper.createdAt, fmtRelative, tr)}</span>
           {paper.scholarName && (
             <>
               <span>·</span>
@@ -262,27 +287,27 @@ export function ScholarPaperCard({
           )}
           {isPreprint && (
             <span
-              title="预印本"
+              title={tr("预印本", "Preprint")}
               className="rounded-md border border-purple-500/30 bg-purple-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--purple,#a855f7)]"
             >
-              [预印本]
+              {tr("[预印本]", "Preprint")}
             </span>
           )}
           {isRetracted && (
             <span
-              title="已撤稿"
+              title={tr("已撤稿", "Retracted")}
               className="rounded-md border border-red-500/35 bg-red-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--danger,#ef4444)]"
             >
-              [已撤稿]
+              {tr("[已撤稿]", "Retracted")}
             </span>
           )}
           {paper.abstractZh?.trim() && (
             <span
-              title="已有中文摘要"
+              title={tr("已有中文摘要", "Chinese abstract available")}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent)]"
             >
               <Languages className="h-2.5 w-2.5" />
-              已译
+              {tr("已译", "Translated")}
             </span>
           )}
         </div>
@@ -300,7 +325,7 @@ export function ScholarPaperCard({
               <button
                 type="button"
                 onClick={() => void openExternalUrl(targetUrl)}
-                title="打开原文"
+                title={tr("打开原文", "Open original")}
                 className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -313,14 +338,14 @@ export function ScholarPaperCard({
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
             >
               <Eye className="h-3.5 w-3.5" />
-              预览
+              {tr("预览", "Preview")}
             </button>
             <motion.button
               type="button"
               whileTap={{ scale: 0.82 }}
               transition={SPRING_SNAPPY}
               onClick={() => onToggleStar(paper)}
-              title={paper.isStarred ? "取消星标" : "星标"}
+              title={paper.isStarred ? tr("取消星标", "Unstar") : tr("星标", "Star")}
               className={`rounded-md p-1.5 transition-colors hover:bg-[var(--bg-hover)] ${
                 paper.isStarred ? "text-amber-400" : "text-[var(--text-muted)]"
               }`}
@@ -332,7 +357,7 @@ export function ScholarPaperCard({
               whileTap={{ scale: 0.85 }}
               transition={SPRING_SNAPPY}
               onClick={() => onToggleRead(paper)}
-              title={paper.isRead ? "标为未读" : "标为已读"}
+              title={paper.isRead ? tr("标为未读", "Mark unread") : tr("标为已读", "Mark read")}
               className={`rounded-md p-1.5 transition-colors hover:bg-[var(--bg-hover)] ${
                 paper.isRead ? "text-[var(--emerald,#10b981)]" : "text-[var(--text-muted)]"
               }`}
@@ -355,12 +380,12 @@ export function ScholarPaperCard({
             {isSavedIdea ? (
               <>
                 <Check className="h-3 w-3" />
-                已存 Idea
+                {tr("已存 Idea", "Saved")}
               </>
             ) : (
               <>
                 <Lightbulb className="h-3 w-3" />
-                {isSavingIdea ? "转存中..." : "+ 转存 Idea"}
+                {isSavingIdea ? tr("转存中...", "Saving...") : tr("+ 转存 Idea", "+ Idea")}
               </>
             )}
           </button>

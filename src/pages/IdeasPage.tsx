@@ -48,9 +48,9 @@ import {
   Modal,
   type PageProps,
   cn,
-  formatShortDateTime,
   getErrorMessage,
 } from "../components/SharedUi";
+import { useI18n } from "../components/I18nContext";
 import {
   AnimatedNumber,
   AnimatedProgressBar,
@@ -66,18 +66,18 @@ type StatusTab = "pending" | "organized" | "discarded" | "all";
 
 const STATUS_BADGE: Record<
   IdeaStatus,
-  { label: string; variant: "accent" | "amber" | "emerald" | "muted" }
+  { zh: string; en: string; variant: "accent" | "amber" | "emerald" | "muted" }
 > = {
-  inbox: { label: "新", variant: "accent" },
-  kept: { label: "保留", variant: "amber" },
-  organized: { label: "已整理", variant: "emerald" },
-  discarded: { label: "丢弃", variant: "muted" },
+  inbox: { zh: "新", en: "New", variant: "accent" },
+  kept: { zh: "保留", en: "Kept", variant: "amber" },
+  organized: { zh: "已整理", en: "Organized", variant: "emerald" },
+  discarded: { zh: "丢弃", en: "Discarded", variant: "muted" },
 };
 
-const PRIORITY_LABEL: Record<IdeaPriority, string> = {
-  high: "高优先",
-  medium: "中优先",
-  low: "低优先",
+const PRIORITY_LABEL: Record<IdeaPriority, { zh: string; en: string }> = {
+  high: { zh: "高优先", en: "High" },
+  medium: { zh: "中优先", en: "Medium" },
+  low: { zh: "低优先", en: "Low" },
 };
 
 interface IdeaFormState {
@@ -98,7 +98,7 @@ const EMPTY_FORM: IdeaFormState = {
   researchLine: "",
   priority: "medium",
   status: "inbox",
-  source: "手动创建",
+  source: "",
   tagsText: "",
 };
 
@@ -112,6 +112,9 @@ function getMondayOfWeek(d: Date): Date {
 
 export default function IdeasPage({ onNavigate, navContext }: PageProps) {
   const toast = useToast();
+  const { tr, locale, isEn, fmtDateTime } = useI18n();
+  const trRef = useRef(tr);
+  trRef.current = tr;
 
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [topicNames, setTopicNames] = useState<string[]>([]);
@@ -177,7 +180,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       setIdeas(list);
       setTopicNames(topics.map((t) => t.name).filter(Boolean));
     } catch (err) {
-      toast.error(getErrorMessage(err), "加载 Idea 失败");
+      toast.error(getErrorMessage(err), trRef.current("加载 Idea 失败", "Failed to load ideas"));
     } finally {
       setLoading(false);
     }
@@ -207,7 +210,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navContext?.ideaId, ideas.length]);
 
-  // Subscribe to Codex streaming for Idea AI Organize
+  // Subscribe to AI streaming for Idea Organize
   useEffect(() => {
     let u1: (() => void) | undefined;
     let u2: (() => void) | undefined;
@@ -225,16 +228,28 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
     Promise.all([
       listenCodexEvent((ev) => {
         if (!matches(ev.runId, ev.sessionKey)) return;
+        const t = trRef.current;
         if (ev.kind === "status" && ev.status) {
           setOrganizeStatusText(ev.status);
         } else if (ev.kind === "thinking") {
           setOrganizeStatusText(
-            ev.text ? `推理：${ev.text.slice(0, 64)}` : "AI 正在整理假设与验证方案...",
+            ev.text
+              ? t("推理：{text}", "Reasoning: {text}", { text: ev.text.slice(0, 64) })
+              : t(
+                  "AI 正在整理假设与验证方案...",
+                  "AI is structuring hypotheses & validation plan...",
+                ),
           );
         } else if (ev.kind === "tool_start") {
-          setOrganizeStatusText(`调用工具：${ev.toolName || "学术检索"}...`);
+          setOrganizeStatusText(
+            t("调用工具：{tool}...", "Running tool: {tool}...", {
+              tool: ev.toolName || t("学术检索", "literature search"),
+            }),
+          );
         } else if (ev.kind === "tool_end") {
-          setOrganizeStatusText("检索完成，正在撰写结构化笔记...");
+          setOrganizeStatusText(
+            t("检索完成，正在撰写结构化笔记...", "Search complete. Drafting structured note..."),
+          );
         } else if (ev.kind === "message_delta" && ev.text) {
           setOrganizeMarkdown((prev) => prev + ev.text);
         } else if (ev.kind === "message" && ev.text) {
@@ -255,7 +270,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         setOrganizeStreaming(false);
         setOrganizeRunId(null);
         organizeRunIdRef.current = null;
-        setOrganizeStatusText(`整理完成（${(payload.durationMs / 1000).toFixed(1)}s）`);
+        setOrganizeStatusText(
+          trRef.current("整理完成（{sec}s）", "Done ({sec}s)", {
+            sec: (payload.durationMs / 1000).toFixed(1),
+          }),
+        );
 
         // Persist into organizedMarkdown & refresh ideas list
         const targetId = organizeIdeaIdRef.current;
@@ -267,7 +286,9 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
             .then((updated) => {
               setIdeas((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
               setOrganizeIdea(updated);
-              toast.success("已自动保存为结构化 Idea 笔记");
+              toast.success(
+                trRef.current("已自动保存为结构化 Idea 笔记", "Structured idea note saved"),
+              );
             })
             .catch(() => {
               // Backend may have already saved it; refresh list anyway
@@ -283,9 +304,9 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         setOrganizeRunId(null);
         organizeRunIdRef.current = null;
         if (payload.cancelled) {
-          setOrganizeStatusText("已取消整理");
+          setOrganizeStatusText(trRef.current("已取消整理", "Organize cancelled"));
         } else {
-          setOrganizeError(payload.message || "AI 整理失败");
+          setOrganizeError(payload.message || trRef.current("AI 整理失败", "AI organize failed"));
           setOrganizeStatusText("");
         }
       }),
@@ -341,7 +362,12 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       }
     }
 
-    const weekLabels = weekStarts.map((d) => `${d.getMonth() + 1}/${d.getDate()}`);
+    const weekFmt = isEn
+      ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" })
+      : null;
+    const weekLabels = weekStarts.map((d) =>
+      weekFmt ? weekFmt.format(d) : `${d.getMonth() + 1}/${d.getDate()}`,
+    );
 
     // Research lines count
     const lineCounts = new Map<string, number>();
@@ -376,7 +402,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       researchLines,
       topTags,
     };
-  }, [ideas]);
+  }, [ideas, isEn]);
 
   const allKnownLines = useMemo(() => {
     const set = new Set<string>(topicNames);
@@ -429,7 +455,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
             const arr = Array.isArray(params) ? params : [params];
             const first = arr[0] as { name?: string; value?: number } | undefined;
             if (!first) return "";
-            return `${first.name} 当周：<b>${first.value ?? 0}</b> 条`;
+            return tr("{week} 当周：<b>{count}</b> 条", "Week of {week}: <b>{count}</b>", {
+              week: first.name ?? "",
+              count: first.value ?? 0,
+            });
           },
         },
         grid: { left: 6, right: 8, top: 10, bottom: 8 },
@@ -473,7 +502,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         ],
       };
     },
-    [analytics.weekCounts, analytics.weekLabels],
+    [analytics.weekCounts, analytics.weekLabels, locale, tr],
   );
 
   // Handlers
@@ -489,14 +518,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         status: "inbox",
         researchLine: selectedLine !== "__all__" ? selectedLine : "",
         tags: selectedTag ? [selectedTag] : [],
-        source: "快速记下",
+        source: tr("快速记下", "Quick Capture"),
         priority: "medium",
       });
       setIdeas((prev) => [created, ...prev]);
       setQuickInput("");
-      toast.success("已记下新 Idea");
+      toast.success(tr("已记下新 Idea", "Idea captured"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "创建失败");
+      toast.error(getErrorMessage(err), tr("创建失败", "Create failed"));
     } finally {
       setQuickSaving(false);
     }
@@ -512,7 +541,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       setIdeas((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
       if (successMsg) toast.success(successMsg);
     } catch (err) {
-      toast.error(getErrorMessage(err), "更新失败");
+      toast.error(getErrorMessage(err), tr("更新失败", "Update failed"));
     }
   };
 
@@ -531,6 +560,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
   const openCreateModal = () => {
     setForm({
       ...EMPTY_FORM,
+      source: tr("手动创建", "Manual"),
       researchLine: selectedLine !== "__all__" ? selectedLine : "",
       tagsText: selectedTag ?? "",
     });
@@ -545,7 +575,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       researchLine: idea.researchLine,
       priority: idea.priority,
       status: idea.status,
-      source: idea.source || "手动创建",
+      source: idea.source || tr("手动创建", "Manual"),
       tagsText: idea.tags.join(", "),
     });
     setEditorOpen(true);
@@ -554,7 +584,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) {
-      toast.warning("请输入 Idea 标题");
+      toast.warning(tr("请输入 Idea 标题", "Please enter an idea title"));
       return;
     }
     const tags = Array.from(
@@ -578,7 +608,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           tags,
         });
         setIdeas((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-        toast.success("已更新 Idea");
+        toast.success(tr("已更新 Idea", "Idea updated"));
       } else {
         const created = await ideaCreate({
           title: form.title.trim(),
@@ -586,15 +616,15 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           researchLine: form.researchLine.trim(),
           priority: form.priority,
           status: form.status,
-          source: form.source.trim() || "手动创建",
+          source: form.source.trim() || tr("手动创建", "Manual"),
           tags,
         });
         setIdeas((prev) => [created, ...prev]);
-        toast.success("已新建 Idea");
+        toast.success(tr("已新建 Idea", "Idea created"));
       }
       setEditorOpen(false);
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存失败");
+      toast.error(getErrorMessage(err), tr("保存失败", "Save failed"));
     } finally {
       setSavingForm(false);
     }
@@ -607,10 +637,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       await ideaDelete(deleteTarget.id);
       setIdeas((prev) => prev.filter((it) => it.id !== deleteTarget.id));
       setSelectedIds((prev) => prev.filter((id) => id !== deleteTarget.id));
-      toast.success("已删除该 Idea");
+      toast.success(tr("已删除该 Idea", "Idea deleted"));
       setDeleteTarget(null);
     } catch (err) {
-      toast.error(getErrorMessage(err), "删除失败");
+      toast.error(getErrorMessage(err), tr("删除失败", "Delete failed"));
     } finally {
       setDeleting(false);
     }
@@ -620,7 +650,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
   const openMergeDialog = () => {
     const picked = ideas.filter((i) => selectedIds.includes(i.id));
     if (picked.length < 2) {
-      toast.warning("请至少勾选 2 条 Idea 进行合并");
+      toast.warning(tr("请至少勾选 2 条 Idea 进行合并", "Select at least 2 ideas to merge"));
       return;
     }
     setMergeTitle(picked.map((p) => p.title.slice(0, 28)).join(" + "));
@@ -651,7 +681,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         tags: mergedTags,
         status: "kept",
         priority: "high",
-        source: `合并自 ${picked.length} 条 Idea`,
+        source: tr("合并自 {n} 条 Idea", "Merged from {n} ideas", { n: picked.length }),
         linkedZoteroKey: firstZoteroKey,
       });
 
@@ -665,9 +695,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       setMergeModalOpen(false);
       setMergeMode(false);
       setSelectedIds([]);
-      toast.success(`已合并 ${picked.length} 条 Idea 为「${created.title.slice(0, 18)}」`);
+      toast.success(
+        tr("已合并 {n} 条 Idea 为「{title}」", "Merged {n} ideas into \"{title}\"", {
+          n: picked.length,
+          title: created.title.slice(0, 18),
+        }),
+      );
     } catch (err) {
-      toast.error(getErrorMessage(err), "合并失败");
+      toast.error(getErrorMessage(err), tr("合并失败", "Merge failed"));
     } finally {
       setMergeSubmitting(false);
     }
@@ -691,7 +726,9 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
 
   const startAiOrganize = async (idea: Idea, instruction: string) => {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以使用 AI 整理功能");
+      toast.warning(
+        tr("请在桌面端运行以使用 AI 整理功能", "Run the desktop app to use AI organize"),
+      );
       return;
     }
     setOrganizeStreaming(true);
@@ -699,7 +736,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
     setOrganizeMarkdown("");
     setOrganizeMode("preview");
     setOrganizeUsage(null);
-    setOrganizeStatusText("正在整理结构化笔记...");
+    setOrganizeStatusText(tr("正在整理结构化笔记...", "Structuring idea note..."));
 
     try {
       const handle = await ideaAiOrganize(
@@ -725,9 +762,9 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       });
       setIdeas((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
       setOrganizeIdea(updated);
-      toast.success("已保存整理笔记");
+      toast.success(tr("已保存整理笔记", "Note saved"));
     } catch (err) {
-      toast.error(getErrorMessage(err), "保存笔记失败");
+      toast.error(getErrorMessage(err), tr("保存笔记失败", "Failed to save note"));
     } finally {
       setSavingMarkdown(false);
     }
@@ -750,11 +787,20 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
             className="text-[24px] font-semibold tracking-tight"
             style={{ color: "var(--text-primary)" }}
           >
-            Idea
+            {tr("Idea", "Ideas")}
           </h1>
           <p className="mt-1 text-[12.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            共 <AnimatedNumber value={analytics.total} /> 条 · 近 12 周记下{" "}
-            <AnimatedNumber value={analytics.last12WeeksCount} /> 条
+            {isEn ? (
+              <>
+                <AnimatedNumber value={analytics.total} /> total ·{" "}
+                <AnimatedNumber value={analytics.last12WeeksCount} /> captured in last 12 weeks
+              </>
+            ) : (
+              <>
+                共 <AnimatedNumber value={analytics.total} /> 条 · 近 12 周记下{" "}
+                <AnimatedNumber value={analytics.last12WeeksCount} /> 条
+              </>
+            )}
           </p>
         </div>
 
@@ -766,7 +812,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="orion-btn-primary px-3.5 py-1.5 text-[12.5px]"
             >
               <Layers className="h-3.5 w-3.5" />
-              合并所选 ({selectedIds.length})
+              {tr("合并所选 ({n})", "Merge Selected ({n})", { n: selectedIds.length })}
             </button>
           )}
           <button
@@ -775,7 +821,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
             className="orion-btn-secondary px-3.5 py-1.5 text-[12.5px]"
           >
             <Plus className="h-3.5 w-3.5" />
-            详细新建
+            {tr("详细新建", "New Idea")}
           </button>
         </div>
       </div>
@@ -786,7 +832,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           type="text"
           value={quickInput}
           onChange={(e) => setQuickInput(e.target.value)}
-          placeholder="记下 Idea，回车保存（Ctrl+I）"
+          placeholder={tr("记下 Idea，回车保存（Ctrl+I）", "Capture an idea, press Enter (Ctrl+I)")}
           className="orion-input h-11 flex-1 px-4 text-[13.5px]"
         />
         <button
@@ -794,7 +840,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           disabled={quickSaving || !quickInput.trim()}
           className="orion-btn-primary h-11 shrink-0 px-6 text-[13.5px]"
         >
-          {quickSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : "记下"}
+          {quickSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : tr("记下", "Save")}
         </button>
       </form>
 
@@ -804,18 +850,26 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         <div className="md:col-span-6">
           <div className="mb-3.5 flex items-baseline gap-2.5">
             <h2 className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              漏斗
+              {tr("漏斗", "Funnel")}
             </h2>
             <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-              丢弃 <AnimatedNumber value={analytics.discarded} /> 条（保留记录）
+              {isEn ? (
+                <>
+                  <AnimatedNumber value={analytics.discarded} /> discarded (archived)
+                </>
+              ) : (
+                <>
+                  丢弃 <AnimatedNumber value={analytics.discarded} /> 条（保留记录）
+                </>
+              )}
             </span>
           </div>
 
           <div className="space-y-3">
-            {/* Row 1: 记下 */}
-            <div className="grid grid-cols-[56px_1fr_76px] items-center gap-3">
+            {/* Row 1: Captured */}
+            <div className="grid grid-cols-[72px_1fr_76px] items-center gap-3">
               <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                记下
+                {tr("记下", "Captured")}
               </span>
               <AnimatedProgressBar
                 value={analytics.activeCaptured > 0 ? 100 : 0}
@@ -832,10 +886,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               </div>
             </div>
 
-            {/* Row 2: 保留 */}
-            <div className="grid grid-cols-[56px_1fr_76px] items-center gap-3">
+            {/* Row 2: Kept */}
+            <div className="grid grid-cols-[72px_1fr_76px] items-center gap-3">
               <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                保留
+                {tr("保留", "Kept")}
               </span>
               <AnimatedProgressBar
                 value={Math.round((analytics.keptOrOrg / funnelBase) * 100)}
@@ -852,10 +906,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               </div>
             </div>
 
-            {/* Row 3: 已整理 */}
-            <div className="grid grid-cols-[56px_1fr_76px] items-center gap-3">
+            {/* Row 3: Organized */}
+            <div className="grid grid-cols-[72px_1fr_76px] items-center gap-3">
               <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                已整理
+                {tr("已整理", "Organized")}
               </span>
               <AnimatedProgressBar
                 value={Math.round((analytics.organized / funnelBase) * 100)}
@@ -881,10 +935,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         >
           <div className="flex items-baseline gap-2.5">
             <h2 className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              每周记下
+              {tr("每周记下", "Weekly Capture")}
             </h2>
             <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-              近 12 周
+              {tr("近 12 周", "Last 12 weeks")}
             </span>
           </div>
 
@@ -896,7 +950,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <div className="flex flex-wrap items-center gap-1.5">
             {analytics.researchLines.length === 0 ? (
               <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                为 Idea 指定研究线后将在此聚合统计
+                {tr(
+                  "为 Idea 指定研究线后将在此聚合统计",
+                  "Assign research lines to ideas to see counts here",
+                )}
               </span>
             ) : (
               analytics.researchLines.slice(0, 6).map(([line, count]) => {
@@ -935,10 +992,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <div className="orion-segment">
             {(
               [
-                { id: "pending", label: "待处理", count: analytics.pending },
-                { id: "organized", label: "已整理", count: analytics.organized },
-                { id: "discarded", label: "丢弃", count: analytics.discarded },
-                { id: "all", label: "全部", count: analytics.total },
+                { id: "pending", label: tr("待处理", "Pending"), count: analytics.pending },
+                { id: "organized", label: tr("已整理", "Organized"), count: analytics.organized },
+                { id: "discarded", label: tr("丢弃", "Discarded"), count: analytics.discarded },
+                { id: "all", label: tr("全部", "All"), count: analytics.total },
               ] as const
             ).map((tab) => {
               const active = statusTab === tab.id;
@@ -949,7 +1006,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                   data-ripple="true"
                   onClick={() => setStatusTab(tab.id)}
                   className="orion-segment-item relative inline-flex items-center gap-1.5"
-                  style={{ color: active ? "var(--text-primary)" : undefined, fontWeight: active ? 500 : undefined }}
+                  style={{
+                    color: active ? "var(--text-primary)" : undefined,
+                    fontWeight: active ? 500 : undefined,
+                  }}
                 >
                   {active && (
                     <motion.span
@@ -994,7 +1054,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                   }}
                 />
               )}
-              <span className="relative z-10">全部研究线</span>
+              <span className="relative z-10">{tr("全部研究线", "All Lines")}</span>
             </button>
             {analytics.researchLines.slice(0, 6).map(([line]) => {
               const active = selectedLine === line;
@@ -1030,11 +1090,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
-            title="管理研究线"
+            title={tr("管理研究线", "Manage research lines")}
             className="orion-btn-ghost h-8 px-2.5 text-[12px]"
           >
             <GitBranch className="h-3.5 w-3.5" />
-            管理研究线
+            {tr("管理研究线", "Manage Lines")}
           </button>
         </div>
 
@@ -1049,7 +1109,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索灵感..."
+              placeholder={tr("搜索灵感...", "Search ideas...")}
               className="orion-input h-8 w-44 pr-2.5 pl-8 text-[12.5px] sm:w-52"
             />
           </div>
@@ -1068,7 +1128,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
             )}
           >
             <Layers className="h-3.5 w-3.5" />
-            {mergeMode ? "退出合并" : "合并..."}
+            {mergeMode ? tr("退出合并", "Exit Merge") : tr("合并...", "Merge...")}
           </button>
         </div>
       </div>
@@ -1077,7 +1137,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
       {analytics.topTags.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-[12px]" style={{ color: "var(--text-muted)" }}>
-            标签
+            {tr("标签", "Tags")}
           </span>
           {analytics.topTags.slice(0, 16).map(([tag, count]) => {
             const active = selectedTag === tag;
@@ -1105,7 +1165,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="text-[11.5px] hover:underline"
               style={{ color: "var(--accent)" }}
             >
-              清除筛选
+              {tr("清除筛选", "Clear filter")}
             </button>
           )}
         </div>
@@ -1122,8 +1182,17 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           }}
         >
           <span>
-            合并模式：点击卡片勾选 2 条及以上 Idea（已选{" "}
-            <strong className="tabular-nums">{selectedIds.length}</strong> 条）
+            {isEn ? (
+              <>
+                Merge mode: select 2 or more ideas (
+                <strong className="tabular-nums">{selectedIds.length}</strong> selected)
+              </>
+            ) : (
+              <>
+                合并模式：点击卡片勾选 2 条及以上 Idea（已选{" "}
+                <strong className="tabular-nums">{selectedIds.length}</strong> 条）
+              </>
+            )}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -1131,7 +1200,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               onClick={() => setSelectedIds([])}
               className="orion-btn-ghost px-2.5 py-1 text-[12px]"
             >
-              清空选择
+              {tr("清空选择", "Clear")}
             </button>
             <button
               type="button"
@@ -1139,7 +1208,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               onClick={openMergeDialog}
               className="orion-btn-primary px-3 py-1 text-[12px]"
             >
-              合并为一条 Idea
+              {tr("合并为一条 Idea", "Merge into One")}
             </button>
           </div>
         </div>
@@ -1155,7 +1224,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <div className="orion-card">
             <EmptyState
               icon={<Lightbulb className="h-5 w-5" />}
-              title={ideas.length === 0 ? "暂无 Idea" : "没有匹配的 Idea"}
+              title={
+                ideas.length === 0
+                  ? tr("暂无 Idea", "No ideas yet")
+                  : tr("没有匹配的 Idea", "No matching ideas")
+              }
               action={
                 ideas.length === 0 ? (
                   <button
@@ -1164,7 +1237,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                     className="orion-btn-primary px-3.5 py-1.5 text-[13px]"
                   >
                     <Plus className="h-4 w-4" />
-                    记下第一条 Idea
+                    {tr("记下第一条 Idea", "Capture First Idea")}
                   </button>
                 ) : (
                   <button
@@ -1177,7 +1250,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                     }}
                     className="orion-btn-secondary px-3.5 py-1.5 text-[12.5px]"
                   >
-                    显示全部 Idea
+                    {tr("显示全部 Idea", "Show All Ideas")}
                   </button>
                 )
               }
@@ -1230,13 +1303,13 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                           </CheckBounce>
                         )}
                         <Badge variant={stMeta.variant} size="xs">
-                          {stMeta.label}
+                          {isEn ? stMeta.en : stMeta.zh}
                         </Badge>
                         <span
                           className="truncate text-[11.5px] tabular-nums"
                           style={{ color: "var(--text-muted)" }}
                         >
-                          {formatShortDateTime(idea.createdAt)}
+                          {fmtDateTime(idea.createdAt)}
                           {idea.source ? ` · ${idea.source}` : ""}
                         </span>
                       </div>
@@ -1248,7 +1321,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                         onChange={(e) => {
                           void handlePatchIdea(idea, { researchLine: e.target.value });
                         }}
-                        aria-label="研究线分类"
+                        aria-label={tr("研究线分类", "Research line")}
                         className="max-w-[140px] cursor-pointer truncate rounded-md border bg-transparent px-2 py-0.5 text-[11.5px] outline-none"
                         style={{
                           borderColor: "var(--border-subtle)",
@@ -1256,7 +1329,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                           backgroundColor: "var(--bg-elevated)",
                         }}
                       >
-                        <option value="">未分研究线</option>
+                        <option value="">{tr("未分研究线", "No line")}</option>
                         {allKnownLines.map((line) => (
                           <option key={line} value={line}>
                             {line}
@@ -1296,7 +1369,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                             borderColor: "var(--border-subtle)",
                             backgroundColor: "var(--bg-canvas)",
                           }}
-                          title="点击查看大图"
+                          title={tr("点击查看大图", "Click to view full image")}
                         >
                           <img
                             src={convertAssetUrl(idea.imagePath)}
@@ -1312,7 +1385,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                             }}
                           >
                             <ImageIcon className="h-2.5 w-2.5" />
-                            查看大图
+                            {tr("查看大图", "View full")}
                           </span>
                         </button>
                       )}
@@ -1345,7 +1418,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                             onClick={() => void handleRemoveTag(idea, tag)}
                             className="opacity-0 transition-opacity group-hover:opacity-100"
                             style={{ color: "var(--text-muted)" }}
-                            aria-label={`移除 #${tag}`}
+                            aria-label={tr("移除 #{tag}", "Remove #{tag}", { tag })}
                           >
                             <X className="h-2.5 w-2.5" />
                           </button>
@@ -1368,7 +1441,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                               setInlineTagDraft("");
                             }
                           }}
-                          placeholder="输入标签"
+                          placeholder={tr("输入标签", "Add tag")}
                           className="orion-input h-6 w-24 px-2 text-[11.5px]"
                         />
                       ) : (
@@ -1378,7 +1451,8 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                             setAddingTagIdeaId(idea.id);
                             setInlineTagDraft("");
                           }}
-                          title="添加标签"
+                          title={tr("添加标签", "Add tag")}
+                          aria-label={tr("添加标签", "Add tag")}
                           className="inline-flex h-5 w-5 items-center justify-center rounded-md border transition-colors hover:opacity-90"
                           style={{
                             borderColor: "var(--border-subtle)",
@@ -1413,7 +1487,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                             }}
                           >
                             <BookOpen className="h-3 w-3" />
-                            关联 Zotero 文献 · {idea.linkedZoteroKey}
+                            {tr("关联 Zotero 文献", "Zotero")} · {idea.linkedZoteroKey}
                           </button>
                         )}
                         {idea.organizedMarkdown && (
@@ -1428,14 +1502,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                             }}
                           >
                             <FileText className="h-3 w-3" />
-                            查看结构化 Idea 笔记
+                            {tr("查看结构化 Idea 笔记", "View Structured Note")}
                           </button>
                         )}
                       </div>
                     )}
                   </div>
 
-                  {/* Card Footer Action Row (Ref 5: Left 保留/丢弃/编辑/删除 · Right ✨整理成 Idea 笔记) */}
+                  {/* Card Footer Action Row */}
                   <div
                     className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t pt-3"
                     style={{ borderColor: "var(--border-subtle)" }}
@@ -1446,21 +1520,29 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                         <button
                           type="button"
                           onClick={() =>
-                            void handlePatchIdea(idea, { status: "kept" }, "已标记为保留")
+                            void handlePatchIdea(
+                              idea,
+                              { status: "kept" },
+                              tr("已标记为保留", "Marked as kept"),
+                            )
                           }
                           className="orion-btn-ghost px-2 py-1 text-[12px]"
                         >
-                          保留
+                          {tr("保留", "Keep")}
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() =>
-                            void handlePatchIdea(idea, { status: "inbox" }, "已退回待处理")
+                            void handlePatchIdea(
+                              idea,
+                              { status: "inbox" },
+                              tr("已退回待处理", "Moved back to inbox"),
+                            )
                           }
                           className="orion-btn-ghost px-2 py-1 text-[12px]"
                         >
-                          待处理
+                          {tr("待处理", "Inbox")}
                         </button>
                       )}
 
@@ -1468,10 +1550,15 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                         <button
                           type="button"
                           onClick={() =>
-                            void handlePatchIdea(idea, { status: "discarded" }, "已归入丢弃记录")
+                            void handlePatchIdea(
+                              idea,
+                              { status: "discarded" },
+                              tr("已归入丢弃记录", "Moved to discarded"),
+                            )
                           }
                           className="orion-btn-ghost px-2 py-1 text-[12px]"
-                          title="丢弃（保留记录）"
+                          title={tr("丢弃（保留记录）", "Discard (keep record)")}
+                          aria-label={tr("丢弃（保留记录）", "Discard (keep record)")}
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -1481,7 +1568,8 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                         type="button"
                         onClick={() => openEditModal(idea)}
                         className="orion-btn-ghost p-1.5"
-                        title="编辑 Idea"
+                        title={tr("编辑 Idea", "Edit idea")}
+                        aria-label={tr("编辑 Idea", "Edit idea")}
                       >
                         <Edit3 className="h-3.5 w-3.5" />
                       </button>
@@ -1490,7 +1578,8 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                         type="button"
                         onClick={() => setDeleteTarget(idea)}
                         className="orion-btn-ghost p-1.5"
-                        title="永久删除"
+                        title={tr("永久删除", "Delete permanently")}
+                        aria-label={tr("永久删除", "Delete permanently")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1502,7 +1591,9 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                       className="orion-btn-secondary px-2.5 py-1 text-[12px]"
                     >
                       <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                      {idea.organizedMarkdown ? "Idea 笔记" : "整理成 Idea 笔记"}
+                      {idea.organizedMarkdown
+                        ? tr("Idea 笔记", "View Note")
+                        : tr("整理成 Idea 笔记", "Organize Note")}
                     </button>
                   </div>
                   </article>
@@ -1518,7 +1609,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
         size="md"
-        title={form.id ? "编辑 Idea" : "新建 Idea"}
+        title={form.id ? tr("编辑 Idea", "Edit Idea") : tr("新建 Idea", "New Idea")}
         footer={
           <>
             <button
@@ -1526,7 +1617,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               onClick={() => setEditorOpen(false)}
               className="orion-btn-secondary px-3.5 py-1.5 text-[13px]"
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -1535,7 +1626,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="orion-btn-primary px-4 py-1.5 text-[13px]"
             >
               {savingForm && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              保存
+              {tr("保存", "Save")}
             </button>
           </>
         }
@@ -1546,14 +1637,17 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="mb-1 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              标题 / 核心想法 *
+              {tr("标题 / 核心想法 *", "Title / Core Idea *")}
             </label>
             <input
               type="text"
               value={form.title}
               onChange={(e) => setForm({ ...form, title: e.target.value })}
               className="orion-input w-full px-3 py-2 text-[13.5px]"
-              placeholder="简明概括假设或切入点..."
+              placeholder={tr(
+                "简明概括假设或切入点...",
+                "Briefly summarize the hypothesis or angle...",
+              )}
             />
           </div>
 
@@ -1562,14 +1656,17 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="mb-1 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              详细内容与验证思路
+              {tr("详细内容与验证思路", "Details & Validation Plan")}
             </label>
             <textarea
               rows={4}
               value={form.content}
               onChange={(e) => setForm({ ...form, content: e.target.value })}
               className="orion-input w-full px-3 py-2 text-[13px] leading-relaxed"
-              placeholder="补充依据、对照设计、算力或实验成本评估..."
+              placeholder={tr(
+                "补充依据、对照设计、算力或实验成本评估...",
+                "Add rationale, control design, compute or lab cost estimates...",
+              )}
             />
           </div>
 
@@ -1579,7 +1676,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                研究线
+                {tr("研究线", "Research Line")}
               </label>
               <input
                 type="text"
@@ -1587,7 +1684,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 value={form.researchLine}
                 onChange={(e) => setForm({ ...form, researchLine: e.target.value })}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
-                placeholder="如 多模态学习 / 计算生物学"
+                placeholder={tr("如 多模态学习 / 计算生物学", "e.g. Multimodal Learning / Comp Bio")}
               />
               <datalist id="ideas-page-lines">
                 {allKnownLines.map((line) => (
@@ -1601,17 +1698,17 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                状态
+                {tr("状态", "Status")}
               </label>
               <select
                 value={form.status}
                 onChange={(e) => setForm({ ...form, status: e.target.value as IdeaStatus })}
                 className="orion-input w-full px-2.5 py-1.5 text-[13px]"
               >
-                <option value="inbox">新（待处理）</option>
-                <option value="kept">保留</option>
-                <option value="organized">已整理</option>
-                <option value="discarded">丢弃</option>
+                <option value="inbox">{tr("新（待处理）", "New (Inbox)")}</option>
+                <option value="kept">{tr("保留", "Kept")}</option>
+                <option value="organized">{tr("已整理", "Organized")}</option>
+                <option value="discarded">{tr("丢弃", "Discarded")}</option>
               </select>
             </div>
 
@@ -1620,7 +1717,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                优先级
+                {tr("优先级", "Priority")}
               </label>
               <select
                 value={form.priority}
@@ -1629,7 +1726,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               >
                 {(["high", "medium", "low"] as const).map((p) => (
                   <option key={p} value={p}>
-                    {PRIORITY_LABEL[p]}
+                    {isEn ? PRIORITY_LABEL[p].en : PRIORITY_LABEL[p].zh}
                   </option>
                 ))}
               </select>
@@ -1642,14 +1739,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                标签（逗号或空格分隔）
+                {tr("标签（逗号或空格分隔）", "Tags (comma or space separated)")}
               </label>
               <input
                 type="text"
                 value={form.tagsText}
                 onChange={(e) => setForm({ ...form, tagsText: e.target.value })}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
-                placeholder="方法学, 湿实验验证, 机制"
+                placeholder={tr("方法学, 湿实验验证, 机制", "methods, wet-lab, mechanism")}
               />
             </div>
 
@@ -1658,14 +1755,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 className="mb-1 block text-[12px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                来源
+                {tr("来源", "Source")}
               </label>
               <input
                 type="text"
                 value={form.source}
                 onChange={(e) => setForm({ ...form, source: e.target.value })}
                 className="orion-input w-full px-3 py-1.5 text-[13px]"
-                placeholder="文献伴读 / 组会 / 灵感"
+                placeholder={tr("文献伴读 / 组会 / 灵感", "Paper reading / Lab meeting / Spark")}
               />
             </div>
           </div>
@@ -1677,7 +1774,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         open={mergeModalOpen}
         onClose={() => setMergeModalOpen(false)}
         size="md"
-        title={`合并 ${selectedIds.length} 条 Idea`}
+        title={tr("合并 {n} 条 Idea", "Merge {n} Ideas", { n: selectedIds.length })}
         footer={
           <>
             <button
@@ -1685,7 +1782,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               onClick={() => setMergeModalOpen(false)}
               className="orion-btn-secondary px-3.5 py-1.5 text-[13px]"
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -1694,7 +1791,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="orion-btn-primary px-4 py-1.5 text-[13px]"
             >
               {mergeSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              确认合并
+              {tr("确认合并", "Merge")}
             </button>
           </>
         }
@@ -1705,7 +1802,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="mb-1 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              合并后标题 *
+              {tr("合并后标题 *", "Merged Title *")}
             </label>
             <input
               type="text"
@@ -1719,7 +1816,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="mb-1 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              研究线
+              {tr("研究线", "Research Line")}
             </label>
             <input
               type="text"
@@ -1733,7 +1830,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               className="mb-1 block text-[12px] font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              合并内容
+              {tr("合并内容", "Merged Content")}
             </label>
             <textarea
               rows={6}
@@ -1752,12 +1849,15 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               onChange={(e) => setMergeArchiveOriginals(e.target.checked)}
               className="rounded"
             />
-            合并后将原始条目自动归入「丢弃（保留记录）」以保持待处理区整洁
+            {tr(
+              "合并后将原始条目自动归入「丢弃（保留记录）」以保持待处理区整洁",
+              "Archive original items as Discarded after merging to keep Pending clean",
+            )}
           </label>
         </div>
       </Modal>
 
-      {/* Codex Live Streaming Organize & Structured Note Editor Modal */}
+      {/* AI Live Streaming Organize & Structured Note Editor Modal */}
       <Modal
         open={Boolean(organizeIdea)}
         onClose={() => {
@@ -1774,7 +1874,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         title={
           <span className="inline-flex items-center gap-2">
             <Sparkles className="h-4 w-4" style={{ color: "var(--accent)" }} />
-            结构化 Idea 笔记
+            {tr("结构化 Idea 笔记", "Structured Idea Note")}
           </span>
         }
         subtitle={organizeIdea?.title}
@@ -1786,12 +1886,12 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                   type="button"
                   onClick={() => {
                     void navigator.clipboard.writeText(organizeMarkdown);
-                    toast.success("已复制笔记 Markdown");
+                    toast.success(tr("已复制笔记 Markdown", "Markdown copied"));
                   }}
                   className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
                 >
                   <Copy className="h-3.5 w-3.5" />
-                  复制 MD
+                  {tr("复制 MD", "Copy MD")}
                 </button>
               )}
               {organizeUsage && (
@@ -1809,7 +1909,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                   className="orion-btn-danger px-3.5 py-1.5 text-[12.5px]"
                 >
                   <Square className="h-3 w-3 fill-current" />
-                  停止生成
+                  {tr("停止生成", "Stop")}
                 </button>
               ) : (
                 <>
@@ -1821,7 +1921,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                     }}
                     className="orion-btn-secondary px-3.5 py-1.5 text-[12.5px]"
                   >
-                    关闭
+                    {tr("关闭", "Close")}
                   </button>
                   <button
                     type="button"
@@ -1830,7 +1930,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                     className="orion-btn-primary px-4 py-1.5 text-[12.5px]"
                   >
                     {savingMarkdown && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    保存笔记
+                    {tr("保存笔记", "Save Note")}
                   </button>
                 </>
               )}
@@ -1839,14 +1939,17 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         }
       >
         <div className="space-y-3.5">
-          {/* Prompt bar to trigger or re-run Codex AI Organize */}
+          {/* Prompt bar to trigger or re-run AI Organize */}
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={organizeInstruction}
               onChange={(e) => setOrganizeInstruction(e.target.value)}
               disabled={organizeStreaming}
-              placeholder="可选：补充整理指令（如：侧重湿实验对照组设计、预期阴性结果与潜在风险）"
+              placeholder={tr(
+                "可选：补充整理指令（如：侧重湿实验对照组设计、预期阴性结果与潜在风险）",
+                "Optional instructions (e.g., focus on controls, expected negative results, and risks)",
+              )}
               className="orion-input flex-1 px-3 py-1.5 text-[12.5px]"
             />
             <button
@@ -1860,7 +1963,9 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              {organizeMarkdown ? "AI 重新整理" : "AI 生成笔记"}
+              {organizeMarkdown
+                ? tr("AI 重新整理", "Re-organize with AI")
+                : tr("AI 生成笔记", "Organize with AI")}
             </button>
 
             <div className="orion-segment">
@@ -1870,7 +1975,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 onClick={() => setOrganizeMode("preview")}
                 className="orion-segment-item"
               >
-                预览
+                {tr("预览", "Preview")}
               </button>
               <button
                 type="button"
@@ -1878,7 +1983,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 onClick={() => setOrganizeMode("edit")}
                 className="orion-segment-item"
               >
-                编辑 MD
+                {tr("编辑 MD", "Edit MD")}
               </button>
             </div>
           </div>
@@ -1897,7 +2002,7 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                   style={{ color: "var(--accent)" }}
                 />
               )}
-              <span>{organizeStatusText || "正在连接 AI..."}</span>
+              <span>{organizeStatusText || tr("正在连接 AI...", "Connecting to AI...")}</span>
             </div>
           )}
 
@@ -1919,7 +2024,10 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
               rows={15}
               value={organizeMarkdown}
               onChange={(e) => setOrganizeMarkdown(e.target.value)}
-              placeholder="在此编写或微调结构化科研假设、实验方案与验证标准..."
+              placeholder={tr(
+                "在此编写或微调结构化科研假设、实验方案与验证标准...",
+                "Write or refine structured hypotheses, experimental plan, and validation criteria...",
+              )}
               className="orion-input w-full p-3.5 font-mono text-[12.5px] leading-relaxed"
             />
           ) : (
@@ -1936,7 +2044,11 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 <EmptyState
                   compact
                   icon={<Sparkles className="h-5 w-5" />}
-                  title={organizeStreaming ? "正在生成笔记..." : "尚无结构化笔记"}
+                  title={
+                    organizeStreaming
+                      ? tr("正在生成笔记...", "Generating note...")
+                      : tr("尚无结构化笔记", "No structured note yet")
+                  }
                 />
               )}
             </div>
@@ -1949,9 +2061,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
         loading={deleting}
-        title="删除 Idea"
-        description={`确定永久删除「${deleteTarget?.title ?? ""}」？此操作不可撤销。`}
-        confirmText="确认删除"
+        title={tr("删除 Idea", "Delete Idea")}
+        description={tr(
+          "确定永久删除「{title}」？此操作不可撤销。",
+          "Permanently delete \"{title}\"? This cannot be undone.",
+          { title: deleteTarget?.title ?? "" },
+        )}
+        confirmText={tr("确认删除", "Delete")}
+        cancelText={tr("取消", "Cancel")}
       />
 
       {/* Image Clip Lightbox Preview */}
@@ -1964,13 +2081,13 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <div className="relative flex items-center justify-center">
             <img
               src={convertAssetUrl(previewImagePath)}
-              alt="文献截图预览"
+              alt={tr("文献截图预览", "Paper figure preview")}
               className="max-h-[82vh] max-w-[84vw] rounded-xl object-contain"
             />
             <button
               type="button"
               onClick={() => setPreviewImagePath(null)}
-              aria-label="关闭预览"
+              aria-label={tr("关闭预览", "Close preview")}
               className="absolute top-2 right-2 rounded-full bg-black/65 p-1.5 text-white hover:bg-black/85"
             >
               <X className="h-4 w-4" />

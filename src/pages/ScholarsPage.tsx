@@ -70,6 +70,7 @@ import {
   topicList,
 } from "../lib/tauri";
 import { AiModelSelector } from "../components/AiModelSelector";
+import { useI18n } from "../components/I18nContext";
 import {
   AnimatedNumber,
   FloatingToolbar,
@@ -84,7 +85,6 @@ import { useToast } from "../components/ToastContext";
 import {
   extractMonthKey,
   formatNumberCompact,
-  formatRelativeDateZh,
   getLast12Months,
   getPaperGrade,
   parsePaperTimestamp,
@@ -105,6 +105,38 @@ import { PatrolStreamDrawer } from "../components/scholars/PatrolStreamDrawer";
 
 type ScholarSubTab = "overview" | "analytics" | "papers" | "search" | "patrols";
 
+const EN_MONTH_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+function formatPaperRelativeDate(
+  dateStr: string,
+  fallbackCreatedAt: string | undefined,
+  fmtRelative: (input: string | number | Date) => string,
+  tr: (zh: string, en: string) => string,
+): string {
+  const raw = (dateStr || fallbackCreatedAt || "").trim();
+  if (!raw) return tr("近期", "Recent");
+  const normalized = raw.length === 7 ? `${raw}-01` : raw.length === 4 ? `${raw}-01-01` : raw;
+  const ts = Date.parse(normalized);
+  if (Number.isNaN(ts)) return raw.slice(0, 10);
+  const diffDays = Math.floor((Date.now() - ts) / 86_400_000);
+  if (diffDays <= 0) return tr("今天", "Today");
+  if (diffDays === 1) return tr("昨天", "Yesterday");
+  return fmtRelative(normalized);
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   let timerId: number | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -124,18 +156,18 @@ interface PreviewPaperMeta {
   fromLiveSearch?: boolean;
 }
 
-const ACADEMIC_DOMAINS: Array<{ value: AcademicDomain; label: string }> = [
-  { value: "cross_disciplinary", label: "全领域" },
-  { value: "biomedical", label: "生物医学" },
-  { value: "cs_physics", label: "CS 与物理" },
-  { value: "preprints", label: "预印本" },
+const ACADEMIC_DOMAINS: Array<{ value: AcademicDomain; zh: string; en: string }> = [
+  { value: "cross_disciplinary", zh: "全领域", en: "All Fields" },
+  { value: "biomedical", zh: "生物医学", en: "Biomedical" },
+  { value: "cs_physics", zh: "CS 与物理", en: "CS & Physics" },
+  { value: "preprints", zh: "预印本", en: "Preprints" },
 ];
 
-const ACADEMIC_SORTS: Array<{ value: AcademicSort; label: string }> = [
-  { value: "combined", label: "综合" },
-  { value: "relevance", label: "相关性" },
-  { value: "date", label: "最新" },
-  { value: "citations", label: "被引" },
+const ACADEMIC_SORTS: Array<{ value: AcademicSort; zh: string; en: string }> = [
+  { value: "combined", zh: "综合", en: "Combined" },
+  { value: "relevance", zh: "相关性", en: "Relevance" },
+  { value: "date", zh: "最新", en: "Newest" },
+  { value: "citations", zh: "被引", en: "Citations" },
 ];
 
 const ACADEMIC_SOURCE_CHIPS: Array<{ id: string; label: string }> = [
@@ -157,29 +189,62 @@ const CITATION_FORMATS: Array<{ id: CitationFormat; label: string }> = [
   { id: "ieee", label: "IEEE" },
 ];
 
-const PAPER_SOURCE_LABELS: Record<string, string> = {
-  pubmed: "PubMed",
-  europepmc: "Europe PMC",
-  openalex: "OpenAlex",
-  crossref: "CrossRef",
-  arxiv: "arXiv",
-  biorxiv: "bioRxiv",
-  medrxiv: "medRxiv",
-  semantic_scholar: "Semantic Scholar",
-  native_rag: "Native RAG",
-  codex: "AI 巡检",
-  manual: "手动捕捉",
-};
+function getPaperSourceLabel(
+  source: string | undefined,
+  tr: (zh: string, en: string) => string,
+): string {
+  const key = (source || "").toLowerCase();
+  switch (key) {
+    case "pubmed":
+      return "PubMed";
+    case "europepmc":
+      return "Europe PMC";
+    case "openalex":
+      return "OpenAlex";
+    case "crossref":
+      return "CrossRef";
+    case "arxiv":
+      return "arXiv";
+    case "biorxiv":
+      return "bioRxiv";
+    case "medrxiv":
+      return "medRxiv";
+    case "semantic_scholar":
+      return "Semantic Scholar";
+    case "native_rag":
+      return "Native RAG";
+    case "codex":
+      return tr("AI 巡检", "AI Patrol");
+    case "manual":
+      return tr("手动捕捉", "Manual Capture");
+    default:
+      return source || "OpenAlex";
+  }
+}
 
-const OA_SOURCE_LABELS: Record<string, string> = {
-  pmc: "NCBI PMC OA",
-  unpaywall: "Unpaywall",
-  publisher_oa: "出版商 OA",
-  repository: "开放仓储",
-  arxiv: "arXiv OA",
-  crossref: "CrossRef OA",
-  europepmc: "Europe PMC OA",
-};
+function getOaSourceLabel(
+  source: string | undefined,
+  tr: (zh: string, en: string) => string,
+): string {
+  switch (source || "") {
+    case "pmc":
+      return "NCBI PMC OA";
+    case "unpaywall":
+      return "Unpaywall";
+    case "publisher_oa":
+      return tr("出版商 OA", "Publisher OA");
+    case "repository":
+      return tr("开放仓储", "Open Repository");
+    case "arxiv":
+      return "arXiv OA";
+    case "crossref":
+      return "CrossRef OA";
+    case "europepmc":
+      return "Europe PMC OA";
+    default:
+      return source || "OA";
+  }
+}
 
 function formatBytesCompact(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -227,6 +292,7 @@ function detectRetractedPaper(paper: ScholarPaper, extra?: PreviewPaperMeta | nu
 export function ScholarsPage({ onNavigate }: PageProps) {
   const theme = useOrionTheme();
   const toast = useToast();
+  const { isEn, tr, fmtDate, fmtDateTime, fmtRelative } = useI18n();
   const [subTab, setSubTab] = useState<ScholarSubTab>("overview");
 
   // Core data state
@@ -606,7 +672,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       if (q) {
         const jm = p.journalMetrics;
         const jmTokens = jm
-          ? `${jm.canonicalName} ${jm.casZone ? `${jm.casZone}区 中科院${jm.casZone}区` : ""} ${jm.casTop ? "top" : ""} ${jm.jcrQuartile} ${jm.casCategory}`
+          ? `${jm.canonicalName} ${jm.casZone ? `${jm.casZone}区 中科院${jm.casZone}区 cas q${jm.casZone}` : ""} ${jm.casTop ? "top" : ""} ${jm.jcrQuartile} ${jm.casCategory}`
           : "";
         const hay = `${p.title} ${p.authors.join(" ")} ${p.venue} ${jmTokens} ${p.scholarName ?? ""} ${p.matchedTopics.join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -761,14 +827,14 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       });
       handleClearSelection();
       if (opts.isRead === true) {
-        toast.success(`已标为已读 (${updated} 篇)`);
+        toast.success(tr("已标为已读 ({n} 篇)", "Marked {n} as read", { n: updated }));
       } else if (opts.isRead === false) {
-        toast.success(`已标为未读 (${updated} 篇)`);
+        toast.success(tr("已标为未读 ({n} 篇)", "Marked {n} as unread", { n: updated }));
       } else if (opts.isStarred === true) {
-        toast.success(`已批量星标 (${updated} 篇)`);
+        toast.success(tr("已批量星标 ({n} 篇)", "Starred {n} papers", { n: updated }));
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), "批量更新失败");
+      toast.error(err instanceof Error ? err.message : String(err), tr("批量更新失败", "Batch update failed"));
     } finally {
       setBatchUpdating(false);
     }
@@ -792,7 +858,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           forceRefresh: true,
         }),
         38_000,
-        "头像匹配超时，已恢复字母头像",
+        tr("头像匹配超时，已恢复字母头像", "Avatar lookup timed out; reverted to initials"),
       );
       if (res.resolved && res.avatarPath) {
         setScholars((prev) =>
@@ -801,7 +867,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           ),
         );
         handleBumpAvatarBust(scholar.id);
-        toast.success(`已更新 ${scholar.name} 头像`);
+        toast.success(tr("已更新 {name} 头像", "Updated avatar for {name}", { name: scholar.name }));
       } else {
         if (scholar.avatarUrl?.trim()) {
           setScholars((prev) =>
@@ -809,10 +875,17 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           );
           handleBumpAvatarBust(scholar.id);
         }
-        toast.info(res.message || `未找到 ${scholar.name} 的可信匹配照片，已使用字母头像`);
+        toast.info(
+          res.message ||
+            tr(
+              "未找到 {name} 的可信匹配照片，已使用字母头像",
+              "No reliable portrait found for {name}; using initials",
+              { name: scholar.name },
+            ),
+        );
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), "头像匹配失败");
+      toast.error(err instanceof Error ? err.message : String(err), tr("头像匹配失败", "Avatar lookup failed"));
     } finally {
       setRefreshingAvatarId((curr) => (curr === scholar.id ? null : curr));
     }
@@ -827,9 +900,15 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         prev.map((s) => (s.id === scholar.id ? { ...s, avatarUrl: "" } : s)),
       );
       handleBumpAvatarBust(scholar.id);
-      toast.success(`已清除 ${scholar.name} 的头像，恢复字母头像`);
+      toast.success(
+        tr(
+          "已清除 {name} 的头像，恢复字母头像",
+          "Cleared avatar for {name}; reverted to initials",
+          { name: scholar.name },
+        ),
+      );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), "清除头像失败");
+      toast.error(err instanceof Error ? err.message : String(err), tr("清除头像失败", "Failed to clear avatar"));
     }
   }
 
@@ -862,7 +941,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 forceRefresh: false,
               }),
               38_000,
-              "头像匹配超时",
+              tr("头像匹配超时", "Avatar lookup timed out"),
             );
             if (res.resolved && res.avatarPath) {
               matched += 1;
@@ -893,9 +972,14 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       setBackfillingAvatars(null);
     }
     if (matched > 0) {
-      toast.success(`已补全 ${matched}/${total} 位学者头像`);
+      toast.success(
+        tr("已补全 {matched}/{total} 位学者头像", "Backfilled avatars for {matched}/{total} scholars", {
+          matched,
+          total,
+        }),
+      );
     } else {
-      toast.info("暂未匹配到可信照片，已保留字母头像");
+      toast.info(tr("暂未匹配到可信照片，已保留字母头像", "No reliable portraits matched; kept initials"));
     }
   }
 
@@ -912,7 +996,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       setPapers((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
       setCaptureInput("");
       setCaptureWhy("");
-      showToast(`已收录论文：「${created.title.slice(0, 28)}」`);
+      showToast(
+        tr("已收录论文：「{title}」", "Captured paper: \"{title}\"", {
+          title: created.title.slice(0, 28),
+        }),
+      );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -927,7 +1015,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       const run = await scholarSyncOpenAlex({ daysBack: 365 });
       await loadAll();
       showToast(
-        `同步完成（PubMed + OpenAlex）：检查 ${run.scholarsChecked} 位学者，新增 ${run.newPapersCount} 篇论文`,
+        tr(
+          "同步完成（PubMed + OpenAlex）：检查 {scholars} 位学者，新增 {papers} 篇论文",
+          "Sync complete (PubMed + OpenAlex): checked {scholars} scholars, {papers} new papers",
+          { scholars: run.scholarsChecked, papers: run.newPapersCount },
+        ),
       );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -966,24 +1058,26 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     setSavingIdeaId(paper.id);
     try {
       const contentLines = [
-        paper.keyTakeaway ? `核心启发：${paper.keyTakeaway}` : "",
-        paper.aiSummary ? `AI 摘要：${paper.aiSummary}` : "",
-        paper.abstractZh ? `中文摘要：${paper.abstractZh.slice(0, 420)}` : "",
-        paper.abstractText ? `原文摘要：${paper.abstractText.slice(0, 420)}` : "",
-        paper.url ? `链接：${paper.url}` : paper.doi ? `DOI：https://doi.org/${paper.doi}` : "",
+        paper.keyTakeaway ? tr("核心启发：{text}", "Key Takeaway: {text}", { text: paper.keyTakeaway }) : "",
+        paper.aiSummary ? tr("AI 摘要：{text}", "AI Summary: {text}", { text: paper.aiSummary }) : "",
+        paper.abstractZh ? tr("中文摘要：{text}", "Chinese Abstract: {text}", { text: paper.abstractZh.slice(0, 420) }) : "",
+        paper.abstractText ? tr("原文摘要：{text}", "Original Abstract: {text}", { text: paper.abstractText.slice(0, 420) }) : "",
+        paper.url ? tr("链接：{url}", "Link: {url}", { url: paper.url }) : paper.doi ? `DOI: https://doi.org/${paper.doi}` : "",
       ].filter(Boolean);
 
       await ideaCreate({
-        title: `论文灵感：${paper.title}`,
+        title: tr("论文灵感：{title}", "Paper Idea: {title}", { title: paper.title }),
         content: contentLines.join("\n\n"),
         status: "inbox",
-        researchLine: paper.matchedTopics[0] || "文献追踪",
-        tags: [...paper.matchedTopics.slice(0, 3), "论文追踪"].filter(Boolean),
-        source: paper.scholarName ? `学者追踪 · ${paper.scholarName}` : "学者追踪",
+        researchLine: paper.matchedTopics[0] || tr("文献追踪", "Literature Tracking"),
+        tags: [...paper.matchedTopics.slice(0, 3), tr("论文追踪", "Paper Tracking")].filter(Boolean),
+        source: paper.scholarName
+          ? tr("学者追踪 · {name}", "Scholar Tracking · {name}", { name: paper.scholarName })
+          : tr("学者追踪", "Scholar Tracking"),
         priority: paper.relevanceScore >= 80 ? "high" : "medium",
       });
       setSavedIdeaIds((prev) => new Set(prev).add(paper.id));
-      showToast("已转存至想法记录收件箱");
+      showToast(tr("已转存至想法记录收件箱", "Saved to Ideas inbox"));
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -995,7 +1089,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     const rawAbstract = paper.abstractText?.trim() || "";
     if (!rawAbstract) return;
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行以使用 AI 翻译摘要");
+      toast.warning(tr("请在桌面端运行以使用 AI 翻译摘要", "Run in the desktop app to translate abstracts with AI"));
       return;
     }
 
@@ -1021,12 +1115,16 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         [paper.id]: { model: res.model, durationMs: res.durationMs },
       }));
       toast.success(
-        `已完成中文摘要翻译（${res.model} · ${(res.durationMs / 1000).toFixed(1)}s）`,
+        tr(
+          "已完成中文摘要翻译（{model} · {sec}s）",
+          "Translated abstract to Chinese ({model} · {sec}s)",
+          { model: res.model, sec: (res.durationMs / 1000).toFixed(1) },
+        ),
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setTranslateError({ paperId: paper.id, message });
-      toast.error(message, "摘要翻译失败");
+      toast.error(message, tr("摘要翻译失败", "Abstract translation failed"));
     } finally {
       setTranslatingPaperId((curr) => (curr === paper.id ? null : curr));
     }
@@ -1038,12 +1136,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedZhPaperId(paper.id);
-      toast.success("已复制中文摘要译文");
+      toast.success(tr("已复制中文摘要译文", "Copied translated abstract"));
       window.setTimeout(() => {
         setCopiedZhPaperId((curr) => (curr === paper.id ? null : curr));
       }, 2000);
     } catch {
-      toast.error("复制到剪贴板失败");
+      toast.error(tr("复制到剪贴板失败", "Failed to copy to clipboard"));
     }
   }
 
@@ -1095,7 +1193,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     const q = liveQuery.trim();
     if (!q) return;
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行内置多源学术检索");
+      toast.warning(
+        tr("请在桌面端运行内置多源学术检索", "Run in the desktop app for built-in multi-source search"),
+      );
       return;
     }
     setLiveSearching(true);
@@ -1131,12 +1231,18 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         : hit.url || hit.title;
       const created = await scholarCapturePaper({
         urlOrTitle,
-        whyRead: `多源检索收录 (${PAPER_SOURCE_LABELS[hit.source] ?? hit.source})`,
+        whyRead: tr("多源检索收录 ({source})", "Captured via multi-source search ({source})", {
+          source: getPaperSourceLabel(hit.source, tr),
+        }),
       });
       setPapers((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
-      toast.success(`已收录到论文清单：「${created.title.slice(0, 28)}」`);
+      toast.success(
+        tr("已收录到论文清单：「{title}」", "Captured to paper list: \"{title}\"", {
+          title: created.title.slice(0, 28),
+        }),
+      );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), "收录失败");
+      toast.error(err instanceof Error ? err.message : String(err), tr("收录失败", "Capture failed"));
     } finally {
       setCapturingHitId(null);
     }
@@ -1144,7 +1250,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
   async function handleResolveOaPdf(paper: ScholarPaper) {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行 OA PDF 瀑布流解析");
+      toast.warning(tr("请在桌面端运行 OA PDF 瀑布流解析", "Run in the desktop app to resolve OA PDFs"));
       return;
     }
     setResolvingOa(true);
@@ -1161,15 +1267,17 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       setOaResult(res);
       if (res.resolved && res.bestUrl) {
         toast.success(
-          `已解析 OA PDF（${OA_SOURCE_LABELS[res.source || ""] ?? res.source ?? "OA"}）`,
+          tr("已解析 OA PDF（{source}）", "Resolved OA PDF ({source})", {
+            source: getOaSourceLabel(res.source || undefined, tr),
+          }),
         );
       } else {
-        toast.info(res.message || "未找到公开获取 (OA) PDF 链接");
+        toast.info(res.message || tr("未找到公开获取 (OA) PDF 链接", "No open-access (OA) PDF link found"));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setOaError(msg);
-      toast.error(msg, "解析 OA PDF 失败");
+      toast.error(msg, tr("解析 OA PDF 失败", "OA PDF lookup failed"));
     } finally {
       setResolvingOa(false);
     }
@@ -1192,11 +1300,16 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         destDir: chosenDir,
       });
       setDownloadResult(res);
-      toast.success(`已校验并保存 PDF：${res.filename}（${formatBytesCompact(res.bytesWritten)}）`);
+      toast.success(
+        tr("已校验并保存 PDF：{file}（{size}）", "Verified & saved PDF: {file} ({size})", {
+          file: res.filename,
+          size: formatBytesCompact(res.bytesWritten),
+        }),
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setOaError(msg);
-      toast.error(msg, "下载 OA PDF 失败");
+      toast.error(msg, tr("下载 OA PDF 失败", "OA PDF download failed"));
     } finally {
       setDownloadingOa(false);
     }
@@ -1204,7 +1317,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
   async function handleExportCitation(paper: ScholarPaper, format: CitationFormat) {
     if (!isTauriRuntime()) {
-      toast.warning("请在桌面端运行引用导出");
+      toast.warning(tr("请在桌面端运行引用导出", "Run in the desktop app to export citations"));
       return;
     }
     setCitationMenuOpen(false);
@@ -1230,7 +1343,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setCitationError(msg);
-      toast.error(msg, "导出引用失败");
+      toast.error(msg, tr("导出引用失败", "Citation export failed"));
     } finally {
       setExportingCitation(false);
     }
@@ -1241,35 +1354,49 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     try {
       await navigator.clipboard.writeText(citationResult.content);
       setCopiedCitation(true);
-      toast.success(`已复制 ${citationResult.format.toUpperCase()} 引用`);
+      toast.success(
+        tr("已复制 {fmt} 引用", "Copied {fmt} citation", {
+          fmt: citationResult.format.toUpperCase(),
+        }),
+      );
       window.setTimeout(() => setCopiedCitation(false), 2000);
     } catch {
-      toast.error("复制到剪贴板失败");
+      toast.error(tr("复制到剪贴板失败", "Failed to copy to clipboard"));
     }
   }
 
   const lastSyncedLabel = useMemo(() => {
     const latest = patrolRuns[0]?.startedAt || scholars.find((s) => s.lastSyncedAt)?.lastSyncedAt;
-    if (!latest) return "尚未同步";
-    return latest.slice(0, 10);
-  }, [patrolRuns, scholars]);
+    if (!latest) return tr("尚未同步", "Never synced");
+    return fmtDate(latest);
+  }, [patrolRuns, scholars, tr, fmtDate]);
 
-  const monthLabels = useMemo(() => months.map((m) => m.label), [months]);
+  const monthLabels = useMemo(
+    () =>
+      months.map((m) => {
+        if (!isEn) return m.label;
+        const mNum = Number(m.key.slice(5, 7));
+        return EN_MONTH_SHORT[mNum - 1] ?? m.label;
+      }),
+    [months, isEn],
+  );
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Top Header Strip (Ref 1) */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-6 py-3.5">
         <div className="flex flex-wrap items-center gap-4">
-          <h1 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">追踪</h1>
+          <h1 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">
+            {tr("追踪", "Scholars")}
+          </h1>
           <nav className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
             {(
               [
-                { id: "overview", label: "学者动态" },
-                { id: "analytics", label: "动态分析" },
-                { id: "papers", label: "论文清单", count: filteredPapers.length },
-                { id: "search", label: "多源文献检索" },
-                { id: "patrols", label: "巡检记录", count: patrolRuns.length },
+                { id: "overview", label: tr("学者动态", "Overview") },
+                { id: "analytics", label: tr("动态分析", "Analytics") },
+                { id: "papers", label: tr("论文清单", "Papers"), count: filteredPapers.length },
+                { id: "search", label: tr("多源文献检索", "Search") },
+                { id: "patrols", label: tr("巡检记录", "Patrols"), count: patrolRuns.length },
               ] as Array<{ id: ScholarSubTab; label: string; count?: number }>
             ).map((item) => {
               const active = subTab === item.id;
@@ -1315,7 +1442,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingOpenAlex ? "animate-spin text-[var(--accent)]" : ""}`} />
-            {syncingOpenAlex ? "同步中 (PubMed + OA)..." : "同步数据 (PubMed + OA)"}
+            {syncingOpenAlex
+              ? tr("同步中 (PubMed + OA)...", "Syncing (PubMed + OA)...")
+              : tr("同步数据 (PubMed + OA)", "Sync (PubMed + OA)")}
           </button>
 
           <button
@@ -1325,7 +1454,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             className="orion-btn-primary h-8 px-3.5 text-xs font-semibold shadow-xs"
           >
             <Radar className="h-3.5 w-3.5" />
-            AI 深度巡检
+            {tr("AI 深度巡检", "AI Patrol")}
           </button>
         </div>
       </header>
@@ -1361,7 +1490,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 onClick={() => onNavigate("ideas")}
                 className="font-medium underline-offset-2 hover:underline"
               >
-                查看想法库
+                {tr("查看想法库", "View Ideas")}
               </button>
             </div>
           )}
@@ -1377,7 +1506,10 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 type="text"
                 value={captureInput}
                 onChange={(e) => setCaptureInput(e.target.value)}
-                placeholder="粘贴 PMID / DOI / arXiv 链接或论文标题"
+                placeholder={tr(
+                  "粘贴 PMID / DOI / arXiv 链接或论文标题",
+                  "Paste PMID, DOI, arXiv URL, or paper title",
+                )}
                 className="h-8 w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
             </div>
@@ -1387,7 +1519,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 type="text"
                 value={captureWhy}
                 onChange={(e) => setCaptureWhy(e.target.value)}
-                placeholder="阅读备注（可选）"
+                placeholder={tr("阅读备注（可选）", "Reading note (optional)")}
                 className="h-8 w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
             </div>
@@ -1397,7 +1529,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45"
             >
               {capturing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              进收件箱
+              {tr("进收件箱", "Capture")}
             </button>
           </form>
 
@@ -1416,10 +1548,10 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <AnimatedNumber value={kpi.scholarTotal} />
                   </span>
                   <span className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
-                    追踪的学者
+                    {tr("追踪的学者", "Tracked Scholars")}
                   </span>
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                    <AnimatedNumber value={kpi.activeCount} /> 位活跃
+                    <AnimatedNumber value={kpi.activeCount} /> {tr("位活跃", "active")}
                   </span>
                 </button>
               </StaggerItem>
@@ -1443,10 +1575,18 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <AnimatedNumber value={kpi.count30} />
                   </span>
                   <span className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
-                    近 30 天新论文
+                    {tr("近 30 天新论文", "Last 30 Days")}
                   </span>
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                    未读 <AnimatedNumber value={kpi.unreadTotal} /> 篇
+                    {isEn ? (
+                      <>
+                        <AnimatedNumber value={kpi.unreadTotal} /> unread
+                      </>
+                    ) : (
+                      <>
+                        未读 <AnimatedNumber value={kpi.unreadTotal} /> 篇
+                      </>
+                    )}
                   </span>
                 </button>
               </StaggerItem>
@@ -1470,10 +1610,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <AnimatedNumber value={kpi.count90} />
                   </span>
                   <span className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
-                    近 90 天
+                    {tr("近 90 天", "Last 90 Days")}
                   </span>
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                    <AnimatedNumber value={kpi.activeScholars90Count} /> 位学者有产出
+                    <AnimatedNumber value={kpi.activeScholars90Count} />{" "}
+                    {tr("位学者有产出", "active scholars")}
                   </span>
                 </button>
               </StaggerItem>
@@ -1497,7 +1638,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <AnimatedNumber value={kpi.count1y} />
                   </span>
                   <span className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
-                    近一年
+                    {tr("近一年", "Last Year")}
                   </span>
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
                     PubMed/OA {lastSyncedLabel}
@@ -1523,14 +1664,22 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     <span className="text-2xl font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
                       <AnimatedNumber value={kpi.hitsCount} />
                     </span>
-                    <span className="text-xs text-[var(--text-muted)]">篇</span>
+                    {!isEn && <span className="text-xs text-[var(--text-muted)]">篇</span>}
                   </div>
                   <span className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
-                    触及我的课题
+                    {tr("触及我的课题", "Topic Hits")}
                   </span>
                   <span className="mt-1.5 truncate text-[11px] text-[var(--text-muted)]">
-                    近 90 天 <AnimatedNumber value={kpi.hits90Count} /> 篇 ·{" "}
-                    {topics.slice(0, 2).map((t) => t.name).join(" / ") || "配置主题"}
+                    {isEn ? (
+                      <>
+                        <AnimatedNumber value={kpi.hits90Count} /> in 90d ·{" "}
+                      </>
+                    ) : (
+                      <>
+                        近 90 天 <AnimatedNumber value={kpi.hits90Count} /> 篇 ·{" "}
+                      </>
+                    )}
+                    {topics.slice(0, 2).map((t) => t.name).join(" / ") || tr("配置主题", "Configure topics")}
                   </span>
                 </button>
               </StaggerItem>
@@ -1541,7 +1690,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           {loading ? (
             <div className="flex h-52 items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
               <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-              正在加载追踪数据...
+              {tr("正在加载追踪数据...", "Loading tracking data...")}
             </div>
           ) : null}
 
@@ -1552,7 +1701,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               <section className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    领域 Top {scholars.length} 学者
+                    {tr("领域 Top {n} 学者", "Top {n} Scholars", { n: scholars.length })}
                   </h2>
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     {selectedScholarId && (
@@ -1561,7 +1710,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         onClick={() => setSelectedScholarId(null)}
                         className="text-[var(--amber,#f97316)] hover:underline"
                       >
-                        清除学者筛选
+                        {tr("清除学者筛选", "Clear scholar filter")}
                       </button>
                     )}
                     {(missingAvatarScholars.length > 0 || backfillingAvatars) && (
@@ -1577,8 +1726,13 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                           <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
                         )}
                         {backfillingAvatars
-                          ? `补全中 (${backfillingAvatars.done}/${backfillingAvatars.total})`
-                          : `补全头像 (${missingAvatarScholars.length})`}
+                          ? tr("补全中 ({done}/{total})", "Backfilling ({done}/{total})", {
+                              done: backfillingAvatars.done,
+                              total: backfillingAvatars.total,
+                            })
+                          : tr("补全头像 ({n})", "Backfill Avatars ({n})", {
+                              n: missingAvatarScholars.length,
+                            })}
                       </button>
                     )}
                     <button
@@ -1586,7 +1740,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       onClick={() => void handleSyncOpenAlex()}
                       className="text-[var(--accent)] hover:underline"
                     >
-                      刷新数据
+                      {tr("刷新数据", "Refresh")}
                     </button>
                     <button
                       type="button"
@@ -1595,7 +1749,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      AI 搜学者
+                      {tr("AI 搜学者", "AI Search")}
                     </button>
                     <button
                       type="button"
@@ -1603,7 +1757,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      管理学者
+                      {tr("管理学者", "Manage")}
                     </button>
                   </div>
                 </div>
@@ -1611,7 +1765,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 {scholarCards.length === 0 ? (
                   <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-12 text-center">
                     <p className="text-sm font-medium text-[var(--text-primary)]">
-                      尚未添加追踪学者
+                      {tr("尚未添加追踪学者", "No tracked scholars yet")}
                     </p>
                     <div className="mt-4 flex items-center gap-2">
                       <button
@@ -1620,7 +1774,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        AI 搜学者
+                        {tr("AI 搜学者", "AI Search")}
                       </button>
                       <button
                         type="button"
@@ -1628,7 +1782,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        手动添加
+                        {tr("手动添加", "Add Manually")}
                       </button>
                     </div>
                   </div>
@@ -1636,6 +1790,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
                     {scholarCards.map(({ scholar, rank, stats }) => {
                       const active = selectedScholarId === scholar.id;
+                      const yearTotal = stats.series.reduce((a, b) => a + b, 0);
                       return (
                         <div
                           key={scholar.id}
@@ -1670,7 +1825,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                       type="button"
                                       disabled={isAvatarBusy || Boolean(refreshingAvatarId)}
                                       onClick={(e) => void handleRefreshScholarAvatar(e, scholar)}
-                                      title="重新匹配头像"
+                                      title={tr("重新匹配头像", "Re-match avatar")}
                                       className={`absolute -right-1 -bottom-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] shadow-xs transition-opacity hover:border-[var(--accent)] hover:text-[var(--accent)] ${
                                         isAvatarBusy
                                           ? "pointer-events-none opacity-0"
@@ -1683,7 +1838,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                       <button
                                         type="button"
                                         onClick={(e) => void handleClearScholarAvatar(e, scholar)}
-                                        title="清除头像（恢复字母头像）"
+                                        title={tr("清除头像（恢复字母头像）", "Clear avatar (revert to initials)")}
                                         className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-0 shadow-xs transition-opacity group-hover:opacity-100 hover:border-red-500/60 hover:text-[var(--danger,#ef4444)]"
                                       >
                                         <X className="h-2.5 w-2.5" />
@@ -1703,10 +1858,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                 </span>
                               </div>
                               <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                                {scholar.affiliation || "独立研究员"}
+                                {scholar.affiliation || tr("独立研究员", "Independent Researcher")}
                               </div>
                               <div className="truncate text-[11px] text-[var(--text-muted)]">
-                                {scholar.researchFocus || scholar.tags.slice(0, 2).join(" · ") || "科研前沿"}
+                                {scholar.researchFocus ||
+                                  scholar.tags.slice(0, 2).join(" · ") ||
+                                  tr("科研前沿", "Research Frontier")}
                               </div>
                             </div>
                           </div>
@@ -1720,7 +1877,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                   format={formatNumberCompact}
                                 />
                               </div>
-                              <div className="text-[10px] text-[var(--text-muted)]">被引</div>
+                              <div className="text-[10px] text-[var(--text-muted)]">
+                                {tr("被引", "Citations")}
+                              </div>
                             </div>
                             <div>
                               <div className="text-base font-bold tabular-nums text-[var(--text-primary)]">
@@ -1732,7 +1891,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               <div className="text-base font-bold tabular-nums text-[var(--text-primary)]">
                                 <AnimatedNumber value={scholar.worksCount} />
                               </div>
-                              <div className="text-[10px] text-[var(--text-muted)]">论文数</div>
+                              <div className="text-[10px] text-[var(--text-muted)]">
+                                {tr("论文数", "Works")}
+                              </div>
                             </div>
                           </div>
 
@@ -1746,7 +1907,15 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               />
                             </div>
                             <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-muted)]">
-                              近1年 <strong className="text-[var(--text-primary)]"><AnimatedNumber value={stats.series.reduce((a, b) => a + b, 0)} /></strong> 篇
+                              {isEn ? (
+                                <>
+                                  1y <strong className="text-[var(--text-primary)]"><AnimatedNumber value={yearTotal} /></strong>
+                                </>
+                              ) : (
+                                <>
+                                  近1年 <strong className="text-[var(--text-primary)]"><AnimatedNumber value={yearTotal} /></strong> 篇
+                                </>
+                              )}
                             </span>
                           </div>
 
@@ -1760,12 +1929,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                             {stats.relevantCount > 0 && (
                               <span className="inline-flex items-center gap-1 rounded-md border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--amber,#f97316)]">
                                 <span className="h-1.5 w-1.5 rounded-full bg-[#f97316]" />
-                                相关 {stats.relevantCount}
+                                {tr("相关", "Related")} {stats.relevantCount}
                               </span>
                             )}
                             {stats.count30d > 0 && (
                               <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
-                                30天 {stats.count30d} 篇
+                                {isEn ? `30d: ${stats.count30d}` : `30天 ${stats.count30d} 篇`}
                               </span>
                             )}
                             {scholar.tags.slice(0, 2).map((tag) => (
@@ -1905,7 +2074,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                     <Globe className="h-4 w-4 text-[var(--accent)]" />
-                    多源文献检索
+                    {tr("多源文献检索", "Multi-Source Literature Search")}
                   </h2>
                 </div>
 
@@ -1920,7 +2089,10 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       type="text"
                       value={liveQuery}
                       onChange={(e) => setLiveQuery(e.target.value)}
-                      placeholder="输入中英文关键词、方法名、DOI 或论文标题，如 single-cell foundation model / CRISPR base editing..."
+                      placeholder={tr(
+                        "输入中英文关键词、方法名、DOI 或论文标题，如 single-cell foundation model / CRISPR base editing...",
+                        "Enter keywords, method, DOI, or paper title (e.g. single-cell foundation model, CRISPR base editing)...",
+                      )}
                       className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-3 pl-9 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                     />
                   </div>
@@ -1934,14 +2106,16 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     ) : (
                       <Search className="h-3.5 w-3.5" />
                     )}
-                    多源检索
+                    {tr("多源检索", "Search")}
                   </button>
                 </form>
 
                 {/* Domain Selector & Sort Selector */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="text-[11px] text-[var(--text-muted)]">检索领域:</span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      {tr("检索领域:", "Domain:")}
+                    </span>
                     <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
                       {ACADEMIC_DOMAINS.map((d) => {
                         const active = liveDomain === d.value;
@@ -1964,7 +2138,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                 className="pointer-events-none absolute inset-0 rounded-md bg-[var(--accent)]"
                               />
                             )}
-                            <span className="relative z-10">{d.label}</span>
+                            <span className="relative z-10">{tr(d.zh, d.en)}</span>
                           </button>
                         );
                       })}
@@ -1972,7 +2146,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="text-[11px] text-[var(--text-muted)]">排序方式:</span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      {tr("排序方式:", "Sort:")}
+                    </span>
                     <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
                       {ACADEMIC_SORTS.map((s) => {
                         const active = liveSort === s.value;
@@ -1995,7 +2171,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                 className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
                               />
                             )}
-                            <span className="relative z-10">{s.label}</span>
+                            <span className="relative z-10">{tr(s.zh, s.en)}</span>
                           </button>
                         );
                       })}
@@ -2005,7 +2181,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
                 {/* Optional Explicit Source Chips */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-[var(--text-muted)]">来源:</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {tr("来源:", "Sources:")}
+                  </span>
                   {ACADEMIC_SOURCE_CHIPS.map((src) => {
                     const active = liveSources.includes(src.id);
                     return (
@@ -2029,7 +2207,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       onClick={() => setLiveSources([])}
                       className="ml-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
                     >
-                      重置自动路由
+                      {tr("重置自动路由", "Reset auto-routing")}
                     </button>
                   )}
                 </div>
@@ -2047,29 +2225,49 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>
-                        共返回 <strong className="text-[var(--text-primary)]"><AnimatedNumber value={liveResult.results.length} /></strong> 篇去重文献
+                        {isEn ? (
+                          <>
+                            <strong className="text-[var(--text-primary)]">
+                              <AnimatedNumber value={liveResult.results.length} />
+                            </strong>{" "}
+                            deduplicated papers
+                          </>
+                        ) : (
+                          <>
+                            共返回{" "}
+                            <strong className="text-[var(--text-primary)]">
+                              <AnimatedNumber value={liveResult.results.length} />
+                            </strong>{" "}
+                            篇去重文献
+                          </>
+                        )}
                       </span>
                       <span>·</span>
-                      <span>已查询:</span>
+                      <span>{tr("已查询:", "Queried:")}</span>
                       {liveResult.sourcesQueried.map((s) => (
                         <span
                           key={s}
                           className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
                         >
-                          {PAPER_SOURCE_LABELS[s] ?? s}
+                          {getPaperSourceLabel(s, tr)}
                         </span>
                       ))}
                     </div>
                     {liveResult.errors.length > 0 && (
                       <span className="text-[11px] text-[var(--amber,#f59e0b)]">
-                        部分源限流/超时: {liveResult.errors.map((er) => er.source).join(", ")}
+                        {tr("部分源限流/超时: {sources}", "Rate-limited/timed out: {sources}", {
+                          sources: liveResult.errors.map((er) => er.source).join(", "),
+                        })}
                       </span>
                     )}
                   </div>
 
                   {liveResult.results.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-12 text-center text-xs text-[var(--text-muted)]">
-                      未检索到匹配论文，建议更换英文关键词或切换至「全领域」重试。
+                      {tr(
+                        "未检索到匹配论文，建议更换英文关键词或切换至「全领域」重试。",
+                        "No matching papers found. Try different keywords or switch to All Fields.",
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -2085,16 +2283,16 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-                                    {PAPER_SOURCE_LABELS[hit.source] ?? hit.source}
+                                    {getPaperSourceLabel(hit.source, tr)}
                                   </span>
                                   {hit.isPreprint && (
                                     <span className="rounded-md border border-purple-500/30 bg-purple-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--purple,#a855f7)]">
-                                      [预印本]
+                                      {tr("[预印本]", "Preprint")}
                                     </span>
                                   )}
                                   {hit.isRetracted && (
                                     <span className="rounded-md border border-red-500/35 bg-red-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--danger,#ef4444)]">
-                                      [已撤稿]
+                                      {tr("[已撤稿]", "Retracted")}
                                     </span>
                                   )}
                                   {hit.venue && (
@@ -2109,7 +2307,15 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                   )}
                                   {hit.citationCount !== null && hit.citationCount > 0 && (
                                     <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] tabular-nums text-[var(--text-secondary)]">
-                                      被引 <AnimatedNumber value={hit.citationCount} localeString />
+                                      {isEn ? (
+                                        <>
+                                          <AnimatedNumber value={hit.citationCount} localeString /> cites
+                                        </>
+                                      ) : (
+                                        <>
+                                          被引 <AnimatedNumber value={hit.citationCount} localeString />
+                                        </>
+                                      )}
                                     </span>
                                   )}
                                 </div>
@@ -2143,7 +2349,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
                                 >
                                   <FileText className="h-3.5 w-3.5" />
-                                  详情 / OA PDF / 引用
+                                  {tr("详情 / OA PDF / 引用", "Details / OA PDF / Cite")}
                                 </button>
                                 <div className="flex items-center gap-1.5">
                                   <button
@@ -2157,7 +2363,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                     ) : (
                                       <Plus className="h-3 w-3" />
                                     )}
-                                    收录
+                                    {tr("收录", "Capture")}
                                   </button>
                                   {(hit.url || hit.doi) && (
                                     <button
@@ -2167,7 +2373,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                                           hit.url || `https://doi.org/${hit.doi}`,
                                         )
                                       }
-                                      title="打开论文主页"
+                                      title={tr("打开论文主页", "Open paper page")}
                                       className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                     >
                                       <ExternalLink className="h-3.5 w-3.5" />
@@ -2191,7 +2397,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  巡检与同步记录
+                  {tr("巡检与同步记录", "Patrol & Sync History")}
                 </h2>
                 <button
                   type="button"
@@ -2199,13 +2405,13 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white"
                 >
                   <Radar className="h-3.5 w-3.5" />
-                  发起新巡检
+                  {tr("发起新巡检", "New Patrol")}
                 </button>
               </div>
 
               {patrolRuns.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
-                  暂无巡检记录
+                  {tr("暂无巡检记录", "No patrol runs yet")}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -2233,32 +2439,39 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${statusBadge}`}
                             >
                               {run.status === "completed"
-                                ? "已完成"
+                                ? tr("已完成", "Completed")
                                 : run.status === "running"
-                                  ? "进行中"
+                                  ? tr("进行中", "Running")
                                   : run.status === "cancelled"
-                                    ? "已取消"
-                                    : "失败"}
+                                    ? tr("已取消", "Cancelled")
+                                    : tr("失败", "Failed")}
                             </span>
                             <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
                               {run.mode === "native_rag"
-                                ? "Native RAG 多源巡检"
+                                ? tr("Native RAG 多源巡检", "Native RAG Patrol")
                                 : run.mode === "codex"
-                                  ? "AI 深度巡检"
+                                  ? tr("AI 深度巡检", "AI Deep Patrol")
                                   : run.mode === "hybrid"
-                                    ? "混合巡检"
-                                    : "PubMed + OpenAlex 同步"}
+                                    ? tr("混合巡检", "Hybrid Patrol")
+                                    : tr("PubMed + OpenAlex 同步", "PubMed + OpenAlex Sync")}
                             </span>
                             <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums">
-                              检查 <AnimatedNumber value={run.scholarsChecked} /> 位学者 · 新增{" "}
-                              <AnimatedNumber value={run.newPapersCount} /> 篇
+                              {isEn ? (
+                                <>
+                                  <AnimatedNumber value={run.scholarsChecked} /> scholars ·{" "}
+                                  <AnimatedNumber value={run.newPapersCount} /> new
+                                </>
+                              ) : (
+                                <>
+                                  检查 <AnimatedNumber value={run.scholarsChecked} /> 位学者 · 新增{" "}
+                                  <AnimatedNumber value={run.newPapersCount} /> 篇
+                                </>
+                              )}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
                             <Clock className="h-3.5 w-3.5" />
-                            <span className="tabular-nums">
-                              {run.startedAt.replace("T", " ").slice(0, 16)}
-                            </span>
+                            <span className="tabular-nums">{fmtDateTime(run.startedAt)}</span>
                             {expanded ? (
                               <ChevronUp className="h-4 w-4" />
                             ) : (
@@ -2271,7 +2484,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                           <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-5 py-4">
                             {run.errorMessage && (
                               <p className="mb-3 text-xs text-[var(--danger,#ef4444)]">
-                                错误信息：{run.errorMessage}
+                                {tr("错误信息：{msg}", "Error: {msg}", { msg: run.errorMessage })}
                               </p>
                             )}
                             {run.summaryMarkdown ? (
@@ -2283,7 +2496,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               />
                             ) : (
                               <p className="text-xs text-[var(--text-muted)]">
-                                本次同步无附加 Markdown 报告。
+                                {tr("本次同步无附加 Markdown 报告。", "No Markdown report attached to this sync run.")}
                               </p>
                             )}
                           </div>
@@ -2310,26 +2523,33 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-md bg-[var(--accent)] px-2 py-0.5 text-xs font-bold text-white">
-                    {getPaperGrade(drawerPaper.relevanceScore)} 级 ·{" "}
-                    <AnimatedNumber value={Math.round(drawerPaper.relevanceScore)} /> 分
+                    {isEn ? (
+                      <>
+                        Grade {getPaperGrade(drawerPaper.relevanceScore)} ·{" "}
+                        <AnimatedNumber value={Math.round(drawerPaper.relevanceScore)} />
+                      </>
+                    ) : (
+                      <>
+                        {getPaperGrade(drawerPaper.relevanceScore)} 级 ·{" "}
+                        <AnimatedNumber value={Math.round(drawerPaper.relevanceScore)} /> 分
+                      </>
+                    )}
                   </span>
                   <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                    {PAPER_SOURCE_LABELS[(drawerPaper.source || "").toLowerCase()] ??
-                      drawerPaper.source ??
-                      "OpenAlex"}
+                    {getPaperSourceLabel(drawerPaper.source, tr)}
                   </span>
                   {detectPreprintPaper(drawerPaper, previewMeta) && (
                     <span className="rounded-md border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 text-[11px] font-medium text-[var(--purple,#a855f7)]">
-                      [预印本]
+                      {tr("[预印本]", "Preprint")}
                     </span>
                   )}
                   {detectRetractedPaper(drawerPaper, previewMeta) && (
                     <span className="rounded-md border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--danger,#ef4444)]">
-                      [已撤稿]
+                      {tr("[已撤稿]", "Retracted")}
                     </span>
                   )}
                   <span className="text-xs text-[var(--text-muted)]">
-                    {formatRelativeDateZh(drawerPaper.publishedDate, drawerPaper.createdAt)}
+                    {formatPaperRelativeDate(drawerPaper.publishedDate, drawerPaper.createdAt, fmtRelative, tr)}
                   </span>
                 </div>
                 {(drawerPaper.venue || drawerPaper.journalMetrics) && (
@@ -2344,7 +2564,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   {drawerPaper.title}
                 </h2>
                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  {drawerPaper.authors.join(", ") || drawerPaper.scholarName || "未知作者"}
+                  {drawerPaper.authors.join(", ") || drawerPaper.scholarName || tr("未知作者", "Unknown authors")}
                 </p>
               </div>
               <button
@@ -2376,7 +2596,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <div className="rounded-xl border border-orange-500/30 bg-orange-500/8 p-3.5">
                   <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--amber,#f97316)]">
                     <Sparkles className="h-3.5 w-3.5" />
-                    要点
+                    {tr("要点", "Key Takeaway")}
                   </div>
                   <p className="text-xs leading-relaxed text-[var(--text-primary)]">
                     {drawerPaper.keyTakeaway}
@@ -2387,7 +2607,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               {drawerPaper.aiSummary && (
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
                   <div className="mb-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    速览
+                    {tr("速览", "AI Summary")}
                   </div>
                   <div
                     className="orion-markdown text-xs"
@@ -2402,7 +2622,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                     <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    摘要
+                    {tr("摘要", "Abstract")}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <AiModelSelector
@@ -2411,7 +2631,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       value={translateModel}
                       onChange={setTranslateModel}
                       disabled={translatingPaperId === drawerPaper.id}
-                      placeholder="默认 GPT"
+                      placeholder={tr("默认 AI", "Default AI")}
                     />
                     <button
                       type="button"
@@ -2423,27 +2643,32 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       onClick={() => void handleTranslateAbstract(drawerPaper)}
                       title={
                         drawerPaper.abstractText?.trim()
-                          ? `使用 ${translateModel || "当前默认 GPT"} 翻译摘要为中文`
-                          : "暂无原文摘要可翻译"
+                          ? tr("使用 {model} 翻译摘要为中文", "Translate abstract to Chinese with {model}", {
+                              model: translateModel || tr("当前默认 AI", "default AI"),
+                            })
+                          : tr("暂无原文摘要可翻译", "No abstract available to translate")
                       }
                       className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 text-[11.5px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {translatingPaperId === drawerPaper.id ? (
                         <>
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          翻译中...
+                          {tr("翻译中...", "Translating...")}
                         </>
                       ) : (
                         <>
                           <Languages className="h-3.5 w-3.5" />
-                          {drawerPaper.abstractZh?.trim() ? "重新翻译" : "GPT 翻译中文"}
+                          {drawerPaper.abstractZh?.trim()
+                            ? tr("重新翻译", "Retranslate")
+                            : tr("AI 翻译中文", "Translate Abstract")}
                         </>
                       )}
                     </button>
                   </div>
                 </div>
                 <p className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {drawerPaper.abstractText || "暂无摘要数据，可点击下方链接访问原文页面。"}
+                  {drawerPaper.abstractText ||
+                    tr("暂无摘要数据，可点击下方链接访问原文页面。", "No abstract available. Open the original page below.")}
                 </p>
               </div>
 
@@ -2451,13 +2676,17 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 <div className="flex items-start justify-between gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-[var(--danger,#ef4444)]">
                   <span className="flex items-start gap-2">
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>摘要翻译失败：{translateError?.message}</span>
+                    <span>
+                      {tr("摘要翻译失败：{msg}", "Translation failed: {msg}", {
+                        msg: translateError?.message || "",
+                      })}
+                    </span>
                   </span>
                   <button
                     type="button"
                     onClick={() => setTranslateError(null)}
                     className="rounded p-0.5 hover:bg-red-500/15"
-                    aria-label="关闭错误提示"
+                    aria-label={tr("关闭错误提示", "Dismiss error")}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -2469,7 +2698,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
                       <Languages className="h-3.5 w-3.5" />
-                      <span>中文摘要（GPT 翻译）</span>
+                      <span>{tr("中文摘要（AI 翻译）", "Chinese Abstract (AI)")}</span>
                       {translatedMeta[drawerPaper.id] && (
                         <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[var(--text-muted)]">
                           {translatedMeta[drawerPaper.id].model} ·{" "}
@@ -2487,12 +2716,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         {copiedZhPaperId === drawerPaper.id ? (
                           <>
                             <Check className="h-3 w-3 text-[var(--emerald,#10b981)]" />
-                            已复制
+                            {tr("已复制", "Copied")}
                           </>
                         ) : (
                           <>
                             <Copy className="h-3 w-3" />
-                            复制译文
+                            {tr("复制译文", "Copy")}
                           </>
                         )}
                       </button>
@@ -2506,7 +2735,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         <RefreshCw
                           className={`h-3 w-3 ${translatingPaperId === drawerPaper.id ? "animate-spin" : ""}`}
                         />
-                        重新翻译
+                        {tr("重新翻译", "Retranslate")}
                       </button>
                     </div>
                   </div>
@@ -2527,7 +2756,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      打开论文主页
+                      {tr("打开论文主页", "Paper Page")}
                     </button>
                   )}
                   {drawerPaper.doi && (
@@ -2555,7 +2784,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       <FileText className="h-3.5 w-3.5" />
-                      打开 PDF
+                      {tr("打开 PDF", "Open PDF")}
                     </button>
                   )}
 
@@ -2572,7 +2801,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     ) : (
                       <FileDown className="h-3.5 w-3.5" />
                     )}
-                    {resolvingOa ? "解析 OA 源..." : "获取 OA PDF"}
+                    {resolvingOa ? tr("解析 OA 源...", "Finding PDF...") : tr("获取 OA PDF", "Find PDF")}
                   </button>
 
                   {/* Built-in Citation Export Dropdown */}
@@ -2589,7 +2818,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       ) : (
                         <Quote className="h-3.5 w-3.5 text-[var(--accent)]" />
                       )}
-                      导出引用
+                      {tr("导出引用", "Export Citation")}
                       <ChevronDown
                         className={`h-3 w-3 opacity-70 transition-transform ${citationMenuOpen ? "rotate-180" : ""}`}
                       />
@@ -2632,10 +2861,10 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[var(--text-primary)]">
                           <ShieldCheck className="h-3.5 w-3.5 text-[var(--emerald,#10b981)]" />
-                          <span>OA PDF 解析结果</span>
+                          <span>{tr("OA PDF 解析结果", "OA PDF Result")}</span>
                           {oaResult.resolved && oaResult.source && (
                             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--emerald,#10b981)]">
-                              {OA_SOURCE_LABELS[oaResult.source] ?? oaResult.source}
+                              {getOaSourceLabel(oaResult.source, tr)}
                             </span>
                           )}
                           {oaResult.pmcid && (
@@ -2666,7 +2895,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
-                              直接打开 OA PDF
+                              {tr("直接打开 OA PDF", "Open OA PDF")}
                             </button>
                             <button
                               type="button"
@@ -2680,13 +2909,19 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                               ) : (
                                 <Download className="h-3.5 w-3.5" />
                               )}
-                              {downloadingOa ? "下载校验中..." : "保存已校验 PDF 到目录"}
+                              {downloadingOa
+                                ? tr("下载校验中...", "Downloading & verifying...")
+                                : tr("保存已校验 PDF 到目录", "Save Verified PDF")}
                             </button>
                           </div>
                         </>
                       ) : (
                         <p className="text-[var(--text-muted)]">
-                          {oaResult.message || "未在 PMC / Unpaywall / OpenAlex / CrossRef / arXiv 发现免费公开获取 (OA) PDF。"}
+                          {oaResult.message ||
+                            tr(
+                              "未在 PMC / Unpaywall / OpenAlex / CrossRef / arXiv 发现免费公开获取 (OA) PDF。",
+                              "No open-access PDF found across PMC, Unpaywall, OpenAlex, CrossRef, or arXiv.",
+                            )}
                         </p>
                       )}
 
@@ -2694,11 +2929,13 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         {downloadResult && (
                           <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-[var(--emerald,#10b981)]">
                             <div className="font-semibold">
-                              已通过 %PDF- 校验并保存：{downloadResult.filename}（
-                              {formatBytesCompact(downloadResult.bytesWritten)}）
+                              {tr("已通过 %PDF- 校验并保存：{file}（{size}）", "Verified (%PDF-) & saved: {file} ({size})", {
+                                file: downloadResult.filename,
+                                size: formatBytesCompact(downloadResult.bytesWritten),
+                              })}
                             </div>
                             <div className="mt-0.5 truncate font-mono text-[10.5px] opacity-85">
-                              路径：{downloadResult.savedPath}
+                              {tr("路径：{path}", "Path: {path}", { path: downloadResult.savedPath })}
                             </div>
                             <div className="mt-0.5 font-mono text-[10px] opacity-80">
                               SHA-256: {downloadResult.sha256.slice(0, 24)}...
@@ -2725,10 +2962,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Quote className="h-3.5 w-3.5 text-[var(--accent)]" />
                           <span className="font-semibold text-[var(--text-primary)]">
-                            引用格式 ({citationResult.format.toUpperCase()})
+                            {tr("引用格式 ({fmt})", "Citation ({fmt})", {
+                              fmt: citationResult.format.toUpperCase(),
+                            })}
                           </span>
                           <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                            {citationResult.usedOnlineCsl ? "CrossRef CSL" : "本地生成"}
+                            {citationResult.usedOnlineCsl ? "CrossRef CSL" : tr("本地生成", "Local")}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -2756,12 +2995,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                             {copiedCitation ? (
                               <>
                                 <Check className="h-3 w-3 text-[var(--emerald,#10b981)]" />
-                                已复制
+                                {tr("已复制", "Copied")}
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3 w-3" />
-                                复制
+                                {tr("复制", "Copy")}
                               </>
                             )}
                           </button>
@@ -2808,7 +3047,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    收录到论文清单
+                    {tr("收录到论文清单", "Capture to Papers")}
                   </button>
                 ) : (
                   <>
@@ -2823,7 +3062,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       }`}
                     >
                       <Star className={`h-3.5 w-3.5 ${drawerPaper.isStarred ? "fill-current" : ""}`} />
-                      {drawerPaper.isStarred ? "已星标" : "星标"}
+                      {drawerPaper.isStarred ? tr("已星标", "Starred") : tr("星标", "Star")}
                     </button>
                     <button
                       type="button"
@@ -2836,7 +3075,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                       }`}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      {drawerPaper.isRead ? "已读" : "标为已读"}
+                      {drawerPaper.isRead ? tr("已读", "Read") : tr("标为已读", "Mark Read")}
                     </button>
                   </>
                 )}
@@ -2849,7 +3088,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 className="orion-btn-primary px-4 py-1.5 text-xs font-semibold"
               >
                 <Lightbulb className="h-3.5 w-3.5" />
-                {savedIdeaIds.has(drawerPaper.id) ? "已转存 Idea" : "+ 转存 Idea"}
+                {savedIdeaIds.has(drawerPaper.id)
+                  ? tr("已转存 Idea", "Saved to Ideas")
+                  : tr("+ 转存 Idea", "+ Save as Idea")}
               </button>
             </div>
           </>
@@ -2865,10 +3106,21 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3.5 py-2 shadow-2xl backdrop-blur-md"
         >
           <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-medium text-[var(--text-primary)]">
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-white tabular-nums">
-              <AnimatedNumber value={selectedPaperIds.size} />
-            </span>
-            <span>已选</span>
+            {isEn ? (
+              <>
+                <span>Selected</span>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                  <AnimatedNumber value={selectedPaperIds.size} />
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                  <AnimatedNumber value={selectedPaperIds.size} />
+                </span>
+                <span>已选</span>
+              </>
+            )}
           </span>
           <div className="h-4 w-px bg-[var(--border-subtle)]" />
           <button
@@ -2876,7 +3128,9 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             onClick={handleSelectAllFiltered}
             className="rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            {allFilteredSelected ? "取消全选" : `全选 (${filteredPapers.length})`}
+            {allFilteredSelected
+              ? tr("取消全选", "Deselect All")
+              : tr("全选 ({n})", "Select All ({n})", { n: filteredPapers.length })}
           </button>
           {unreadFilteredIds.length > 0 && (
             <button
@@ -2884,7 +3138,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               onClick={handleSelectUnreadFiltered}
               className="rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              仅选未读 ({unreadFilteredIds.length})
+              {tr("仅选未读 ({n})", "Unread Only ({n})", { n: unreadFilteredIds.length })}
             </button>
           )}
           <div className="h-4 w-px bg-[var(--border-subtle)]" />
@@ -2900,7 +3154,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5" />
             )}
-            标为已读
+            {tr("标为已读", "Mark Read")}
           </button>
           <button
             type="button"
@@ -2908,7 +3162,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             onClick={() => void handleBatchUpdateFlags({ isRead: false })}
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            标为未读
+            {tr("标为未读", "Mark Unread")}
           </button>
           <button
             type="button"
@@ -2917,12 +3171,12 @@ export function ScholarsPage({ onNavigate }: PageProps) {
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-xs text-amber-400 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
           >
             <Star className="h-3 w-3" />
-            批量星标
+            {tr("批量星标", "Star Selected")}
           </button>
           <button
             type="button"
             onClick={handleClearSelection}
-            title="取消选择 (Esc)"
+            title={tr("取消选择 (Esc)", "Cancel (Esc)")}
             className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />
@@ -3003,6 +3257,7 @@ function PaperListSection({
   scholarAvatarByName,
   avatarBustMap,
 }: PaperListSectionProps) {
+  const { isEn, tr } = useI18n();
   const [visibleLimit, setVisibleLimit] = useState(24);
   const visiblePapers = papers.slice(0, visibleLimit);
   const unreadCount = useMemo(() => papers.filter((p) => !p.isRead).length, [papers]);
@@ -3013,9 +3268,12 @@ function PaperListSection({
     <section className="space-y-3.5 pb-12">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">论文卡片</h2>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            {tr("论文卡片", "Papers")}
+          </h2>
           <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
-            <AnimatedNumber value={papers.length} /> 篇
+            <AnimatedNumber value={papers.length} />
+            {!isEn && " 篇"}
           </span>
         </div>
 
@@ -3026,7 +3284,7 @@ function PaperListSection({
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder="检索标题 / 作者 / 期刊..."
+              placeholder={tr("检索标题 / 作者 / 期刊...", "Filter title, author, journal...")}
               className="h-8 w-52 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -3040,7 +3298,7 @@ function PaperListSection({
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             }`}
           >
-            仅未读
+            {tr("仅未读", "Unread")}
             <span className="tabular-nums opacity-75">
               (<AnimatedNumber value={unreadCount} />)
             </span>
@@ -3056,7 +3314,7 @@ function PaperListSection({
             }`}
           >
             <Star className={`h-3 w-3 ${starredOnly ? "fill-current" : ""}`} />
-            星标
+            {tr("星标", "Starred")}
             <span className="tabular-nums opacity-75">
               (<AnimatedNumber value={starredCount} />)
             </span>
@@ -3074,7 +3332,7 @@ function PaperListSection({
                 }`}
               >
                 <CheckSquare className="h-3.5 w-3.5" />
-                {activeSelectUi ? "退出多选" : "多选"}
+                {activeSelectUi ? tr("退出多选", "Cancel") : tr("多选", "Select")}
               </button>
               {activeSelectUi && (
                 <>
@@ -3083,7 +3341,9 @@ function PaperListSection({
                     onClick={onSelectAll}
                     className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                   >
-                    {allSelected ? "取消全选" : `全选 (${papers.length})`}
+                    {allSelected
+                      ? tr("取消全选", "Deselect All")
+                      : tr("全选 ({n})", "Select All ({n})", { n: papers.length })}
                   </button>
                   {unreadFilteredCount > 0 && (
                     <button
@@ -3091,7 +3351,7 @@ function PaperListSection({
                       onClick={onSelectUnread}
                       className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                     >
-                      仅选未读 ({unreadFilteredCount})
+                      {tr("仅选未读 ({n})", "Unread Only ({n})", { n: unreadFilteredCount })}
                     </button>
                   )}
                 </>
@@ -3103,7 +3363,7 @@ function PaperListSection({
 
       {papers.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
-          当前筛选条件下暂无论文
+          {tr("当前筛选条件下暂无论文", "No papers match the current filters")}
         </div>
       ) : (
         <>
@@ -3147,7 +3407,9 @@ function PaperListSection({
                 onClick={() => setVisibleLimit((n) => n + 24)}
                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
               >
-                加载更多（剩余 {papers.length - visibleLimit} 篇）
+                {tr("加载更多（剩余 {n} 篇）", "Load more ({n} remaining)", {
+                  n: papers.length - visibleLimit,
+                })}
               </button>
             </div>
           )}

@@ -67,26 +67,30 @@ import {
   SpringModal,
   motion,
 } from "../Motion";
+import { useI18n } from "../I18nContext";
 import "./pdf-layer.css";
 
-function getSyncBadge(status: ZoteroSyncStatus): { label: string; shortLabel: string; cls: string } {
+function getSyncBadge(
+  status: ZoteroSyncStatus,
+  tr: (zh: string, en: string) => string,
+): { label: string; shortLabel: string; cls: string } {
   if (status === "pending") {
     return {
-      label: "待写回",
-      shortLabel: "待写回",
+      label: tr("待写回", "Pending Sync"),
+      shortLabel: tr("待写回", "Pending"),
       cls: "bg-amber-500/15 text-[var(--amber,#f59e0b)]",
     };
   }
   if (status === "unsynced_local") {
     return {
-      label: "已写入本地",
-      shortLabel: "本地",
+      label: tr("已写入本地", "Saved Locally"),
+      shortLabel: tr("本地", "Local"),
       cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
     };
   }
   return {
-    label: "已同步",
-    shortLabel: "已同步",
+    label: tr("已同步", "Synced"),
+    shortLabel: tr("已同步", "Synced"),
     cls: "bg-emerald-500/15 text-[var(--emerald,#10b981)]",
   };
 }
@@ -102,11 +106,11 @@ export interface PdfQuotePayload {
 }
 
 const ZOTERO_COLORS = [
-  { hex: "#ffd400", name: "黄色" },
-  { hex: "#ff6666", name: "红色" },
-  { hex: "#5fb236", name: "绿色" },
-  { hex: "#2ea8e5", name: "蓝色" },
-  { hex: "#a28ae5", name: "紫色" },
+  { hex: "#ffd400", zh: "黄色", en: "Yellow" },
+  { hex: "#ff6666", zh: "红色", en: "Red" },
+  { hex: "#5fb236", zh: "绿色", en: "Green" },
+  { hex: "#2ea8e5", zh: "蓝色", en: "Blue" },
+  { hex: "#a28ae5", zh: "紫色", en: "Purple" },
 ] as const;
 
 interface CssBox {
@@ -272,6 +276,7 @@ export function PdfReaderPane({
   editAnnotationRequest,
   deleteAnnotationRequest,
 }: PdfReaderPaneProps) {
+  const { tr, fmtDateTime } = useI18n();
   const [viewMode, setViewMode] = useState<"pdf" | "notes">("pdf");
   const [selectedAttachmentKey, setSelectedAttachmentKey] = useState<string | null>(null);
 
@@ -390,7 +395,7 @@ export function PdfReaderPane({
     if (!isTauriRuntime()) {
       setAbstractTranslateErr({
         itemKey,
-        message: "请在桌面端运行以翻译摘要",
+        message: tr("请在桌面端运行以翻译摘要", "Run in the desktop app to translate abstracts"),
       });
       return;
     }
@@ -419,7 +424,7 @@ export function PdfReaderPane({
     } finally {
       setTranslatingAbstractKey((curr) => (curr === itemKey ? null : curr));
     }
-  }, [detail]);
+  }, [detail, tr]);
 
   const handleCopyZoteroAbstractZh = useCallback(async (itemKey: string, text: string) => {
     if (!text.trim()) return;
@@ -681,7 +686,7 @@ export function PdfReaderPane({
       if (hits.length > 0) {
         jumpToPage(hits[0]);
       } else {
-        showToast(`未找到「${pdfSearchQuery}」`);
+        showToast(tr("未找到「{q}」", 'No matches for "{q}"', { q: pdfSearchQuery }));
       }
     } finally {
       setSearchingPdf(false);
@@ -975,12 +980,16 @@ export function PdfReaderPane({
       window.getSelection()?.removeAllRanges();
       showToast(
         created.syncStatus === "pending"
-          ? "已添加高亮（待写回 Zotero）"
-          : "已写入 Zotero 高亮",
+          ? tr("已添加高亮（待写回 Zotero）", "Highlight added (pending sync to Zotero)")
+          : tr("已写入 Zotero 高亮", "Highlight saved to Zotero"),
       );
       await onZoteroMutated();
     } catch (err) {
-      showToast(`保存高亮失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("保存高亮失败：{err}", "Failed to save highlight: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setSavingAnnotation(false);
     }
@@ -1004,13 +1013,19 @@ export function PdfReaderPane({
       }
 
       const isRegion = selectionDraft.kind === "region";
-      const titlePrefix = isRegion ? `图解摘录 (P.${pageNum})` : `精读摘录 (P.${pageNum})`;
+      const titlePrefix = isRegion
+        ? tr("图解摘录 (P.{p})", "Figure Excerpt (p.{p})", { p: pageNum })
+        : tr("精读摘录 (P.{p})", "Reading Excerpt (p.{p})", { p: pageNum });
       const contentLines: string[] = [];
       if (selectionDraft.text.trim()) {
         contentLines.push(`> ${selectionDraft.text.trim()}`);
       }
       contentLines.push(
-        `来源：${detail.summary.title}${detail.summary.year ? ` (${detail.summary.year})` : ""} · 第 ${pageNum} 页`,
+        tr("来源：{title}{year} · 第 {p} 页", "Source: {title}{year} · Page {p}", {
+          title: detail.summary.title,
+          year: detail.summary.year ? ` (${detail.summary.year})` : "",
+          p: pageNum,
+        }),
       );
 
       window.dispatchEvent(
@@ -1019,8 +1034,11 @@ export function PdfReaderPane({
             title: `${titlePrefix} · ${detail.summary.title.slice(0, 42)}`,
             content: contentLines.join("\n\n"),
             researchLine: detail.summary.tags[0] || "",
-            tags: [isRegion ? "PDF 框选" : "Zotero 摘录", ...detail.summary.tags.slice(0, 2)],
-            source: "Zotero 伴读",
+            tags: [
+              isRegion ? tr("PDF 框选", "PDF Clip") : tr("Zotero 摘录", "Zotero Excerpt"),
+              ...detail.summary.tags.slice(0, 2),
+            ],
+            source: tr("Zotero 伴读", "Zotero Reader"),
             linkedZoteroKey: detail.summary.key,
             imagePath,
           },
@@ -1030,7 +1048,11 @@ export function PdfReaderPane({
       setSelectionDraft(null);
       window.getSelection()?.removeAllRanges();
     } catch (err) {
-      showToast(`转存 Idea 失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("转存 Idea 失败：{err}", "Failed to save to Idea: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setSavingIdeaClip(false);
     }
@@ -1043,12 +1065,12 @@ export function PdfReaderPane({
       const blob = await res.blob();
       if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-        showToast("已复制框选图片");
+        showToast(tr("已复制框选图片", "Snapshot copied to clipboard"));
       } else {
-        showToast("当前环境不支持复制图片");
+        showToast(tr("当前环境不支持复制图片", "Image copy is not supported in this environment"));
       }
     } catch {
-      showToast("复制图片失败");
+      showToast(tr("复制图片失败", "Failed to copy snapshot"));
     }
   }
 
@@ -1066,10 +1088,14 @@ export function PdfReaderPane({
         prev.map((a) => (a.key === updated.key ? updated : a)),
       );
       setActiveAnnotation(updated);
-      showToast("已保存批注");
+      showToast(tr("已保存批注", "Annotation saved"));
       await onZoteroMutated();
     } catch (err) {
-      showToast(`更新批注失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("更新批注失败：{err}", "Failed to update annotation: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setUpdatingAnn(false);
     }
@@ -1088,20 +1114,24 @@ export function PdfReaderPane({
         updateLocalAnnotations((prev) => prev.filter((a) => a.key !== ann.key));
         setActiveAnnotation((curr) => (curr?.key === ann.key ? null : curr));
         if (res.mode === "queued") {
-          showToast("已删除高亮（待写回 Zotero 同步）");
+          showToast(tr("已删除高亮（待写回 Zotero 同步）", "Highlight deleted (pending sync to Zotero)"));
         } else if (res.mode === "cancelled_pending") {
-          showToast("已删除高亮");
+          showToast(tr("已删除高亮", "Highlight deleted"));
         } else {
-          showToast("已从 Zotero 删除高亮");
+          showToast(tr("已从 Zotero 删除高亮", "Highlight deleted from Zotero"));
         }
         await onZoteroMutated();
       } catch (err) {
-        showToast(`删除高亮失败：${err instanceof Error ? err.message : String(err)}`);
+        showToast(
+          tr("删除高亮失败：{err}", "Failed to delete highlight: {err}", {
+            err: err instanceof Error ? err.message : String(err),
+          }),
+        );
       } finally {
         setDeletingAnnKey((curr) => (curr === ann.key ? null : curr));
       }
     },
-    [detail, onZoteroMutated, showToast, updateLocalAnnotations],
+    [detail, onZoteroMutated, showToast, tr, updateLocalAnnotations],
   );
 
   async function handleCancelPendingWrite(pendingId: string) {
@@ -1112,10 +1142,14 @@ export function PdfReaderPane({
       if (activeAnnotation?.pendingWriteId === pendingId) {
         setActiveAnnotation(null);
       }
-      showToast("已撤销待写回记录");
+      showToast(tr("已撤销待写回记录", "Pending change cancelled"));
       await onZoteroMutated();
     } catch (err) {
-      showToast(`撤销失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("撤销失败：{err}", "Failed to cancel: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -1127,7 +1161,7 @@ export function PdfReaderPane({
       const html = renderMarkdownHtml(newNoteBody.trim());
       const created = await zoteroCreateNote({
         parentItemKey: detail.summary.key,
-        title: newNoteTitle.trim() || "伴读笔记",
+        title: newNoteTitle.trim() || tr("伴读笔记", "Reading Note"),
         contentMarkdownOrHtml: html,
         isHtml: true,
         tags: ["Orion-Studio"],
@@ -1135,10 +1169,18 @@ export function PdfReaderPane({
       setLocalNotes((prev) => [created, ...prev]);
       setNewNoteTitle("");
       setNewNoteBody("");
-      showToast(created.syncStatus === "pending" ? "已加入写回队列" : "已写入 Zotero 笔记");
+      showToast(
+        created.syncStatus === "pending"
+          ? tr("已加入写回队列", "Queued for Zotero sync")
+          : tr("已写入 Zotero 笔记", "Note saved to Zotero"),
+      );
       await onZoteroMutated();
     } catch (err) {
-      showToast(`创建笔记失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("创建笔记失败：{err}", "Failed to create note: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setSavingNote(false);
     }
@@ -1211,7 +1253,7 @@ export function PdfReaderPane({
         <div className="h-[420px] w-[320px] animate-pulse rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 shadow-md" />
         <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-          加载文献...
+          {tr("加载文献...", "Loading paper...")}
         </div>
       </div>
     );
@@ -1222,7 +1264,7 @@ export function PdfReaderPane({
       <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] px-8 text-center">
         <BookOpen className="mb-3 h-9 w-9 text-[var(--text-muted)]/35" />
         <div className="text-sm font-medium text-[var(--text-primary)]">
-          从左侧选择一篇文献开始阅读
+          {tr("从左侧选择一篇文献开始阅读", "Select a paper from the library to start reading")}
         </div>
       </div>
     );
@@ -1254,7 +1296,7 @@ export function PdfReaderPane({
                 />
               )}
               <FileText className="relative z-10 h-3.5 w-3.5" />
-              <span className="relative z-10">PDF 原文</span>
+              <span className="relative z-10">{tr("PDF 原文", "PDF")}</span>
             </button>
             <button
               type="button"
@@ -1274,7 +1316,7 @@ export function PdfReaderPane({
               )}
               <Highlighter className="relative z-10 h-3.5 w-3.5" />
               <span className="relative z-10 inline-flex items-center gap-1">
-                批注与笔记 (<AnimatedNumber value={totalMetaCount} />)
+                {tr("批注与笔记", "Annotations & Notes")} (<AnimatedNumber value={totalMetaCount} />)
               </span>
             </button>
           </div>
@@ -1303,6 +1345,7 @@ export function PdfReaderPane({
                 type="button"
                 disabled={currentPage <= 1}
                 onClick={() => jumpToPage(currentPage - 1)}
+                title={tr("上一页", "Previous page")}
                 className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
@@ -1314,6 +1357,7 @@ export function PdfReaderPane({
                 type="button"
                 disabled={currentPage >= numPages}
                 onClick={() => jumpToPage(currentPage + 1)}
+                title={tr("下一页", "Next page")}
                 className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
@@ -1325,7 +1369,7 @@ export function PdfReaderPane({
               <button
                 type="button"
                 onClick={() => setScale((s) => Number(Math.max(0.55, s - 0.15).toFixed(2)))}
-                title="缩小"
+                title={tr("缩小", "Zoom out")}
                 className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <ZoomOut className="h-3.5 w-3.5" />
@@ -1336,7 +1380,7 @@ export function PdfReaderPane({
               <button
                 type="button"
                 onClick={() => setScale((s) => Number(Math.min(2.4, s + 0.15).toFixed(2)))}
-                title="放大"
+                title={tr("放大", "Zoom in")}
                 className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <ZoomIn className="h-3.5 w-3.5" />
@@ -1344,7 +1388,7 @@ export function PdfReaderPane({
               <button
                 type="button"
                 onClick={handleFitWidth}
-                title="适合宽度"
+                title={tr("适合宽度", "Fit width")}
                 className="border-l border-[var(--border-subtle)] px-1.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <Maximize2 className="h-3 w-3" />
@@ -1355,7 +1399,7 @@ export function PdfReaderPane({
             <button
               type="button"
               onClick={() => setSearchOpen((v) => !v)}
-              title="页内搜索"
+              title={tr("页内搜索", "Find in PDF")}
               className={`rounded-lg border p-1.5 transition-colors ${
                 searchOpen
                   ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -1379,13 +1423,14 @@ export function PdfReaderPane({
             onKeyDown={(e) => {
               if (e.key === "Enter") void handleRunPdfSearch();
             }}
-            placeholder="搜索 PDF 关键词..."
+            placeholder={tr("搜索 PDF 关键词...", "Search in PDF...")}
             className="h-7 flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none"
           />
           {matchedPages.length > 0 && (
             <div className="flex items-center gap-1 text-[11px] tabular-nums text-[var(--text-muted)]">
               <span>
-                {matchCursor + 1}/{matchedPages.length} (P.{matchedPages[matchCursor]})
+                {matchCursor + 1}/{matchedPages.length} (
+                {tr("P.{p}", "p.{p}", { p: matchedPages[matchCursor] })})
               </span>
               <button
                 type="button"
@@ -1394,6 +1439,7 @@ export function PdfReaderPane({
                   setMatchCursor(next);
                   jumpToPage(matchedPages[next]);
                 }}
+                title={tr("上一处匹配", "Previous match")}
                 className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
@@ -1405,6 +1451,7 @@ export function PdfReaderPane({
                   setMatchCursor(next);
                   jumpToPage(matchedPages[next]);
                 }}
+                title={tr("下一处匹配", "Next match")}
                 className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
@@ -1417,11 +1464,12 @@ export function PdfReaderPane({
             onClick={() => void handleRunPdfSearch()}
             className="rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
           >
-            {searchingPdf ? "搜索中..." : "查找"}
+            {searchingPdf ? tr("搜索中...", "Searching...") : tr("查找", "Find")}
           </button>
           <button
             type="button"
             onClick={() => setSearchOpen(false)}
+            title={tr("关闭搜索", "Close search")}
             className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />
@@ -1463,14 +1511,16 @@ export function PdfReaderPane({
                 className="flex flex-col items-center justify-center gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 shadow-md"
               >
                 <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
-                <span className="text-xs text-[var(--text-muted)]">正在打开 PDF...</span>
+                <span className="text-xs text-[var(--text-muted)]">
+                  {tr("正在打开 PDF...", "Opening PDF...")}
+                </span>
               </div>
             </div>
           ) : pdfError ? (
             <div className="mx-auto mt-16 max-w-md rounded-xl border border-red-500/35 bg-red-500/10 p-5 text-center">
               <AlertCircle className="mx-auto mb-2 h-6 w-6 text-[var(--danger,#ef4444)]" />
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                无法读取 PDF 附件
+                {tr("无法读取 PDF 附件", "Unable to open PDF attachment")}
               </div>
               <p className="mt-1 text-xs text-[var(--text-muted)]">{pdfError}</p>
               <button
@@ -1478,21 +1528,21 @@ export function PdfReaderPane({
                 onClick={() => setViewMode("notes")}
                 className="mt-3 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white"
               >
-                查看批注与笔记
+                {tr("查看批注与笔记", "View Annotations & Notes")}
               </button>
             </div>
           ) : !pdfDoc ? (
             <div className="mx-auto mt-16 max-w-md rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center">
               <FileText className="mx-auto mb-2 h-7 w-7 text-[var(--text-muted)]/50" />
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                暂无本地 PDF 附件
+                {tr("暂无本地 PDF 附件", "No local PDF attachment")}
               </div>
               <button
                 type="button"
                 onClick={() => setViewMode("notes")}
                 className="mt-3 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white"
               >
-                查看摘要与笔记
+                {tr("查看摘要与笔记", "View Abstract & Notes")}
               </button>
             </div>
           ) : (
@@ -1547,7 +1597,7 @@ export function PdfReaderPane({
                 {detail.summary.title}
               </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                {detail.summary.authors.join(", ") || "未知作者"}
+                {detail.summary.authors.join(", ") || tr("未知作者", "Unknown Author")}
                 {detail.summary.year ? ` · ${detail.summary.year}` : ""}
                 {detail.summary.venue ? ` · ${detail.summary.venue}` : ""}
               </p>
@@ -1556,7 +1606,7 @@ export function PdfReaderPane({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
                       <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      摘要
+                      {tr("摘要", "Abstract")}
                     </span>
                     <button
                       type="button"
@@ -1567,12 +1617,14 @@ export function PdfReaderPane({
                       {translatingAbstractKey === detail.summary.key ? (
                         <>
                           <Loader2 className="h-3 w-3 animate-spin" />
-                          翻译中...
+                          {tr("翻译中...", "Translating...")}
                         </>
                       ) : (
                         <>
                           <Languages className="h-3 w-3" />
-                          {abstractZhCache[detail.summary.key] ? "重新翻译" : "译为中文"}
+                          {abstractZhCache[detail.summary.key]
+                            ? tr("重新翻译", "Retranslate")
+                            : tr("译为中文", "Translate to Chinese")}
                         </>
                       )}
                     </button>
@@ -1602,7 +1654,7 @@ export function PdfReaderPane({
                       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-[var(--accent)]">
                           <Languages className="h-3.5 w-3.5" />
-                          <span>中文摘要</span>
+                          <span>{tr("中文摘要", "Chinese Abstract")}</span>
                           <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[var(--text-muted)]">
                             {abstractZhCache[detail.summary.key].model} ·{" "}
                             {(abstractZhCache[detail.summary.key].durationMs / 1000).toFixed(1)}s
@@ -1622,12 +1674,12 @@ export function PdfReaderPane({
                             {copiedAbstractZhKey === detail.summary.key ? (
                               <>
                                 <Check className="h-3 w-3 text-[var(--emerald,#10b981)]" />
-                                已复制
+                                {tr("已复制", "Copied")}
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3 w-3" />
-                                复制
+                                {tr("复制", "Copy")}
                               </>
                             )}
                           </button>
@@ -1640,7 +1692,7 @@ export function PdfReaderPane({
                             <RefreshCw
                               className={`h-3 w-3 ${translatingAbstractKey === detail.summary.key ? "animate-spin" : ""}`}
                             />
-                            重译
+                            {tr("重译", "Retranslate")}
                           </button>
                         </div>
                       </div>
@@ -1676,7 +1728,7 @@ export function PdfReaderPane({
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent)]"
                     >
                       <ExternalLink className="h-3 w-3" />
-                      原文链接
+                      {tr("原文链接", "Open URL")}
                     </button>
                   )}
                 </div>
@@ -1690,19 +1742,19 @@ export function PdfReaderPane({
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                 <StickyNote className="h-3.5 w-3.5 text-[var(--emerald,#10b981)]" />
-                新建 Zotero 子笔记
+                {tr("新建 Zotero 子笔记", "New Zotero Note")}
               </div>
               <input
                 value={newNoteTitle}
                 onChange={(e) => setNewNoteTitle(e.target.value)}
-                placeholder="笔记标题"
+                placeholder={tr("笔记标题", "Note title")}
                 className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
               <textarea
                 rows={3}
                 value={newNoteBody}
                 onChange={(e) => setNewNoteBody(e.target.value)}
-                placeholder="输入笔记内容（支持 Markdown）..."
+                placeholder={tr("输入笔记内容（支持 Markdown）...", "Write a note (Markdown supported)...")}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
               <div className="flex justify-end">
@@ -1716,7 +1768,7 @@ export function PdfReaderPane({
                   ) : (
                     <Plus className="h-3.5 w-3.5" />
                   )}
-                  保存笔记
+                  {tr("保存笔记", "Save Note")}
                 </button>
               </div>
             </form>
@@ -1725,15 +1777,17 @@ export function PdfReaderPane({
             <div className="space-y-2.5">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
                 <Highlighter className="h-3.5 w-3.5 text-amber-400" />
-                高亮与批注 ({localAnnotations.length})
+                {tr("高亮与批注 ({n})", "Highlights & Annotations ({n})", {
+                  n: localAnnotations.length,
+                })}
               </h3>
               {localAnnotations.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-xs text-[var(--text-muted)]">
-                  暂无高亮批注
+                  {tr("暂无高亮批注", "No highlights or annotations yet")}
                 </div>
               ) : (
                 localAnnotations.map((ann) => {
-                  const badge = getSyncBadge(ann.syncStatus);
+                  const badge = getSyncBadge(ann.syncStatus, tr);
                   const isDeleting = deletingAnnKey === ann.key;
                   return (
                     <div
@@ -1748,12 +1802,14 @@ export function PdfReaderPane({
                             onClick={() => jumpToAnnotation(ann)}
                             className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--accent)] hover:underline"
                           >
-                            P.{ann.pageLabel || (ann.position?.pageIndex ?? 0) + 1}
+                            {tr("P.{p}", "p.{p}", {
+                              p: ann.pageLabel || (ann.position?.pageIndex ?? 0) + 1,
+                            })}
                           </button>
                           {ann.annotationType === "image" && (
                             <span className="inline-flex items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                               <Crop className="h-2.5 w-2.5" />
-                              框选
+                              {tr("框选", "Area")}
                             </span>
                           )}
                           <span
@@ -1775,7 +1831,7 @@ export function PdfReaderPane({
                               }
                               className="rounded-md px-2 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                             >
-                              问 AI
+                              {tr("问 AI", "Ask AI")}
                             </button>
                           )}
                           <button
@@ -1783,13 +1839,13 @@ export function PdfReaderPane({
                             onClick={() => handleSelectAnnotation(ann)}
                             className="rounded-md px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                           >
-                            编辑
+                            {tr("编辑", "Edit")}
                           </button>
                           <button
                             type="button"
                             disabled={isDeleting}
                             onClick={() => void handleDeleteAnnotation(ann)}
-                            title="删除高亮"
+                            title={tr("删除高亮", "Delete highlight")}
                             className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)] disabled:opacity-45"
                           >
                             {isDeleting ? (
@@ -1802,7 +1858,7 @@ export function PdfReaderPane({
                       </div>
                       {ann.text && (
                         <blockquote className="mt-2 text-xs leading-relaxed text-[var(--text-primary)]">
-                          “{ann.text}”
+                          {tr("“{text}”", '"{text}"', { text: ann.text })}
                         </blockquote>
                       )}
                       {ann.comment && (
@@ -1820,15 +1876,15 @@ export function PdfReaderPane({
             <div className="space-y-2.5">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
                 <StickyNote className="h-3.5 w-3.5 text-emerald-400" />
-                Zotero 子笔记 ({localNotes.length})
+                {tr("Zotero 子笔记 ({n})", "Zotero Notes ({n})", { n: localNotes.length })}
               </h3>
               {localNotes.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-xs text-[var(--text-muted)]">
-                  暂无子笔记
+                  {tr("暂无子笔记", "No child notes yet")}
                 </div>
               ) : (
                 localNotes.map((note) => {
-                  const badge = getSyncBadge(note.syncStatus);
+                  const badge = getSyncBadge(note.syncStatus, tr);
                   return (
                     <div
                       key={note.key}
@@ -1837,7 +1893,7 @@ export function PdfReaderPane({
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-semibold text-[var(--text-primary)]">
-                            {note.title || "Zotero 笔记"}
+                            {note.title || tr("Zotero 笔记", "Zotero Note")}
                           </span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}
@@ -1852,7 +1908,7 @@ export function PdfReaderPane({
                             className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-[var(--danger,#ef4444)] hover:bg-red-500/10"
                           >
                             <Trash2 className="h-3 w-3" />
-                            撤销
+                            {tr("撤销", "Cancel")}
                           </button>
                         )}
                       </div>
@@ -1871,7 +1927,9 @@ export function PdfReaderPane({
               <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--amber,#f59e0b)]">
                   <Clock className="h-3.5 w-3.5" />
-                  待写回队列 ({pendingWrites.length})
+                  {tr("待写回队列 ({n})", "Pending Sync Queue ({n})", {
+                    n: pendingWrites.length,
+                  })}
                 </div>
                 {pendingWrites.map((pw) => (
                   <div
@@ -1881,13 +1939,13 @@ export function PdfReaderPane({
                     <div className="min-w-0">
                       <span className="font-medium text-[var(--text-primary)]">
                         {pw.writeType === "annotation"
-                          ? "新建高亮"
+                          ? tr("新建高亮", "New Highlight")
                           : pw.writeType === "delete_annotation"
-                            ? "删除高亮"
-                            : "新建子笔记"}
+                            ? tr("删除高亮", "Delete Highlight")
+                            : tr("新建子笔记", "New Note")}
                       </span>
                       <span className="ml-2 text-[11px] text-[var(--text-muted)]">
-                        {pw.createdAt.replace("T", " ").slice(0, 16)}
+                        {fmtDateTime(pw.createdAt)}
                       </span>
                     </div>
                     <button
@@ -1895,7 +1953,7 @@ export function PdfReaderPane({
                       onClick={() => void handleCancelPendingWrite(pw.id)}
                       className="rounded-md px-2 py-0.5 text-[11px] text-[var(--danger,#ef4444)] hover:bg-red-500/10"
                     >
-                      撤销
+                      {tr("撤销", "Cancel")}
                     </button>
                   </div>
                 ))}
@@ -1926,7 +1984,7 @@ export function PdfReaderPane({
           open={Boolean(selectionDraft && viewMode === "pdf")}
           placement={selectionDraft?.placement ?? "top"}
           onMouseDown={(e) => e.stopPropagation()}
-          className="orion-glass-popover w-[340px] rounded-xl p-2.5"
+          className="orion-glass-popover w-[352px] rounded-xl p-2.5"
         >
           {selectionDraft && (
             <>
@@ -1935,13 +1993,17 @@ export function PdfReaderPane({
                 <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5">
                   <img
                     src={selectionDraft.imageDataUrl}
-                    alt="框选区域"
+                    alt={tr("框选区域", "Selected area")}
                     className="h-14 max-w-[112px] shrink-0 rounded border border-black/10 bg-white object-contain"
                   />
                   <div className="min-w-0 flex-1 text-[11px]">
                     <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
                       <Crop className="h-3 w-3 text-[var(--accent)]" />
-                      <span>框选区域 · P.{selectionDraft.pageIndex + 1}</span>
+                      <span>
+                        {tr("框选区域 · P.{p}", "Selected Area · p.{p}", {
+                          p: selectionDraft.pageIndex + 1,
+                        })}
+                      </span>
                     </div>
                     {selectionDraft.imageWidthPx && selectionDraft.imageHeightPx && (
                       <div className="mt-0.5 tabular-nums text-[10px] text-[var(--text-muted)]">
@@ -1976,7 +2038,7 @@ export function PdfReaderPane({
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-white transition-transform hover:opacity-92 active:scale-[0.97]"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  问 AI
+                  {tr("问 AI", "Ask AI")}
                 </button>
 
                 <button
@@ -1991,14 +2053,14 @@ export function PdfReaderPane({
                   ) : (
                     <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
                   )}
-                  存为 Idea
+                  {tr("存为 Idea", "Save to Idea")}
                 </button>
 
                 {selectionDraft.kind === "region" && selectionDraft.imageDataUrl && (
                   <button
                     type="button"
                     onClick={() => void handleCopySelectionImage()}
-                    title="复制截图"
+                    title={tr("复制截图", "Copy Snapshot")}
                     className="inline-flex items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                   >
                     <Copy className="h-3.5 w-3.5" />
@@ -2008,6 +2070,7 @@ export function PdfReaderPane({
                 <button
                   type="button"
                   onClick={() => setSelectionDraft(null)}
+                  title={tr("关闭", "Close")}
                   className="ml-auto rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -2018,15 +2081,20 @@ export function PdfReaderPane({
               <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
                 <div className="mb-1.5 flex items-center justify-between">
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    {selectionDraft.kind === "region" ? "框选高亮" : "高亮批注"} · P.
-                    {selectionDraft.pageIndex + 1}
+                    {selectionDraft.kind === "region"
+                      ? tr("框选高亮 · P.{p}", "Area Highlight · p.{p}", {
+                          p: selectionDraft.pageIndex + 1,
+                        })
+                      : tr("高亮批注 · P.{p}", "Highlight · p.{p}", {
+                          p: selectionDraft.pageIndex + 1,
+                        })}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {ZOTERO_COLORS.map((c) => (
                       <button
                         key={c.hex}
                         type="button"
-                        title={c.name}
+                        title={tr(c.zh, c.en)}
                         onClick={() => setHighlightColor(c.hex)}
                         className={`h-4 w-4 rounded-full transition-transform hover:scale-115 ${
                           highlightColor === c.hex
@@ -2049,7 +2117,7 @@ export function PdfReaderPane({
                         void handleCreateHighlight(highlightColor);
                       }
                     }}
-                    placeholder="备注（可选，Enter 高亮）"
+                    placeholder={tr("备注（可选，Enter 高亮）", "Comment (optional, Enter to save)")}
                     className="h-7 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   />
                   <button
@@ -2064,7 +2132,7 @@ export function PdfReaderPane({
                     ) : (
                       <Highlighter className="h-3 w-3" />
                     )}
-                    高亮
+                    {tr("高亮", "Highlight")}
                   </button>
                 </div>
               </div>
@@ -2088,19 +2156,22 @@ export function PdfReaderPane({
                   style={{ backgroundColor: editingColor || activeAnnotation.color || "#ffd400" }}
                 />
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  第 {activeAnnotation.pageLabel || (activeAnnotation.position?.pageIndex ?? 0) + 1} 页批注
+                  {tr("第 {p} 页批注", "Page {p} Annotation", {
+                    p: activeAnnotation.pageLabel || (activeAnnotation.position?.pageIndex ?? 0) + 1,
+                  })}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                    getSyncBadge(activeAnnotation.syncStatus).cls
+                    getSyncBadge(activeAnnotation.syncStatus, tr).cls
                   }`}
                 >
-                  {getSyncBadge(activeAnnotation.syncStatus).label}
+                  {getSyncBadge(activeAnnotation.syncStatus, tr).label}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveAnnotation(null)}
+                title={tr("关闭", "Close")}
                 className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
               >
                 <X className="h-3.5 w-3.5" />
@@ -2109,19 +2180,21 @@ export function PdfReaderPane({
 
             {activeAnnotation.text && (
               <blockquote className="mt-3 max-h-32 overflow-y-auto rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                “{activeAnnotation.text}”
+                {tr("“{text}”", '"{text}"', { text: activeAnnotation.text })}
               </blockquote>
             )}
 
             {/* Color picker */}
             <div className="mt-3 flex items-center justify-between">
-              <span className="text-[11px] text-[var(--text-muted)]">高亮颜色</span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {tr("高亮颜色", "Highlight Color")}
+              </span>
               <div className="flex items-center gap-1.5">
                 {ZOTERO_COLORS.map((c) => (
                   <button
                     key={c.hex}
                     type="button"
-                    title={c.name}
+                    title={tr(c.zh, c.en)}
                     onClick={() => setEditingColor(c.hex)}
                     className={`h-4 w-4 rounded-full transition-transform hover:scale-110 ${
                       editingColor.toLowerCase() === c.hex.toLowerCase()
@@ -2135,12 +2208,14 @@ export function PdfReaderPane({
             </div>
 
             <div className="mt-3">
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">批注备注</label>
+              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                {tr("批注备注", "Comment")}
+              </label>
               <textarea
                 rows={3}
                 value={editingComment}
                 onChange={(e) => setEditingComment(e.target.value)}
-                placeholder="输入备注..."
+                placeholder={tr("输入备注...", "Add a comment...")}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
             </div>
@@ -2161,7 +2236,7 @@ export function PdfReaderPane({
                     className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <MessageSquarePlus className="h-3.5 w-3.5" />
-                    问 AI
+                    {tr("问 AI", "Ask AI")}
                   </button>
                 )}
                 <button
@@ -2175,7 +2250,7 @@ export function PdfReaderPane({
                   ) : (
                     <Trash2 className="h-3.5 w-3.5" />
                   )}
-                  删除高亮
+                  {tr("删除高亮", "Delete Highlight")}
                 </button>
               </div>
               <button
@@ -2189,7 +2264,7 @@ export function PdfReaderPane({
                 ) : (
                   <Check className="h-3 w-3" />
                 )}
-                保存
+                {tr("保存", "Save")}
               </button>
             </div>
           </>
@@ -2234,6 +2309,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   registerViewport,
   onSelectAnnotation,
 }: PdfPageCanvasProps) {
+  const { tr } = useI18n();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -2492,7 +2568,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
               <button
                 key={`pin-${ann.key}`}
                 type="button"
-                title={ann.comment || ann.text || "查看批注"}
+                title={ann.comment || ann.text || tr("查看批注", "View annotation")}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectAnnotation(ann);
@@ -2500,7 +2576,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
                 style={{ top: `${top}px`, backgroundColor: ann.color || "#ffd400" }}
                 className="pointer-events-auto absolute right-0 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-slate-900 shadow ring-1 ring-black/20 transition-transform hover:scale-115"
               >
-                {ann.comment ? "评" : "•"}
+                {ann.comment ? tr("评", "C") : "•"}
               </button>
             );
           })}

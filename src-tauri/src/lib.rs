@@ -50,6 +50,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             health_check,
             tray::app_quit,
+            tray::tray_set_language,
             // Dashboard & Settings (4)
             core_commands::dashboard::dashboard_get_overview,
             core_commands::settings::settings_get_all,

@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.1-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.1)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.1)
+[![Release](https://img.shields.io/badge/release-v1.5.2-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.2)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.2)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -50,12 +50,13 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.5.1)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.1) 下载最新 Windows 安装包：
+前往 [GitHub Releases (v1.5.2)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.2) 下载最新 Windows 安装包：
 
-- `Orion Studio_1.5.1_x64-setup.exe`（NSIS 安装程序，当前用户安装无需管理员权限，支持简体中文 / English）
+- `Orion Studio_1.5.2_x64-setup.exe`（NSIS 安装程序，当前用户安装无需管理员权限，支持简体中文 / English）
 
 ## 配置说明
 
+- **界面语言**：首次启动自动根据操作系统语言选择简体中文或 English，支持在「设置」与系统托盘菜单中即时无刷新切换（跟随系统 / 简体中文 / English）。
 - **Zotero 数据目录**：首次启动会自动解析 Zotero 配置目录中的 `prefs.js` 定位本地库；如需自定义目录或启用 Web API v3，可在「设置」页面修改。
 - **AI 引擎（可选，双模式）**：
   - **自定义 OpenAI 兼容 API**：支持 OpenAI、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。

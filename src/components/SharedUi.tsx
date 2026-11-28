@@ -6,6 +6,7 @@ import { AlertTriangle, Loader2, X } from "lucide-react";
 import type { NavTab } from "../types/orion";
 import { openExternalUrl } from "../lib/tauri";
 import { useTheme, type ResolvedTheme } from "./ThemeContext";
+import { useI18n } from "./I18nContext";
 import { SpringModal } from "./Motion";
 
 // ============================================================
@@ -85,7 +86,9 @@ export function getErrorMessage(err: unknown): string {
   try {
     return JSON.stringify(err);
   } catch {
-    return "发生未知错误";
+    return typeof document !== "undefined" && document.documentElement.lang === "en"
+      ? "An unknown error occurred"
+      : "发生未知错误";
   }
 }
 
@@ -217,6 +220,7 @@ export function Modal({
   size = "md",
   closeOnBackdrop = true,
 }: ModalProps) {
+  const { tr } = useI18n();
   return (
     <SpringModal
       open={open}
@@ -256,7 +260,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             className="orion-btn-ghost -mr-1 -mt-1 p-1.5"
-            aria-label="关闭窗口"
+            aria-label={tr("关闭窗口", "Close dialog")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -301,11 +305,15 @@ export function ConfirmDialog({
   onConfirm,
   title,
   description,
-  confirmText = "确认",
-  cancelText = "取消",
+  confirmText,
+  cancelText,
   danger = true,
   loading = false,
 }: ConfirmDialogProps) {
+  const { tr } = useI18n();
+  const resolvedConfirmText = confirmText ?? tr("确认", "Confirm");
+  const resolvedCancelText = cancelText ?? tr("取消", "Cancel");
+
   return (
     <Modal
       open={open}
@@ -325,7 +333,7 @@ export function ConfirmDialog({
             onClick={onClose}
             disabled={loading}
           >
-            {cancelText}
+            {resolvedCancelText}
           </button>
           <button
             type="button"
@@ -337,7 +345,7 @@ export function ConfirmDialog({
             disabled={loading}
           >
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {confirmText}
+            {resolvedConfirmText}
           </button>
         </>
       }

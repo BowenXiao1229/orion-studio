@@ -34,6 +34,7 @@ fn normalize_setting_key(raw: &str) -> &str {
         "customApiModel" => "custom_api_model",
         "customApiSavedModels" | "customApiSavedModelsJson" => "custom_api_saved_models_json",
         "navOrder" | "nav_order" => "nav_order",
+        "language" => "language",
         other => other,
     }
 }
@@ -131,6 +132,11 @@ pub fn settings_update_inner(
                 _ => "codex_cli",
             };
             db::set_setting(conn, key, mode)?;
+            continue;
+        }
+        if key == "language" {
+            let normalized = db::normalize_language_pref(&value);
+            db::set_setting(conn, key, normalized)?;
             continue;
         }
         db::set_setting(conn, key, value.trim())?;
@@ -271,5 +277,42 @@ mod tests {
         assert_eq!(res.events_updated, 1);
         assert_eq!(res.logs_updated, 1);
         assert_eq!(res.daily_notes_updated, 1);
+    }
+
+    #[test]
+    fn test_language_setting_validation_and_normalization() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let initial = db::load_app_settings(&conn).unwrap();
+        assert_eq!(initial.language, "auto");
+
+        // Keep unrelated settings intact when updating language
+        let mut seed_updates = HashMap::new();
+        seed_updates.insert("theme".into(), "light".into());
+        seed_updates.insert("userName".into(), "Dr. Orion".into());
+        let seeded = settings_update_inner(&conn, seed_updates).unwrap();
+        assert_eq!(seeded.theme, "light");
+        assert_eq!(seeded.user_name, "Dr. Orion");
+        assert_eq!(seeded.language, "auto");
+
+        for (raw, expected) in [
+            ("en", "en"),
+            ("en-US", "en"),
+            ("EN_gb", "en"),
+            ("zh", "zh-CN"),
+            ("zh-Hans", "zh-CN"),
+            ("zh-CN", "zh-CN"),
+            ("", "auto"),
+            ("auto", "auto"),
+            ("unsupported-lang", "auto"),
+        ] {
+            let mut updates = HashMap::new();
+            updates.insert("language".into(), raw.into());
+            let updated = settings_update_inner(&conn, updates).unwrap();
+            assert_eq!(updated.language, expected, "raw language value: {raw}");
+            assert_eq!(updated.theme, "light");
+            assert_eq!(updated.user_name, "Dr. Orion");
+        }
     }
 }

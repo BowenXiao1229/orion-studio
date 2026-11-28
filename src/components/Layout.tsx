@@ -11,6 +11,7 @@ import {
   GripVertical,
   Home,
   Keyboard,
+  Languages,
   Lightbulb,
   Minus,
   Moon,
@@ -28,6 +29,7 @@ import {
 import type { AiProviderStatus, NavTab } from "../types/orion";
 import { isTauriRuntime, openExternalUrl, settingsUpdate } from "../lib/tauri";
 import { useTheme } from "./ThemeContext";
+import { useI18n } from "./I18nContext";
 import { OrionLogo } from "./OrionLogo";
 import { Badge, cn } from "./SharedUi";
 import {
@@ -57,28 +59,28 @@ export const NAV_ORDER_STORAGE_KEY = "orion.nav.order.v1";
 
 interface NavItemConfig {
   id: PrimaryNavTab;
-  label: string;
-  shortLabel: string;
+  labelZh: string;
+  labelEn: string;
   icon: React.ComponentType<{ className?: string }>;
 }
 
 const PRIMARY_NAV_MAP: Record<PrimaryNavTab, NavItemConfig> = {
-  dashboard: { id: "dashboard", label: "总看板", shortLabel: "总看板", icon: Home },
-  scholars: { id: "scholars", label: "学者追踪", shortLabel: "学者追踪", icon: Radar },
-  ideas: { id: "ideas", label: "Idea 灵感", shortLabel: "Idea", icon: Lightbulb },
-  timeline: { id: "timeline", label: "时间轴", shortLabel: "时间轴", icon: CalendarRange },
-  zotero: { id: "zotero", label: "Zotero 伴读", shortLabel: "Zotero", icon: BookOpen },
-  lab: { id: "lab", label: "实验中心", shortLabel: "实验中心", icon: FlaskConical },
+  dashboard: { id: "dashboard", labelZh: "总看板", labelEn: "Dashboard", icon: Home },
+  scholars: { id: "scholars", labelZh: "学者追踪", labelEn: "Scholars", icon: Radar },
+  ideas: { id: "ideas", labelZh: "Idea 灵感", labelEn: "Ideas", icon: Lightbulb },
+  timeline: { id: "timeline", labelZh: "时间轴", labelEn: "Timeline", icon: CalendarRange },
+  zotero: { id: "zotero", labelZh: "Zotero 伴读", labelEn: "Zotero Reader", icon: BookOpen },
+  lab: { id: "lab", labelZh: "实验中心", labelEn: "Lab Center", icon: FlaskConical },
 };
 
-const TAB_LABELS: Record<NavTab, string> = {
-  dashboard: "总看板",
-  scholars: "学者追踪",
-  ideas: "Idea 灵感",
-  timeline: "时间轴",
-  zotero: "Zotero 伴读",
-  lab: "实验中心",
-  settings: "设置",
+const TAB_LABELS: Record<NavTab, readonly [string, string]> = {
+  dashboard: ["总看板", "Dashboard"],
+  scholars: ["学者追踪", "Scholars"],
+  ideas: ["Idea 灵感", "Ideas"],
+  timeline: ["时间轴", "Timeline"],
+  zotero: ["Zotero 伴读", "Zotero Reader"],
+  lab: ["实验中心", "Lab Center"],
+  settings: ["设置", "Settings"],
 };
 
 export function normalizeNavOrder(raw?: string[] | null): PrimaryNavTab[] {
@@ -139,12 +141,13 @@ export function Layout({
   children,
 }: LayoutProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { tr, locale, setLanguagePref } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [navOrder, setNavOrder] = useState<PrimaryNavTab[]>(() => loadCachedNavOrder());
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.1");
+  const [appVersion, setAppVersion] = useState("1.5.2");
 
   const dragGuardRef = useRef(false);
   const persistTimerRef = useRef<number | null>(null);
@@ -302,6 +305,11 @@ export function Layout({
     }
   };
 
+  const handleQuickToggleLanguage = () => {
+    void setLanguagePref(locale === "en" ? "zh-CN" : "en");
+    setOpenMenu(null);
+  };
+
   const isOrderCustom = useMemo(
     () => navOrder.some((id, idx) => DEFAULT_NAV_ORDER[idx] !== id),
     [navOrder],
@@ -312,7 +320,7 @@ export function Layout({
   const resolvedModel = activeModel?.trim() || aiStatus?.activeModel || "";
   const aiReady = Boolean(aiStatus?.ready);
   const aiProviderLabel =
-    aiStatus?.activeProvider === "custom_api" ? "自定义 API" : "Codex";
+    aiStatus?.activeProvider === "custom_api" ? tr("自定义 API", "Custom API") : "Codex";
 
   return (
     <div
@@ -400,7 +408,8 @@ export function Layout({
                       color={aiReady ? "var(--emerald)" : "var(--amber)"}
                     />
                     <span className="truncate" style={{ color: "var(--text-primary)" }}>
-                      {resolvedModel || (aiReady ? "已就绪" : "待配置")}
+                      {resolvedModel ||
+                        (aiReady ? tr("已就绪", "Ready") : tr("待配置", "Not configured"))}
                     </span>
                   </span>
                 </div>
@@ -410,17 +419,23 @@ export function Layout({
                     className="tabular-nums text-[11px]"
                     style={{ color: "var(--text-primary)" }}
                   >
-                    {typeof zoteroTotalItems === "number" ? `${zoteroTotalItems} 篇` : "本地"}
-                    {pendingWritesCount > 0 ? ` · ${pendingWritesCount} 待回写` : ""}
+                    {typeof zoteroTotalItems === "number"
+                      ? tr("{count} 篇", "{count} items", { count: zoteroTotalItems })
+                      : tr("本地", "Local")}
+                    {pendingWritesCount > 0
+                      ? tr(" · {count} 待回写", " · {count} queued", { count: pendingWritesCount })
+                      : ""}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span style={{ color: "var(--text-muted)" }}>研究线</span>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {tr("研究线", "Research Lines")}
+                  </span>
                   <span
                     className="tabular-nums text-[11px]"
                     style={{ color: "var(--text-primary)" }}
                   >
-                    {researchLineCount} 条
+                    {tr("{count} 条", "{count}", { count: researchLineCount })}
                   </span>
                 </div>
               </div>
@@ -436,7 +451,7 @@ export function Layout({
                 >
                   <span className="inline-flex items-center gap-2">
                     <Compass className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                    管理研究线
+                    {tr("管理研究线", "Manage Research Lines")}
                   </span>
                   <span className="tabular-nums text-[11px] opacity-70">{researchLineCount}</span>
                 </button>
@@ -453,7 +468,22 @@ export function Layout({
                   ) : (
                     <Moon className="h-3.5 w-3.5" />
                   )}
-                  {resolvedTheme === "dark" ? "切换浅色外观" : "切换深色外观"}
+                  {resolvedTheme === "dark"
+                    ? tr("切换浅色外观", "Switch to Light Mode")
+                    : tr("切换深色外观", "Switch to Dark Mode")}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleQuickToggleLanguage}
+                  className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Languages className="h-3.5 w-3.5" />
+                    {tr("界面语言", "Language")}
+                  </span>
+                  <span className="text-[11px] opacity-70">
+                    {locale === "en" ? "English → 简体中文" : "简体中文 → EN"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -464,7 +494,7 @@ export function Layout({
                   className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
                 >
                   <Wand2 className="h-3.5 w-3.5" />
-                  重新运行初始引导
+                  {tr("重新运行初始引导", "Re-run Setup Wizard")}
                 </button>
                 <button
                   type="button"
@@ -475,7 +505,7 @@ export function Layout({
                   className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  GitHub 项目主页
+                  {tr("GitHub 项目主页", "GitHub Repository")}
                 </button>
               </div>
 
@@ -488,7 +518,7 @@ export function Layout({
               >
                 <span className="inline-flex items-center gap-1">
                   <Keyboard className="h-3 w-3" />
-                  Ctrl+I 快记 Idea
+                  {tr("Ctrl+I 快记 Idea", "Ctrl+I Quick Idea")}
                 </span>
                 <span className="font-mono">Tauri v2 · SQLite</span>
               </div>
@@ -500,7 +530,7 @@ export function Layout({
             type="button"
             data-no-ripple="true"
             onClick={() => setExpanded((v) => !v)}
-            title={expanded ? "收起侧栏" : "展开侧栏"}
+            title={expanded ? tr("收起侧栏", "Collapse sidebar") : tr("展开侧栏", "Expand sidebar")}
             className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -524,12 +554,12 @@ export function Layout({
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
               )}
             >
-              视图
+              {tr("视图", "View")}
             </button>
             <MotionPopover
               open={openMenu === "view"}
               origin="top"
-              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-44 rounded-xl p-1.5"
+              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-52 rounded-xl p-1.5"
             >
               <button
                 type="button"
@@ -539,7 +569,7 @@ export function Layout({
                 }}
                 className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
               >
-                {expanded ? "收起左侧栏" : "展开左侧栏"}
+                {expanded ? tr("收起左侧栏", "Collapse Sidebar") : tr("展开左侧栏", "Expand Sidebar")}
               </button>
               <button
                 type="button"
@@ -549,7 +579,15 @@ export function Layout({
                 }}
                 className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
               >
-                {resolvedTheme === "dark" ? "浅色外观" : "深色外观"}
+                {resolvedTheme === "dark" ? tr("浅色外观", "Light Mode") : tr("深色外观", "Dark Mode")}
+              </button>
+              <button
+                type="button"
+                onClick={handleQuickToggleLanguage}
+                className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
+              >
+                <span>{tr("语言：简体中文", "Language: English")}</span>
+                <span className="text-[11px] opacity-65">{locale === "en" ? "简体中文" : "EN"}</span>
               </button>
               <button
                 type="button"
@@ -559,7 +597,7 @@ export function Layout({
                 }}
                 className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
               >
-                研究线管理
+                {tr("研究线管理", "Research Lines")}
               </button>
               {isOrderCustom && (
                 <button
@@ -568,7 +606,7 @@ export function Layout({
                   className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  重置导航顺序
+                  {tr("重置导航顺序", "Reset Navigation Order")}
                 </button>
               )}
             </MotionPopover>
@@ -587,33 +625,33 @@ export function Layout({
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
               )}
             >
-              窗口
+              {tr("窗口", "Window")}
             </button>
             <MotionPopover
               open={openMenu === "window"}
               origin="top"
-              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-36 rounded-xl p-1.5"
+              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-40 rounded-xl p-1.5"
             >
               <button
                 type="button"
                 onClick={handleWinMinimize}
                 className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
               >
-                最小化
+                {tr("最小化", "Minimize")}
               </button>
               <button
                 type="button"
                 onClick={handleWinToggleMaximize}
                 className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
               >
-                {isMaximized ? "还原窗口" : "最大化"}
+                {isMaximized ? tr("还原窗口", "Restore Window") : tr("最大化", "Maximize")}
               </button>
               <button
                 type="button"
                 onClick={handleWinClose}
                 className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
               >
-                关闭窗口
+                {tr("关闭窗口", "Close Window")}
               </button>
             </MotionPopover>
           </div>
@@ -629,7 +667,7 @@ export function Layout({
             className="truncate text-[11.5px] font-medium"
             style={{ color: "var(--text-muted)" }}
           >
-            {TAB_LABELS[activeTab]}
+            {tr(TAB_LABELS[activeTab][0], TAB_LABELS[activeTab][1])}
           </span>
         </div>
 
@@ -668,7 +706,8 @@ export function Layout({
             type="button"
             data-no-ripple="true"
             onClick={handleWinMinimize}
-            aria-label="最小化"
+            aria-label={tr("最小化", "Minimize")}
+            title={tr("最小化", "Minimize")}
             className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -679,7 +718,8 @@ export function Layout({
             type="button"
             data-no-ripple="true"
             onClick={handleWinToggleMaximize}
-            aria-label={isMaximized ? "还原" : "最大化"}
+            aria-label={isMaximized ? tr("还原", "Restore") : tr("最大化", "Maximize")}
+            title={isMaximized ? tr("还原", "Restore") : tr("最大化", "Maximize")}
             className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -701,7 +741,8 @@ export function Layout({
             type="button"
             data-no-ripple="true"
             onClick={handleWinClose}
-            aria-label="关闭"
+            aria-label={tr("关闭", "Close")}
+            title={tr("关闭", "Close")}
             className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[#e81123] hover:text-white"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -714,7 +755,7 @@ export function Layout({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <motion.aside
           initial={false}
-          animate={{ width: expanded ? 196 : 56 }}
+          animate={{ width: expanded ? 204 : 56 }}
           transition={SPRING_DRAWER}
           className="no-print relative z-20 flex h-full shrink-0 flex-col justify-between select-none"
           style={{
@@ -723,7 +764,7 @@ export function Layout({
           }}
         >
           {/* Draggable Primary Navigation Items (Req 2) */}
-          <nav className="flex flex-col px-2 py-2.5" aria-label="主导航">
+          <nav className="flex flex-col px-2 py-2.5" aria-label={tr("主导航", "Primary navigation")}>
             <Reorder.Group
               as="div"
               axis="y"
@@ -735,6 +776,7 @@ export function Layout({
                 const item = PRIMARY_NAV_MAP[navId];
                 if (!item) return null;
                 const Icon = item.icon;
+                const label = tr(item.labelZh, item.labelEn);
                 const active = activeTab === item.id;
                 const showPendingDot = item.id === "zotero" && pendingWritesCount > 0;
                 const isDragging = draggingId === item.id;
@@ -773,7 +815,11 @@ export function Layout({
                         if (dragGuardRef.current) return;
                         onSelectTab(item.id);
                       }}
-                      title={expanded ? "拖动可调整顺序" : `${item.label}（拖动可排序）`}
+                      title={
+                        expanded
+                          ? tr("拖动可调整顺序", "Drag to reorder")
+                          : tr("{label}（拖动可排序）", "{label} (drag to reorder)", { label })
+                      }
                       className={cn(
                         "orion-nav-item group relative flex h-10 w-full items-center rounded-lg transition-colors",
                         expanded ? "gap-2.5 px-2.5" : "justify-center px-0",
@@ -806,14 +852,16 @@ export function Layout({
                           <span
                             className="absolute -top-1 -right-1 h-2 w-2 rounded-full"
                             style={{ backgroundColor: "var(--amber)" }}
-                            title={`${pendingWritesCount} 条待同步回写`}
+                            title={tr("{count} 条待同步回写", "{count} pending Zotero writes", {
+                              count: pendingWritesCount,
+                            })}
                           />
                         )}
                       </span>
 
                       {expanded ? (
                         <span className="relative z-10 flex min-w-0 flex-1 items-center justify-between gap-1 text-[13px] font-medium">
-                          <span className="truncate">{item.label}</span>
+                          <span className="truncate">{label}</span>
                           <span className="flex shrink-0 items-center gap-1">
                             {showPendingDot && (
                               <span
@@ -846,7 +894,7 @@ export function Layout({
                               border: "1px solid var(--border-strong)",
                             }}
                           >
-                            {item.label}
+                            {label}
                             {showPendingDot ? ` (${pendingWritesCount})` : ""}
                           </span>
                         )
@@ -868,7 +916,7 @@ export function Layout({
               type="button"
               data-orion-nav="true"
               onClick={onOpenResearchLines}
-              title={expanded ? undefined : "研究线管理"}
+              title={expanded ? undefined : tr("研究线管理", "Research Lines")}
               className={cn(
                 "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
@@ -878,7 +926,7 @@ export function Layout({
               <Compass className="h-[17px] w-[17px] shrink-0" />
               {expanded ? (
                 <span className="flex flex-1 items-center justify-between text-[12.5px] font-medium">
-                  <span>研究线</span>
+                  <span className="truncate">{tr("研究线", "Research Lines")}</span>
                   <span
                     className="tabular-nums rounded-md px-1.5 py-0.5 text-[10.5px]"
                     style={{
@@ -898,7 +946,9 @@ export function Layout({
                     border: "1px solid var(--border-strong)",
                   }}
                 >
-                  研究线 ({researchLineCount})
+                  {tr("研究线 ({count})", "Research Lines ({count})", {
+                    count: researchLineCount,
+                  })}
                 </span>
               )}
             </button>
@@ -908,7 +958,7 @@ export function Layout({
               type="button"
               data-orion-nav="true"
               onClick={onOpenQuickIdea}
-              title={expanded ? undefined : "快速记 Idea (Ctrl+I)"}
+              title={expanded ? undefined : tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")}
               className={cn(
                 "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
@@ -918,7 +968,7 @@ export function Layout({
               <Plus className="h-[18px] w-[18px] shrink-0" />
               {expanded ? (
                 <span className="flex flex-1 items-center justify-between text-[12.5px] font-medium">
-                  <span>快速记 Idea</span>
+                  <span className="truncate">{tr("快速记 Idea", "Quick Idea")}</span>
                   <kbd
                     className="rounded border px-1 py-0.5 font-mono text-[10px]"
                     style={{
@@ -938,7 +988,7 @@ export function Layout({
                     border: "1px solid var(--border-strong)",
                   }}
                 >
-                  快速记 Idea (Ctrl+I)
+                  {tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")}
                 </span>
               )}
             </button>
@@ -952,8 +1002,8 @@ export function Layout({
                 expanded
                   ? undefined
                   : resolvedTheme === "dark"
-                    ? "切换浅色"
-                    : "切换深色"
+                    ? tr("切换浅色", "Switch to Light")
+                    : tr("切换深色", "Switch to Dark")
               }
               className={cn(
                 "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
@@ -990,7 +1040,9 @@ export function Layout({
               </span>
               {expanded ? (
                 <span className="truncate text-[12.5px] font-medium">
-                  {resolvedTheme === "dark" ? "浅色模式" : "深色模式"}
+                  {resolvedTheme === "dark"
+                    ? tr("浅色模式", "Light Mode")
+                    : tr("深色模式", "Dark Mode")}
                 </span>
               ) : (
                 <span
@@ -1001,7 +1053,9 @@ export function Layout({
                     border: "1px solid var(--border-strong)",
                   }}
                 >
-                  {resolvedTheme === "dark" ? "切换浅色" : "切换深色"}
+                  {resolvedTheme === "dark"
+                    ? tr("切换浅色", "Switch to Light")
+                    : tr("切换深色", "Switch to Dark")}
                 </span>
               )}
             </button>
@@ -1011,7 +1065,7 @@ export function Layout({
               type="button"
               data-orion-nav="true"
               onClick={() => onSelectTab("settings")}
-              title={expanded ? undefined : "设置"}
+              title={expanded ? undefined : tr("设置", "Settings")}
               className={cn(
                 "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
@@ -1047,7 +1101,9 @@ export function Layout({
                 )}
               </span>
               {expanded ? (
-                <span className="relative z-10 truncate text-[12.5px] font-medium">设置</span>
+                <span className="relative z-10 truncate text-[12.5px] font-medium">
+                  {tr("设置", "Settings")}
+                </span>
               ) : (
                 <span
                   className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap shadow-lg"
@@ -1057,7 +1113,7 @@ export function Layout({
                     border: "1px solid var(--border-strong)",
                   }}
                 >
-                  设置
+                  {tr("设置", "Settings")}
                 </span>
               )}
             </button>

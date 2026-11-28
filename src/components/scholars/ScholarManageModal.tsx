@@ -39,6 +39,7 @@ import {
   topicUpsert,
 } from "../../lib/tauri";
 import { AiModelSelector } from "../AiModelSelector";
+import { useI18n } from "../I18nContext";
 import { ActivePill, AnimatedNumber, MotionCollapse, SpringModal } from "../Motion";
 import { ScholarAvatar } from "./ScholarAvatar";
 import { formatNumberCompact } from "./useOrionTheme";
@@ -76,10 +77,16 @@ const EMPTY_SCHOLAR: ScholarInput = {
 
 const TOPIC_COLORS = ["#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#eab308"];
 
-const AI_EXAMPLE_QUERIES = [
+const AI_EXAMPLE_QUERIES_ZH = [
   "清华大学 人工智能 朱军",
   "UC Berkeley CRISPR Jennifer Doudna",
   "NYU 深度学习 Yann LeCun",
+];
+
+const AI_EXAMPLE_QUERIES_EN = [
+  "Tsinghua University AI Jun Zhu",
+  "UC Berkeley CRISPR Jennifer Doudna",
+  "NYU Deep Learning Yann LeCun",
 ];
 
 const SOURCE_META: Record<string, { label: string; className: string }> = {
@@ -129,6 +136,8 @@ export function ScholarManageModal({
   initialSearchMode = "ai",
   onAvatarUpdated,
 }: ScholarManageModalProps) {
+  const { isEn, tr } = useI18n();
+  const aiExampleQueries = isEn ? AI_EXAMPLE_QUERIES_EN : AI_EXAMPLE_QUERIES_ZH;
   const [tab, setTab] = useState<"scholars" | "topics">("scholars");
   const [searchMode, setSearchMode] = useState<SearchMode>(initialSearchMode);
 
@@ -235,7 +244,7 @@ export function ScholarManageModal({
               forceRefresh: false,
             }),
             18_000,
-            "头像匹配超时",
+            tr("头像匹配超时", "Avatar lookup timed out"),
           );
           if (searchRunRef.current !== runId) return;
           if (res.resolved && res.avatarPath) {
@@ -260,7 +269,7 @@ export function ScholarManageModal({
     if (!q) return;
     if (queryOverride !== undefined) setAiQuery(q);
     if (!isTauriRuntime()) {
-      setAiError("需在桌面端运行");
+      setAiError(tr("需在桌面端运行", "Requires desktop app"));
       return;
     }
 
@@ -277,7 +286,12 @@ export function ScholarManageModal({
       if (searchRunRef.current !== runId) return;
       setAiResponse(res);
       if (res.candidates.length === 0) {
-        setAiError("未匹配到学者，可补充机构或英文姓名重试。");
+        setAiError(
+          tr(
+            "未匹配到学者，可补充机构或英文姓名重试。",
+            "No matching scholars found. Try adding an affiliation or full name.",
+          ),
+        );
       } else {
         void resolveCandidateAvatarsInBg(res.candidates, runId);
       }
@@ -313,7 +327,12 @@ export function ScholarManageModal({
       if (searchRunRef.current !== runId) return;
       setSearchResults(list);
       if (list.length === 0) {
-        setSearchError("未匹配到学者，可切换来源或尝试「AI 自然语言」检索。");
+        setSearchError(
+          tr(
+            "未匹配到学者，可切换来源或尝试「AI 自然语言」检索。",
+            "No scholars found. Try switching sources or using AI Natural Language search.",
+          ),
+        );
       } else {
         void resolveCandidateAvatarsInBg(list, runId);
       }
@@ -467,7 +486,7 @@ export function ScholarManageModal({
   async function handleResolveFormAvatar() {
     const name = form.name.trim();
     if (!name) {
-      setAvatarNote("请先填写学者姓名");
+      setAvatarNote(tr("请先填写学者姓名", "Enter scholar name first"));
       return;
     }
     if (!isTauriRuntime()) return;
@@ -488,7 +507,7 @@ export function ScholarManageModal({
           forceRefresh: true,
         }),
         38_000,
-        "头像匹配超时，已恢复字母头像",
+        tr("头像匹配超时，已恢复字母头像", "Avatar lookup timed out; reverted to initials"),
       );
       setAvatarCandidates(res.candidates.slice(0, 4));
       if (res.resolved && res.avatarPath) {
@@ -496,8 +515,11 @@ export function ScholarManageModal({
         setFormAvatarBust((v) => v + 1);
         setAvatarNote(
           res.candidates.length > 1
-            ? `已匹配 (${res.source}) · 共 ${Math.min(4, res.candidates.length)} 个候选`
-            : `已匹配 (${res.source})`,
+            ? tr("已匹配 ({source}) · 共 {count} 个候选", "Matched ({source}) · {count} candidates", {
+                source: res.source,
+                count: Math.min(4, res.candidates.length),
+              })
+            : tr("已匹配 ({source})", "Matched ({source})", { source: res.source }),
         );
         if (form.id) {
           onAvatarUpdated?.(form.id);
@@ -510,7 +532,9 @@ export function ScholarManageModal({
           onAvatarUpdated?.(form.id);
           await onChanged();
         }
-        setAvatarNote(res.message || "未找到可信匹配照片，已使用字母头像");
+        setAvatarNote(
+          res.message || tr("未找到可信匹配照片，已使用字母头像", "No reliable portrait found; using initials"),
+        );
       }
     } catch (err) {
       setAvatarNote(err instanceof Error ? err.message : String(err));
@@ -532,7 +556,7 @@ export function ScholarManageModal({
         });
         setForm((prev) => ({ ...prev, avatarUrl: updated.avatarUrl }));
         setFormAvatarBust((v) => v + 1);
-        setAvatarNote("头像已更新");
+        setAvatarNote(tr("头像已更新", "Avatar updated"));
         onAvatarUpdated?.(form.id);
         await onChanged();
       } catch (err) {
@@ -543,7 +567,7 @@ export function ScholarManageModal({
     } else {
       setForm((prev) => ({ ...prev, avatarUrl: trimmed }));
       setFormAvatarBust((v) => v + 1);
-      setAvatarNote("已选定，保存学者后生效");
+      setAvatarNote(tr("已选定，保存学者后生效", "Selected; will apply when saved"));
     }
   }
 
@@ -562,7 +586,7 @@ export function ScholarManageModal({
         await scholarSetAvatar({ scholarId: form.id, avatarSource: "" });
         setForm((prev) => ({ ...prev, avatarUrl: "" }));
         setFormAvatarBust((v) => v + 1);
-        setAvatarNote("已清除头像，恢复字母头像");
+        setAvatarNote(tr("已清除头像，恢复字母头像", "Avatar cleared; reverted to initials"));
         onAvatarUpdated?.(form.id);
         await onChanged();
       } catch (err) {
@@ -572,14 +596,14 @@ export function ScholarManageModal({
       }
     } else {
       setForm((prev) => ({ ...prev, avatarUrl: "" }));
-      setAvatarNote("已清除头像，恢复字母头像");
+      setAvatarNote(tr("已清除头像，恢复字母头像", "Avatar cleared; reverted to initials"));
     }
   }
 
   async function handleSaveScholar(e: React.FormEvent) {
     e.preventDefault();
     if (!form.name.trim()) {
-      setFormError("请输入学者姓名");
+      setFormError(tr("请输入学者姓名", "Enter scholar name"));
       return;
     }
     setSavingScholar(true);
@@ -696,7 +720,7 @@ export function ScholarManageModal({
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
         <div className="flex items-center gap-3">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
-            学者与主题管理
+            {tr("学者与主题管理", "Manage Scholars & Topics")}
           </h2>
           <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
             <button
@@ -716,7 +740,7 @@ export function ScholarManageModal({
                 />
               )}
               <span className="relative z-10">
-                学者名单 (<AnimatedNumber value={scholars.length} />)
+                {tr("学者名单", "Scholars")} (<AnimatedNumber value={scholars.length} />)
               </span>
             </button>
             <button
@@ -736,7 +760,7 @@ export function ScholarManageModal({
                 />
               )}
               <span className="relative z-10">
-                研究主题 (<AnimatedNumber value={topics.length} />)
+                {tr("研究主题", "Topics")} (<AnimatedNumber value={topics.length} />)
               </span>
             </button>
           </div>
@@ -762,8 +786,8 @@ export function ScholarManageModal({
                   <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
                     {(
                       [
-                        { id: "ai" as SearchMode, label: "AI 自然语言", icon: Sparkles },
-                        { id: "standard" as SearchMode, label: "标准检索", icon: Search },
+                        { id: "ai" as SearchMode, label: tr("AI 自然语言", "AI Natural Language"), icon: Sparkles },
+                        { id: "standard" as SearchMode, label: tr("标准检索", "Standard Search"), icon: Search },
                       ] as const
                     ).map((mode) => {
                       const active = searchMode === mode.id;
@@ -800,13 +824,13 @@ export function ScholarManageModal({
                       value={aiModel}
                       onChange={setAiModel}
                       disabled={aiLoading}
-                      placeholder="默认模型"
+                      placeholder={tr("默认模型", "Default model")}
                     />
                   ) : (
                     <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
                       {(
                         [
-                          { id: "all" as SearchSourceFilter, label: "全部" },
+                          { id: "all" as SearchSourceFilter, label: tr("全部", "All") },
                           { id: "pubmed" as SearchSourceFilter, label: "PubMed" },
                           { id: "openalex" as SearchSourceFilter, label: "OpenAlex" },
                         ] as const
@@ -854,7 +878,10 @@ export function ScholarManageModal({
                               void handleAiSearch();
                             }
                           }}
-                          placeholder="如：清华大学 人工智能 朱军 / Stanford CRISPR Jennifer"
+                          placeholder={tr(
+                            "如：清华大学 人工智能 朱军 / Stanford CRISPR Jennifer",
+                            "e.g., UC Berkeley CRISPR Jennifer Doudna / NYU Deep Learning Yann LeCun",
+                          )}
                           className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                         />
                       </div>
@@ -870,13 +897,13 @@ export function ScholarManageModal({
                         ) : (
                           <Search className="h-3.5 w-3.5" />
                         )}
-                        {aiLoading ? "检索中" : "检索"}
+                        {aiLoading ? tr("检索中", "Searching") : tr("检索", "Search")}
                       </button>
                     </div>
 
                     {/* Quick Example Chips */}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {AI_EXAMPLE_QUERIES.map((example) => (
+                      {aiExampleQueries.map((example) => (
                         <button
                           key={example}
                           type="button"
@@ -919,7 +946,7 @@ export function ScholarManageModal({
 
                     {aiResponse && aiResponse.warnings.length > 0 && (
                       <p className="text-[11px] text-[var(--amber,#f59e0b)]">
-                        {aiResponse.warnings.join("；")}
+                        {aiResponse.warnings.join(isEn ? "; " : "；")}
                       </p>
                     )}
 
@@ -942,7 +969,10 @@ export function ScholarManageModal({
                               void handleSearchAuthors();
                             }
                           }}
-                          placeholder="姓名 / ORCID，如 Jennifer Doudna / Yann LeCun"
+                          placeholder={tr(
+                            "姓名 / ORCID，如 Jennifer Doudna / Yann LeCun",
+                            "Name / ORCID, e.g. Jennifer Doudna / Yann LeCun",
+                          )}
                           className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                         />
                       </div>
@@ -958,7 +988,7 @@ export function ScholarManageModal({
                               void handleSearchAuthors();
                             }
                           }}
-                          placeholder="机构/院校（可选）"
+                          placeholder={tr("机构/院校（可选）", "Institution / University (optional)")}
                           className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                         />
                       </div>
@@ -974,7 +1004,7 @@ export function ScholarManageModal({
                         ) : (
                           <Search className="h-3.5 w-3.5" />
                         )}
-                        搜索
+                        {tr("搜索", "Search")}
                       </button>
                     </div>
                     {searchError && (
@@ -1036,7 +1066,7 @@ export function ScholarManageModal({
                                 )}
                               </div>
                               <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                                {cand.affiliation || "未知机构"}
+                                {cand.affiliation || tr("未知机构", "Unknown affiliation")}
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                                 {cand.orcid && <span>ORCID: {cand.orcid}</span>}
@@ -1051,11 +1081,17 @@ export function ScholarManageModal({
 
                             <div className="shrink-0 text-right text-[11px] tabular-nums text-[var(--text-secondary)]">
                               {cand.citationsCount > 0 ? (
-                                <div>被引 {formatNumberCompact(cand.citationsCount)}</div>
+                                <div>
+                                  {tr("被引 {n}", "{n} cites", {
+                                    n: formatNumberCompact(cand.citationsCount),
+                                  })}
+                                </div>
                               ) : null}
                               <div className="text-[var(--text-muted)]">
                                 {!isPubmedOnly && cand.hIndex > 0 ? `h=${cand.hIndex} · ` : ""}
-                                {cand.worksCount > 0 ? `${cand.worksCount} 篇` : "学者"}
+                                {cand.worksCount > 0
+                                  ? tr("{n} 篇", "{n} works", { n: cand.worksCount })
+                                  : tr("学者", "Scholar")}
                               </div>
                             </div>
                           </div>
@@ -1094,7 +1130,7 @@ export function ScholarManageModal({
                               onClick={() => applyCandidate(cand, key)}
                               className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                             >
-                              填入表单
+                              {tr("填入表单", "Fill Form")}
                             </button>
                             <button
                               type="button"
@@ -1113,7 +1149,7 @@ export function ScholarManageModal({
                               ) : (
                                 <Plus className="h-3 w-3" />
                               )}
-                              {tracked ? "已追踪" : "直接追踪"}
+                              {tracked ? tr("已追踪", "Tracked") : tr("直接追踪", "Track")}
                             </button>
                           </div>
                         </div>
@@ -1131,7 +1167,7 @@ export function ScholarManageModal({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                     <UserPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    {form.id ? "编辑学者" : "新增追踪学者"}
+                    {form.id ? tr("编辑学者", "Edit Scholar") : tr("新增追踪学者", "Add Tracked Scholar")}
                   </span>
                   {form.id && (
                     <button
@@ -1139,7 +1175,7 @@ export function ScholarManageModal({
                       onClick={resetScholarForm}
                       className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     >
-                      切换为新增
+                      {tr("切换为新增", "Switch to New")}
                     </button>
                   )}
                 </div>
@@ -1147,7 +1183,7 @@ export function ScholarManageModal({
                 {/* Avatar Preview & Controls Row */}
                 <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
                   <ScholarAvatar
-                    name={form.name || "学者"}
+                    name={form.name || tr("学者", "Scholar")}
                     avatarUrl={form.avatarUrl}
                     cacheBust={formAvatarBust}
                     loading={resolvingFormAvatar}
@@ -1166,7 +1202,7 @@ export function ScholarManageModal({
                         ) : (
                           <Camera className="h-3 w-3" />
                         )}
-                        匹配真人头像
+                        {tr("匹配真人头像", "Match Portrait")}
                       </button>
                       <button
                         type="button"
@@ -1175,7 +1211,7 @@ export function ScholarManageModal({
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       >
                         <ImageIcon className="h-3 w-3" />
-                        本地图片
+                        {tr("本地图片", "Local Image")}
                       </button>
                       <button
                         type="button"
@@ -1183,7 +1219,7 @@ export function ScholarManageModal({
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       >
                         <Link2 className="h-3 w-3" />
-                        图片链接
+                        {tr("图片链接", "Image URL")}
                       </button>
                       {form.avatarUrl && (
                         <button
@@ -1193,7 +1229,7 @@ export function ScholarManageModal({
                           className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)] disabled:opacity-45"
                         >
                           <X className="h-3 w-3" />
-                          清除头像
+                          {tr("清除头像", "Clear Avatar")}
                         </button>
                       )}
                     </div>
@@ -1210,7 +1246,7 @@ export function ScholarManageModal({
                       type="text"
                       value={avatarUrlDraft}
                       onChange={(e) => setAvatarUrlDraft(e.target.value)}
-                      placeholder="https://... 图片链接"
+                      placeholder={tr("https://... 图片链接", "https://... image URL")}
                       className="h-8 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                     />
                     <button
@@ -1223,7 +1259,7 @@ export function ScholarManageModal({
                       }}
                       className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white disabled:opacity-45"
                     >
-                      应用
+                      {tr("应用", "Apply")}
                     </button>
                   </div>
                 </MotionCollapse>
@@ -1231,7 +1267,9 @@ export function ScholarManageModal({
                 {/* Portrait Candidates Picker */}
                 {avatarCandidates.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
-                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">候选照片</span>
+                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                      {tr("候选照片", "Candidates")}
+                    </span>
                     <div className="flex flex-wrap items-center gap-2">
                       {avatarCandidates.map((cand, idx) => (
                         <button
@@ -1244,7 +1282,7 @@ export function ScholarManageModal({
                         >
                           <img
                             src={cand.thumbnailUrl || cand.imageUrl}
-                            alt={cand.title || `候选 ${idx + 1}`}
+                            alt={cand.title || tr("候选 {n}", "Candidate {n}", { n: idx + 1 })}
                             referrerPolicy="no-referrer"
                             className="h-full w-full object-cover object-top"
                           />
@@ -1254,11 +1292,11 @@ export function ScholarManageModal({
                         type="button"
                         disabled={resolvingFormAvatar}
                         onClick={() => void handleClearFormAvatar()}
-                        title="恢复默认字母头像"
+                        title={tr("恢复默认字母头像", "Revert to default initials")}
                         className="inline-flex h-8 items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-45"
                       >
                         <X className="h-3 w-3" />
-                        字母头像
+                        {tr("字母头像", "Initials")}
                       </button>
                     </div>
                   </div>
@@ -1267,7 +1305,7 @@ export function ScholarManageModal({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      学者姓名 *
+                      {tr("学者姓名 *", "Scholar Name *")}
                     </label>
                     <input
                       value={form.name}
@@ -1278,12 +1316,12 @@ export function ScholarManageModal({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      所属机构 / 院校
+                      {tr("所属机构 / 院校", "Affiliation / University")}
                     </label>
                     <input
                       value={form.affiliation ?? ""}
                       onChange={(e) => setForm({ ...form, affiliation: e.target.value })}
-                      placeholder="MIT / Stanford / 清华大学"
+                      placeholder={tr("MIT / Stanford / 清华大学", "MIT / Stanford / Tsinghua University")}
                       className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                     />
                   </div>
@@ -1312,7 +1350,7 @@ export function ScholarManageModal({
                   <div className="col-span-2">
                     <label className="mb-1 flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                       <Stethoscope className="h-3 w-3 text-[var(--emerald,#10b981)]" />
-                      PubMed 检索式
+                      {tr("PubMed 检索式", "PubMed Query")}
                     </label>
                     <input
                       value={form.pubmedQuery ?? ""}
@@ -1323,7 +1361,7 @@ export function ScholarManageModal({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      研究方向
+                      {tr("研究方向", "Research Focus")}
                     </label>
                     <input
                       value={form.researchFocus ?? ""}
@@ -1334,7 +1372,7 @@ export function ScholarManageModal({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      个人主页
+                      {tr("个人主页", "Homepage")}
                     </label>
                     <input
                       value={form.homepageUrl ?? ""}
@@ -1346,7 +1384,7 @@ export function ScholarManageModal({
                   <div className="col-span-2 grid grid-cols-3 gap-2">
                     <div>
                       <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        总被引
+                        {tr("总被引", "Citations")}
                       </label>
                       <input
                         type="number"
@@ -1372,7 +1410,7 @@ export function ScholarManageModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        论文总数
+                        {tr("论文总数", "Total Works")}
                       </label>
                       <input
                         type="number"
@@ -1386,7 +1424,7 @@ export function ScholarManageModal({
                   </div>
                   <div className="col-span-2">
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      标签（逗号分隔）
+                      {tr("标签（逗号分隔）", "Tags (comma-separated)")}
                     </label>
                     <input
                       value={tagsText}
@@ -1408,7 +1446,7 @@ export function ScholarManageModal({
                       onClick={resetScholarForm}
                       className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                     >
-                      取消编辑
+                      {tr("取消编辑", "Cancel")}
                     </button>
                   )}
                   <button
@@ -1421,7 +1459,7 @@ export function ScholarManageModal({
                     ) : (
                       <Check className="h-3.5 w-3.5" />
                     )}
-                    {form.id ? "保存修改" : "添加到追踪名单"}
+                    {form.id ? tr("保存修改", "Save Changes") : tr("添加到追踪名单", "Add Scholar")}
                   </button>
                 </div>
               </form>
@@ -1430,7 +1468,7 @@ export function ScholarManageModal({
             {/* Right: Current Tracked Scholars List */}
             <div className="space-y-2 lg:col-span-5">
               <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                已追踪学者 ({scholars.length})
+                {tr("已追踪学者 ({n})", "Tracked Scholars ({n})", { n: scholars.length })}
               </div>
               <div className="max-h-[580px] space-y-2 overflow-y-auto pr-1">
                 {scholars.map((s) => (
@@ -1462,11 +1500,11 @@ export function ScholarManageModal({
                           )}
                         </div>
                         <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                          {s.affiliation || "未填机构"}
+                          {s.affiliation || tr("未填机构", "No affiliation")}
                           {s.hIndex > 0
                             ? ` · h=${s.hIndex}`
                             : s.worksCount > 0
-                              ? ` · ${s.worksCount} 篇`
+                              ? tr(" · {n} 篇", " · {n} works", { n: s.worksCount })
                               : ""}
                         </div>
                       </div>
@@ -1475,7 +1513,7 @@ export function ScholarManageModal({
                       <button
                         type="button"
                         onClick={() => startEditScholar(s)}
-                        title="编辑"
+                        title={tr("编辑", "Edit")}
                         className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
@@ -1483,7 +1521,7 @@ export function ScholarManageModal({
                       <button
                         type="button"
                         onClick={() => void handleDeleteScholar(s.id)}
-                        title="移除"
+                        title={tr("移除", "Remove")}
                         className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1493,7 +1531,7 @@ export function ScholarManageModal({
                 ))}
                 {scholars.length === 0 && (
                   <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--text-muted)]">
-                    暂未添加追踪学者
+                    {tr("暂未添加追踪学者", "No tracked scholars yet")}
                   </div>
                 )}
               </div>
@@ -1506,22 +1544,22 @@ export function ScholarManageModal({
               className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 lg:col-span-6"
             >
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                {topicId ? "编辑研究主题" : "新增研究主题"}
+                {topicId ? tr("编辑研究主题", "Edit Research Topic") : tr("新增研究主题", "Add Research Topic")}
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  主题名称 *
+                  {tr("主题名称 *", "Topic Name *")}
                 </label>
                 <input
                   value={topicName}
                   onChange={(e) => setTopicName(e.target.value)}
-                  placeholder="基础模型推理 / 单细胞多组学"
+                  placeholder={tr("基础模型推理 / 单细胞多组学", "Foundation Model Reasoning / Single-Cell Multi-Omics")}
                   className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  关键词（逗号分隔）
+                  {tr("关键词（逗号分隔）", "Keywords (comma-separated)")}
                 </label>
                 <textarea
                   rows={3}
@@ -1533,17 +1571,17 @@ export function ScholarManageModal({
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  课题说明
+                  {tr("课题说明", "Description")}
                 </label>
                 <input
                   value={topicDesc}
                   onChange={(e) => setTopicDesc(e.target.value)}
-                  placeholder="研究方向简述"
+                  placeholder={tr("研究方向简述", "Brief description of research direction")}
                   className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-[var(--text-muted)]">主题色:</span>
+                <span className="text-[11px] text-[var(--text-muted)]">{tr("主题色:", "Color:")}</span>
                 {TOPIC_COLORS.map((c) => (
                   <button
                     key={c}
@@ -1570,7 +1608,7 @@ export function ScholarManageModal({
                     }}
                     className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
                   >
-                    取消
+                    {tr("取消", "Cancel")}
                   </button>
                 )}
                 <button
@@ -1579,14 +1617,14 @@ export function ScholarManageModal({
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  {topicId ? "保存主题" : "添加主题"}
+                  {topicId ? tr("保存主题", "Save Topic") : tr("添加主题", "Add Topic")}
                 </button>
               </div>
             </form>
 
             <div className="space-y-2 lg:col-span-6">
               <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                已配置主题 ({topics.length})
+                {tr("已配置主题 ({n})", "Configured Topics ({n})", { n: topics.length })}
               </div>
               <div className="max-h-[400px] space-y-2 overflow-y-auto pr-1">
                 {topics.map((t) => (
@@ -1608,6 +1646,7 @@ export function ScholarManageModal({
                         <button
                           type="button"
                           onClick={() => startEditTopic(t)}
+                          title={tr("编辑", "Edit")}
                           className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
@@ -1615,6 +1654,7 @@ export function ScholarManageModal({
                         <button
                           type="button"
                           onClick={() => void handleDeleteTopic(t.id)}
+                          title={tr("删除", "Delete")}
                           className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -1635,7 +1675,7 @@ export function ScholarManageModal({
                 ))}
                 {topics.length === 0 && (
                   <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--text-muted)]">
-                    暂未配置研究主题
+                    {tr("暂未配置研究主题", "No research topics configured yet")}
                   </div>
                 )}
               </div>

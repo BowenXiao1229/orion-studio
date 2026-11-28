@@ -210,6 +210,10 @@ export function appQuit(): Promise<void> {
   return assertTauri<void>("app_quit");
 }
 
+export function traySetLanguage(lang: string): Promise<void> {
+  return assertTauri<void>("tray_set_language", { lang });
+}
+
 // ============================================================
 // Dashboard & Settings
 // ============================================================
@@ -696,6 +700,7 @@ export function codexCancel(runId: string): Promise<void> {
 export const orionApi = {
   app: {
     quit: appQuit,
+    setTrayLanguage: traySetLanguage,
     listenNavigate: listenOrionNavigate,
   },
   dashboard: {

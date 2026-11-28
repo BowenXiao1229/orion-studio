@@ -20,6 +20,7 @@ import type {
   TimelineEvent,
 } from "../../types/orion";
 import { isTauriRuntime, topicList } from "../../lib/tauri";
+import { useI18n } from "../I18nContext";
 import { AnimatedNumber, AnimatedProgressBar, CheckBounce } from "../Motion";
 
 interface LabNotebookViewProps {
@@ -31,25 +32,30 @@ interface LabNotebookViewProps {
   onJumpTimeline: () => void;
 }
 
-const STATUS_META: Record<LabLogStatus, { label: string; cls: string }> = {
+const STATUS_META: Record<LabLogStatus, { zh: string; en: string; cls: string }> = {
   planned: {
-    label: "计划中",
+    zh: "计划中",
+    en: "Planned",
     cls: "border-slate-500/35 bg-slate-500/10 text-[var(--text-secondary)]",
   },
   running: {
-    label: "进行中",
+    zh: "进行中",
+    en: "In Progress",
     cls: "border-blue-500/35 bg-blue-500/10 text-[var(--accent)]",
   },
   completed: {
-    label: "已完成",
+    zh: "已完成",
+    en: "Completed",
     cls: "border-emerald-500/35 bg-emerald-500/10 text-[var(--emerald,#10b981)]",
   },
   failed: {
-    label: "异常 / 失败",
+    zh: "异常 / 失败",
+    en: "Issue / Failed",
     cls: "border-red-500/35 bg-red-500/10 text-[var(--danger,#ef4444)]",
   },
   archived: {
-    label: "已归档",
+    zh: "已归档",
+    en: "Archived",
     cls: "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]",
   },
 };
@@ -70,6 +76,7 @@ export function LabNotebookView({
   onDeleteLog,
   onJumpTimeline,
 }: LabNotebookViewProps) {
+  const { isEn, tr, fmtDate } = useI18n();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [topics, setTopics] = useState<ResearchTopic[]>([]);
@@ -195,7 +202,7 @@ export function LabNotebookView({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
           <div className="flex items-center gap-3">
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              {logId ? "编辑记录" : "新建记录"} · {sop.title}
+              {logId ? tr("编辑记录", "Edit Log") : tr("新建记录", "New Log")} · {sop.title}
             </h3>
             {stepChecks.length > 0 && (
               <div className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -216,7 +223,7 @@ export function LabNotebookView({
               onClick={() => setEditing(false)}
               className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               type="submit"
@@ -228,14 +235,16 @@ export function LabNotebookView({
               ) : (
                 <Check className="h-3.5 w-3.5" />
               )}
-              保存
+              {tr("保存", "Save")}
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
           <div className="md:col-span-5">
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">记录标题 *</label>
+            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+              {tr("记录标题 *", "Log Title *")}
+            </label>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -243,7 +252,9 @@ export function LabNotebookView({
             />
           </div>
           <div className="md:col-span-2">
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">日期</label>
+            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+              {tr("日期", "Date")}
+            </label>
             <input
               type="date"
               value={date}
@@ -252,35 +263,39 @@ export function LabNotebookView({
             />
           </div>
           <div className="md:col-span-2">
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">状态</label>
+            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+              {tr("状态", "Status")}
+            </label>
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as LabLogStatus)}
               className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             >
-              <option value="planned">计划中</option>
-              <option value="running">进行中</option>
-              <option value="completed">已完成</option>
-              <option value="failed">异常 / 失败</option>
-              <option value="archived">已归档</option>
+              <option value="planned">{tr("计划中", "Planned")}</option>
+              <option value="running">{tr("进行中", "In Progress")}</option>
+              <option value="completed">{tr("已完成", "Completed")}</option>
+              <option value="failed">{tr("异常 / 失败", "Issue / Failed")}</option>
+              <option value="archived">{tr("已归档", "Archived")}</option>
             </select>
           </div>
           <div className="md:col-span-3">
             <div className="mb-1 flex items-center justify-between">
-              <label className="text-[11px] text-[var(--text-muted)]">所属研究线</label>
+              <label className="text-[11px] text-[var(--text-muted)]">
+                {tr("所属研究线", "Research Line")}
+              </label>
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
                 className="text-[10px] text-[var(--accent)] hover:underline"
               >
-                管理
+                {tr("管理", "Manage")}
               </button>
             </div>
             <input
               list="orion-lab-notebook-topics"
               value={researchLine}
               onChange={(e) => setResearchLine(e.target.value)}
-              placeholder="选择或输入研究线"
+              placeholder={tr("选择或输入研究线", "Select or enter research line")}
               className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
             <datalist id="orion-lab-notebook-topics">
@@ -291,17 +306,17 @@ export function LabNotebookView({
           </div>
           <div className="md:col-span-12">
             <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-              关联时间轴节点（可选）
+              {tr("关联时间轴节点（可选）", "Linked Milestone (Optional)")}
             </label>
             <select
               value={linkedTimelineId}
               onChange={(e) => setLinkedTimelineId(e.target.value)}
               className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             >
-              <option value="">不关联</option>
+              <option value="">{tr("不关联", "None")}</option>
               {timelineEvents.map((ev) => (
                 <option key={ev.id} value={ev.id}>
-                  [{ev.targetDate}] {ev.title} {ev.researchLine ? `(${ev.researchLine})` : ""}
+                  [{fmtDate(ev.targetDate)}] {ev.title} {ev.researchLine ? `(${ev.researchLine})` : ""}
                 </option>
               ))}
             </select>
@@ -310,7 +325,9 @@ export function LabNotebookView({
 
         {stepChecks.length > 0 && (
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-[var(--text-primary)]">步骤执行清单</div>
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              {tr("步骤执行清单", "Step Checklist")}
+            </div>
             <div className="space-y-2">
               {stepChecks.map((sc) => {
                 const sopStep = sop.steps.find((s) => s.step === sc.step);
@@ -340,12 +357,12 @@ export function LabNotebookView({
                           Step {sc.step}
                         </span>
                         <span className={sc.checked ? "line-through opacity-75" : ""}>
-                          {sopStep?.title || `步骤 ${sc.step}`}
+                          {sopStep?.title || tr("步骤 {n}", "Step {n}", { n: sc.step })}
                         </span>
                       </button>
                       {sopStep?.params && (
                         <span className="ml-auto text-[11px] text-[var(--text-muted)]">
-                          标准：{sopStep.params}
+                          {tr("标准：{params}", "Std: {params}", { params: sopStep.params })}
                         </span>
                       )}
                     </div>
@@ -355,13 +372,13 @@ export function LabNotebookView({
                         onChange={(e) =>
                           updateStepCheck(sc.step, { actualParams: e.target.value })
                         }
-                        placeholder="实际参数..."
+                        placeholder={tr("实际参数...", "Actual parameters...")}
                         className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                       <input
                         value={sc.note}
                         onChange={(e) => updateStepCheck(sc.step, { note: e.target.value })}
-                        placeholder="偏差或现象备注..."
+                        placeholder={tr("偏差或现象备注...", "Deviation or observation notes...")}
                         className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                     </div>
@@ -375,37 +392,40 @@ export function LabNotebookView({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-              现象观察
+              {tr("现象观察", "Observations")}
             </label>
             <textarea
               rows={4}
               value={observations}
               onChange={(e) => setObservations(e.target.value)}
-              placeholder="OD260/280、电泳条带、指标曲线..."
+              placeholder={tr("OD260/280、电泳条带、指标曲线...", "OD260/280, gel bands, metric curves...")}
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-              结论分析
+              {tr("结论分析", "Conclusions")}
             </label>
             <textarea
               rows={4}
               value={conclusions}
               onChange={(e) => setConclusions(e.target.value)}
-              placeholder="结果是否符合预期、原因定位..."
+              placeholder={tr("结果是否符合预期、原因定位...", "Expected vs. actual outcome, root cause...")}
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-              下一步计划
+              {tr("下一步计划", "Next Actions")}
             </label>
             <textarea
               rows={4}
               value={nextActions}
               onChange={(e) => setNextActions(e.target.value)}
-              placeholder="计划进行的重复实验、参数调整或下游分析..."
+              placeholder={tr(
+                "计划进行的重复实验、参数调整或下游分析...",
+                "Planned replicates, parameter tweaks, or downstream analysis...",
+              )}
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -420,7 +440,7 @@ export function LabNotebookView({
         <div className="flex items-center gap-2">
           <ClipboardList className="h-4 w-4 text-[var(--accent)]" />
           <span className="text-sm font-semibold text-[var(--text-primary)]">
-            执行记录 (<AnimatedNumber value={logs.length} />)
+            {tr("执行记录", "Execution Logs")} (<AnimatedNumber value={logs.length} />)
           </span>
         </div>
         <button
@@ -429,21 +449,21 @@ export function LabNotebookView({
           className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90"
         >
           <Plus className="h-3.5 w-3.5" />
-          新建记录
+          {tr("新建记录", "New Log")}
         </button>
       </div>
 
       {logs.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-12 text-center">
           <ClipboardList className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]/40" />
-          <p className="text-xs text-[var(--text-muted)]">暂无实验记录</p>
+          <p className="text-xs text-[var(--text-muted)]">{tr("暂无实验记录", "No lab logs yet")}</p>
           <button
             type="button"
             onClick={startNewLog}
             className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建记录
+            {tr("新建记录", "New Log")}
           </button>
         </div>
       ) : (
@@ -468,7 +488,7 @@ export function LabNotebookView({
                       <span
                         className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${meta.cls}`}
                       >
-                        {meta.label}
+                        {isEn ? meta.en : meta.zh}
                       </span>
                       <span className="text-sm font-semibold text-[var(--text-primary)]">
                         {log.title}
@@ -477,13 +497,16 @@ export function LabNotebookView({
                     <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-xs text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1 tabular-nums">
                         <Calendar className="h-3 w-3" />
-                        {log.date}
+                        {fmtDate(log.date)}
                       </span>
                       {log.researchLine && <span>{log.researchLine}</span>}
                       {totalSteps > 0 && (
                         <span className="inline-flex items-center gap-2 tabular-nums text-[var(--accent)]">
                           <span>
-                            {doneSteps}/{totalSteps} 步
+                            {tr("{done}/{total} 步", "{done}/{total} steps", {
+                              done: doneSteps,
+                              total: totalSteps,
+                            })}
                           </span>
                           <AnimatedProgressBar
                             value={pct}
@@ -511,12 +534,13 @@ export function LabNotebookView({
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                     >
                       <Edit3 className="h-3 w-3" />
-                      编辑
+                      {tr("编辑", "Edit")}
                     </button>
                     <button
                       type="button"
                       onClick={() => void onDeleteLog(log.id)}
-                      title="删除"
+                      title={tr("删除", "Delete")}
+                      aria-label={tr("删除", "Delete")}
                       className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger,#ef4444)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -529,7 +553,7 @@ export function LabNotebookView({
                     {log.observations && (
                       <div className="rounded-lg bg-[var(--bg-canvas)] p-2.5">
                         <div className="mb-1 text-[11px] font-semibold text-[var(--text-muted)]">
-                          现象观察
+                          {tr("现象观察", "Observations")}
                         </div>
                         <p className="whitespace-pre-wrap text-[var(--text-secondary)]">
                           {log.observations}
@@ -539,7 +563,7 @@ export function LabNotebookView({
                     {log.conclusions && (
                       <div className="rounded-lg bg-[var(--bg-canvas)] p-2.5">
                         <div className="mb-1 text-[11px] font-semibold text-[var(--text-muted)]">
-                          结论分析
+                          {tr("结论分析", "Conclusions")}
                         </div>
                         <p className="whitespace-pre-wrap text-[var(--text-secondary)]">
                           {log.conclusions}
@@ -549,7 +573,7 @@ export function LabNotebookView({
                     {log.nextActions && (
                       <div className="rounded-lg bg-[var(--bg-canvas)] p-2.5">
                         <div className="mb-1 text-[11px] font-semibold text-[var(--text-muted)]">
-                          下一步
+                          {tr("下一步", "Next Steps")}
                         </div>
                         <p className="whitespace-pre-wrap text-[var(--text-secondary)]">
                           {log.nextActions}

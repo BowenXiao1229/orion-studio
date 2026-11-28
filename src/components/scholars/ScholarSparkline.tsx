@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts";
+import { useI18n } from "../I18nContext";
 import type { ResolvedTheme } from "./useOrionTheme";
 
 interface ScholarSparklineProps {
@@ -15,6 +16,7 @@ export function ScholarSparkline({
   theme,
   accentColor = "#3b82f6",
 }: ScholarSparklineProps) {
+  const { locale, isEn } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 
@@ -69,7 +71,10 @@ export function ScholarSparkline({
           const arr = Array.isArray(params) ? params : [params];
           const item = arr[0] as { name?: string; value?: number } | undefined;
           if (!item) return "";
-          return `${item.name ?? ""}：<b>${item.value ?? 0}</b> 篇`;
+          const count = item.value ?? 0;
+          return isEn
+            ? `${item.name ?? ""}: <b>${count}</b> ${count === 1 ? "paper" : "papers"}`
+            : `${item.name ?? ""}：<b>${count}</b> 篇`;
         },
       },
       xAxis: {
@@ -126,7 +131,7 @@ export function ScholarSparkline({
     };
 
     chart.setOption(option, true);
-  }, [data, labels, theme, accentColor]);
+  }, [data, labels, theme, accentColor, locale, isEn]);
 
   return <div ref={containerRef} className="h-9 w-full" />;
 }

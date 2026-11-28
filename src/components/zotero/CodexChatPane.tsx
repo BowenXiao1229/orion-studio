@@ -47,6 +47,7 @@ import {
   useReducedMotion,
 } from "../Motion";
 import { renderMarkdownHtml } from "../scholars/useOrionTheme";
+import { useI18n } from "../I18nContext";
 import type { PdfQuotePayload } from "./PdfReaderPane";
 
 interface CodexChatPaneProps {
@@ -57,20 +58,31 @@ interface CodexChatPaneProps {
   widthPx: number;
 }
 
-const TEXT_QUICK_PROMPTS = [
+const TEXT_QUICK_PROMPTS_ZH = [
   "核心创新与局限",
   "实验设计与统计",
   "对比课题切入点",
   "翻译并精解段落",
 ] as const;
 
-const IMAGE_QUICK_PROMPTS = [
+const TEXT_QUICK_PROMPTS_EN = [
+  "Key novelty & limitations",
+  "Methods & statistics",
+  "Research angles & gaps",
+  "Explain this passage",
+] as const;
+
+const IMAGE_QUICK_PROMPTS_ZH = [
   "解读此图含义与结论",
   "分析图中数据与显著性",
   "拆解实验流程与对照",
 ] as const;
 
-const DEFAULT_IMAGE_PROMPT = "请结合论文上下文解读这张框选区域的内容。";
+const IMAGE_QUICK_PROMPTS_EN = [
+  "Explain this figure",
+  "Analyze data & significance",
+  "Break down workflow & controls",
+] as const;
 
 function resolveClipImageSrc(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -95,6 +107,7 @@ export function CodexChatPane({
   onZoteroMutated,
   widthPx,
 }: CodexChatPaneProps) {
+  const { tr, isEn } = useI18n();
   const reducedMotion = useReducedMotion();
   const itemKey = detail?.summary.key ?? null;
 
@@ -113,7 +126,7 @@ export function CodexChatPane({
   const [streaming, setStreaming] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [streamText, setStreamText] = useState("");
-  const [streamStatus, setStreamStatus] = useState<string | null>(null);
+  const [streamStatus, setStreamStatus] = useState<{ text: string; isTool?: boolean } | null>(null);
   const [streamUsage, setStreamUsage] = useState<CodexUsage | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -127,10 +140,12 @@ export function CodexChatPane({
   const activeRunIdRef = useRef<string | null>(null);
   const itemKeyRef = useRef<string | null>(null);
   const lastProviderRef = useRef<string | null>(null);
+  const trRef = useRef(tr);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
 
   itemKeyRef.current = itemKey;
+  trRef.current = tr;
 
   const showToast = useCallback((msg: string) => {
     setActionToast(msg);
@@ -248,13 +263,26 @@ export function CodexChatPane({
           setStreamText(ev.text);
           setStreamStatus(null);
         } else if (ev.kind === "thinking") {
-          setStreamStatus(ev.text ? `思考：${ev.text.slice(0, 60)}` : "思考中...");
+          setStreamStatus({
+            text: ev.text
+              ? trRef.current("思考：{text}", "Thinking: {text}", { text: ev.text.slice(0, 60) })
+              : trRef.current("思考中...", "Thinking..."),
+          });
         } else if (ev.kind === "tool_start") {
-          setStreamStatus(`调用工具：${ev.toolName || "MCP"}`);
+          setStreamStatus({
+            text: trRef.current("调用工具：{tool}", "Calling tool: {tool}", {
+              tool: ev.toolName || "MCP",
+            }),
+            isTool: true,
+          });
         } else if (ev.kind === "tool_end") {
-          setStreamStatus(`工具返回：${ev.toolName || "MCP"}`);
+          setStreamStatus({
+            text: trRef.current("工具返回：{tool}", "Tool finished: {tool}", {
+              tool: ev.toolName || "MCP",
+            }),
+          });
         } else if (ev.kind === "status" && ev.status) {
-          setStreamStatus(ev.status);
+          setStreamStatus({ text: ev.status });
         } else if (ev.kind === "usage" && ev.usage) {
           setStreamUsage(ev.usage);
         }
@@ -322,7 +350,10 @@ export function CodexChatPane({
         activeRunIdRef.current = null;
         setStreamStatus(null);
         setErrorMsg(
-          payload.cancelled ? "已停止生成" : payload.message || `错误 (${payload.code})`,
+          payload.cancelled
+            ? trRef.current("已停止生成", "Generation stopped")
+            : payload.message ||
+                trRef.current("错误 ({code})", "Error ({code})", { code: payload.code }),
         );
       });
       if (disposed) {
@@ -344,7 +375,11 @@ export function CodexChatPane({
     if (!detail || !itemKey || streaming) return;
     const quote = pendingQuote;
     const rawText = (customPrompt ?? input).trim();
-    const textToSend = rawText || (quote?.imageDataUrl ? DEFAULT_IMAGE_PROMPT : "");
+    const defaultImagePrompt = tr(
+      "请结合论文上下文解读这张框选区域的内容。",
+      "Interpret this selected region in the context of the paper.",
+    );
+    const textToSend = rawText || (quote?.imageDataUrl ? defaultImagePrompt : "");
     if (!textToSend) return;
 
     if (!customPrompt) setInput("");
@@ -353,7 +388,9 @@ export function CodexChatPane({
     setErrorMsg(null);
     setStreamText("");
     setStreamUsage(null);
-    setStreamStatus(`正在调用 ${modelName || "AI"}...`);
+    setStreamStatus({
+      text: tr("正在调用 {model}...", "Calling {model}...", { model: modelName || "AI" }),
+    });
     setStreaming(true);
 
     const tempUser: ZoteroMessage = {
@@ -407,7 +444,7 @@ export function CodexChatPane({
       setMessages([]);
       setStreamText("");
       setErrorMsg(null);
-      showToast("已开启新会话");
+      showToast(tr("已开启新会话", "Started a new session"));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -419,16 +456,26 @@ export function CodexChatPane({
       const html = renderMarkdownHtml(msg.content);
       const created = await zoteroCreateNote({
         parentItemKey: itemKey,
-        title: `伴读笔记 · ${detail.summary.title.slice(0, 30)}`,
+        title: tr("伴读笔记 · {title}", "Reading Note · {title}", {
+          title: detail.summary.title.slice(0, 30),
+        }),
         contentMarkdownOrHtml: html,
         isHtml: true,
         tags: ["AI-Note", "Orion-Studio"],
       });
       setSavedNoteIds((prev) => new Set(prev).add(msg.id));
-      showToast(created.syncStatus === "pending" ? "已加入写回队列" : "已写入 Zotero 笔记");
+      showToast(
+        created.syncStatus === "pending"
+          ? tr("已加入写回队列", "Queued for Zotero sync")
+          : tr("已写入 Zotero 笔记", "Saved to Zotero notes"),
+      );
       await onZoteroMutated();
     } catch (err) {
-      showToast(`回写笔记失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("回写笔记失败：{err}", "Failed to save note: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -436,19 +483,28 @@ export function CodexChatPane({
     if (!detail || !itemKey) return;
     try {
       await ideaCreate({
-        title: `伴读洞察 · ${detail.summary.title.slice(0, 42)}`,
-        content: `${msg.content}\n\n---\n关联文献：${detail.summary.title} (${detail.summary.year || ""})`,
+        title: tr("伴读洞察 · {title}", "Reading Insight · {title}", {
+          title: detail.summary.title.slice(0, 42),
+        }),
+        content: `${msg.content}\n\n---\n${tr("关联文献：{title}{year}", "Related Paper: {title}{year}", {
+          title: detail.summary.title,
+          year: detail.summary.year ? ` (${detail.summary.year})` : "",
+        })}`,
         status: "inbox",
         researchLine: detail.summary.tags[0] || "",
-        tags: ["文献伴读", ...detail.summary.tags.slice(0, 2)],
-        source: "Zotero 伴读",
+        tags: [tr("文献伴读", "Paper Reading"), ...detail.summary.tags.slice(0, 2)],
+        source: tr("Zotero 伴读", "Zotero Reader"),
         priority: "medium",
         linkedZoteroKey: itemKey,
       });
       setSavedIdeaIds((prev) => new Set(prev).add(msg.id));
-      showToast("已转存 Idea");
+      showToast(tr("已转存 Idea", "Saved to Ideas"));
     } catch (err) {
-      showToast(`转存失败：${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        tr("转存失败：{err}", "Failed to save Idea: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -460,7 +516,7 @@ export function CodexChatPane({
         setCopiedId((curr) => (curr === msg.id ? null : curr));
       }, 1800);
     } catch {
-      showToast("复制失败");
+      showToast(tr("复制失败", "Copy failed"));
     }
   }
 
@@ -472,7 +528,13 @@ export function CodexChatPane({
     : "bg-slate-400";
 
   const hasImageQuote = Boolean(pendingQuote?.imageDataUrl);
-  const quickPrompts = hasImageQuote ? IMAGE_QUICK_PROMPTS : TEXT_QUICK_PROMPTS;
+  const quickPrompts = hasImageQuote
+    ? isEn
+      ? IMAGE_QUICK_PROMPTS_EN
+      : IMAGE_QUICK_PROMPTS_ZH
+    : isEn
+      ? TEXT_QUICK_PROMPTS_EN
+      : TEXT_QUICK_PROMPTS_ZH;
   const canSend = Boolean(itemKey && (input.trim().length > 0 || hasImageQuote));
 
   return (
@@ -485,11 +547,11 @@ export function CodexChatPane({
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
-              title={aiStatus?.summary || "AI 引擎"}
+              title={aiStatus?.summary || tr("AI 引擎", "AI Engine")}
               className={`h-2 w-2 shrink-0 rounded-full ${healthDot}`}
             />
             <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-              AI 伴读
+              {tr("AI 伴读", "AI Companion")}
             </span>
           </div>
 
@@ -497,11 +559,11 @@ export function CodexChatPane({
             type="button"
             disabled={!itemKey || streaming}
             onClick={() => void handleResetSession()}
-            title="新建当前论文会话"
+            title={tr("新建当前论文会话", "Start a new session for this paper")}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-45"
           >
             <RotateCcw className="h-3 w-3" />
-            新会话
+            {tr("新会话", "New Chat")}
           </button>
         </div>
 
@@ -514,13 +576,13 @@ export function CodexChatPane({
             disabled={streaming}
             onChange={(m) => {
               setModelName(m);
-              showToast(`模型已切换为 ${m}`);
+              showToast(tr("模型已切换为 {model}", "Switched model to {model}", { model: m }));
             }}
             className="min-w-0 flex-1"
           />
 
           <div className="flex shrink-0 items-center gap-1 text-[11px]">
-            <span className="text-[var(--text-muted)]">深度</span>
+            <span className="text-[var(--text-muted)]">{tr("深度", "Effort")}</span>
             <select
               value={effort}
               disabled={streaming}
@@ -545,7 +607,7 @@ export function CodexChatPane({
                 onChange={(e) => setUseMcp(e.target.checked)}
                 className="accent-[var(--accent)]"
               />
-              <span>MCP 工具</span>
+              <span>{tr("MCP 工具", "MCP Tools")}</span>
             </label>
 
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
@@ -556,7 +618,7 @@ export function CodexChatPane({
                 onChange={(e) => setEnableWebSearch(e.target.checked)}
                 className="accent-[var(--accent)]"
               />
-              <span>联网检索</span>
+              <span>{tr("联网检索", "Web Search")}</span>
             </label>
           </div>
         )}
@@ -575,18 +637,21 @@ export function CodexChatPane({
         {!itemKey ? (
           <div className="flex h-full flex-col items-center justify-center text-center text-xs text-[var(--text-muted)]">
             <Bot className="mb-2 h-7 w-7 opacity-30" />
-            选择文献后开始提问
+            {tr("选择文献后开始提问", "Select a paper to start asking")}
           </div>
         ) : loadingSession ? (
           <div className="flex h-36 items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-            加载会话...
+            {tr("加载会话...", "Loading session...")}
           </div>
         ) : (
           <>
             {messages.length === 0 && !streaming && (
               <div className="flex flex-col items-center justify-center py-10 text-center text-xs text-[var(--text-muted)]">
-                划选文字或直接框选图像即可提问
+                {tr(
+                  "划选文字或直接框选图像即可提问",
+                  "Highlight text or drag a box over a figure to ask",
+                )}
               </div>
             )}
 
@@ -608,17 +673,19 @@ export function CodexChatPane({
                           <button
                             type="button"
                             onClick={() => setLightboxImageSrc(imgSrc)}
-                            title="点击查看大图"
+                            title={tr("点击查看大图", "Click to enlarge")}
                             className="group relative block w-full overflow-hidden rounded"
                           >
                             <img
                               src={imgSrc}
-                              alt="PDF 框选区域"
+                              alt={tr("PDF 框选区域", "PDF selected region")}
                               className="mx-auto max-h-44 w-auto object-contain"
                             />
                             <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-0.5 rounded bg-slate-950/70 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
                               <ZoomIn className="h-2.5 w-2.5" />
-                              {msg.quotedPage ? `P.${msg.quotedPage}` : "大图"}
+                              {msg.quotedPage
+                                ? tr("P.{p}", "p.{p}", { p: msg.quotedPage })
+                                : tr("大图", "Zoom")}
                             </span>
                           </button>
                         </div>
@@ -626,9 +693,13 @@ export function CodexChatPane({
                       {msg.quotedText && (
                         <div className="mb-2 rounded-lg bg-black/20 px-2.5 py-1.5 text-[11px] leading-snug text-white/90">
                           <div className="font-semibold opacity-80">
-                            引用{msg.quotedPage ? ` P.${msg.quotedPage}` : ""}
+                            {msg.quotedPage
+                              ? tr("引用 P.{p}", "Quote · p.{p}", { p: msg.quotedPage })
+                              : tr("引用", "Quote")}
                           </div>
-                          <div className="mt-0.5 line-clamp-3">“{msg.quotedText}”</div>
+                          <div className="mt-0.5 line-clamp-3">
+                            {tr("“{text}”", '"{text}"', { text: msg.quotedText })}
+                          </div>
                         </div>
                       )}
                       <div className="whitespace-pre-wrap">{msg.content}</div>
@@ -666,7 +737,7 @@ export function CodexChatPane({
                         }`}
                       >
                         {noteSaved ? <Check className="h-3 w-3" /> : <BookPlus className="h-3 w-3" />}
-                        {noteSaved ? "已写入" : "写回笔记"}
+                        {noteSaved ? tr("已写入", "Saved") : tr("写回笔记", "Save Note")}
                       </button>
 
                       <button
@@ -679,7 +750,7 @@ export function CodexChatPane({
                         }`}
                       >
                         {ideaSaved ? <Check className="h-3 w-3" /> : <Lightbulb className="h-3 w-3" />}
-                        {ideaSaved ? "已存 Idea" : "转存 Idea"}
+                        {ideaSaved ? tr("已存 Idea", "Saved") : tr("转存 Idea", "Save Idea")}
                       </button>
 
                       <button
@@ -688,7 +759,7 @@ export function CodexChatPane({
                         className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
                         {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                        {copied ? "已复制" : "复制"}
+                        {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
                       </button>
                     </div>
 
@@ -707,12 +778,12 @@ export function CodexChatPane({
               <div className="rounded-2xl rounded-tl-sm border border-[var(--accent)]/40 bg-[var(--bg-canvas)] p-3.5">
                 {streamStatus && (
                   <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--accent)]">
-                    {streamStatus.startsWith("调用工具") ? (
+                    {streamStatus.isTool ? (
                       <Wrench className="h-3 w-3 animate-pulse" />
                     ) : (
                       <Loader2 className="h-3 w-3 animate-spin" />
                     )}
-                    {streamStatus}
+                    {streamStatus.text}
                   </div>
                 )}
                 {streamText ? (
@@ -723,7 +794,7 @@ export function CodexChatPane({
                 ) : (
                   <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                    生成中...
+                    {tr("生成中...", "Generating...")}
                   </div>
                 )}
               </div>
@@ -767,12 +838,12 @@ export function CodexChatPane({
                   <button
                     type="button"
                     onClick={() => setLightboxImageSrc(pendingQuote.imageDataUrl!)}
-                    title="查看大图"
+                    title={tr("查看大图", "View full image")}
                     className="shrink-0 overflow-hidden rounded border border-black/15 bg-white"
                   >
                     <img
                       src={pendingQuote.imageDataUrl}
-                      alt="框选图像"
+                      alt={tr("框选图像", "Selected figure")}
                       className="h-12 max-w-[96px] object-contain"
                     />
                   </button>
@@ -781,12 +852,14 @@ export function CodexChatPane({
                   <div className="flex items-center gap-1 font-semibold text-[var(--accent)]">
                     {pendingQuote.imageDataUrl && <Crop className="h-3 w-3" />}
                     <span>
-                      {pendingQuote.imageDataUrl ? "框选" : "引用"} P.{pendingQuote.page}
+                      {pendingQuote.imageDataUrl
+                        ? tr("框选 P.{p}", "Area · p.{p}", { p: pendingQuote.page })
+                        : tr("引用 P.{p}", "Quote · p.{p}", { p: pendingQuote.page })}
                     </span>
                   </div>
                   {pendingQuote.text && (
                     <div className="mt-0.5 line-clamp-2 text-[var(--text-secondary)]">
-                      “{pendingQuote.text}”
+                      {tr("“{text}”", '"{text}"', { text: pendingQuote.text })}
                     </div>
                   )}
                 </div>
@@ -794,6 +867,7 @@ export function CodexChatPane({
               <button
                 type="button"
                 onClick={onClearQuote}
+                title={tr("移除引用", "Remove quote")}
                 className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-3.5 w-3.5" />
@@ -818,10 +892,10 @@ export function CodexChatPane({
             }}
             placeholder={
               !itemKey
-                ? "请先选择一篇文献"
+                ? tr("请先选择一篇文献", "Select a paper first")
                 : hasImageQuote
-                  ? "提问这张框选图（直接 Enter 解读）..."
-                  : "输入问题（Enter 发送）..."
+                  ? tr("提问这张框选图（直接 Enter 解读）...", "Ask about this figure (Enter to interpret)...")
+                  : tr("输入问题（Enter 发送）...", "Ask a question (Enter to send)...")
             }
             className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
@@ -830,11 +904,11 @@ export function CodexChatPane({
             <button
               type="button"
               onClick={() => void handleCancel()}
-              title="停止生成"
+              title={tr("停止生成", "Stop generating")}
               className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-red-500/90 px-3 text-xs font-medium text-white hover:bg-red-500"
             >
               <Square className="h-3 w-3 fill-current" />
-              停止
+              {tr("停止", "Stop")}
             </button>
           ) : (
             <button
@@ -844,15 +918,15 @@ export function CodexChatPane({
               className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               <Send className="h-3.5 w-3.5" />
-              发送
+              {tr("发送", "Send")}
             </button>
           )}
         </div>
 
         {streamUsage && (
           <div className="text-right text-[10px] tabular-nums text-[var(--text-muted)]">
-            输入 <AnimatedNumber value={streamUsage.inputTokens} localeString /> · 输出{" "}
-            <AnimatedNumber value={streamUsage.outputTokens} localeString /> tok
+            {tr("输入", "In")} <AnimatedNumber value={streamUsage.inputTokens} localeString /> ·{" "}
+            {tr("输出", "Out")} <AnimatedNumber value={streamUsage.outputTokens} localeString /> tok
           </div>
         )}
       </div>
@@ -868,13 +942,14 @@ export function CodexChatPane({
             <button
               type="button"
               onClick={() => setLightboxImageSrc(null)}
+              title={tr("关闭", "Close")}
               className="absolute top-2.5 right-2.5 z-10 rounded-lg bg-black/55 p-1.5 text-white hover:bg-black/75"
             >
               <X className="h-4 w-4" />
             </button>
             <img
               src={lightboxImageSrc}
-              alt="框选图像大图"
+              alt={tr("框选图像大图", "Selected figure preview")}
               className="max-h-[80vh] max-w-[82vw] rounded-lg bg-white object-contain"
             />
           </>

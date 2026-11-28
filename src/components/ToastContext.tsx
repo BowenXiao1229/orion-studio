@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useMemo, useRef, useStat
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { ORION_SPRING_SNAPPY } from "./Motion";
+import { useI18n } from "./I18nContext";
 
 export type ToastType = "info" | "success" | "warning" | "error";
 
@@ -32,6 +33,7 @@ interface ToastContextValue {
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const { tr } = useI18n();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
   const reducedMotion = useReducedMotion();
@@ -140,7 +142,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                     onClick={() => dismiss(item.id)}
                     className="rounded p-0.5 transition-colors hover:opacity-80"
                     style={{ color: "var(--text-muted)" }}
-                    aria-label="关闭提示"
+                    aria-label={tr("关闭提示", "Dismiss notification")}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>

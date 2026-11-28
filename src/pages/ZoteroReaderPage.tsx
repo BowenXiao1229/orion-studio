@@ -24,11 +24,13 @@ import {
 } from "../lib/tauri";
 import type { PageProps } from "../components/scholars/useOrionTheme";
 import { CollapsiblePane } from "../components/Motion";
+import { useI18n } from "../components/I18nContext";
 import { ZoteroLibraryPane } from "../components/zotero/ZoteroLibraryPane";
 import { PdfReaderPane, type PdfQuotePayload } from "../components/zotero/PdfReaderPane";
 import { CodexChatPane } from "../components/zotero/CodexChatPane";
 
 export function ZoteroReaderPage({ navContext }: PageProps) {
+  const { tr } = useI18n();
   // Panes visibility & resizable right pane width
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
@@ -193,27 +195,51 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
       const res = await zoteroFlushPendingWrites();
       if (res.writeModeUsed === "blocked") {
         const blockedMap: Record<string, string> = {
-          zotero_running: "Zotero 正在运行且未启用 Web API，请关闭 Zotero 后重试写回。",
-          sqlite_locked: "本地 Zotero 数据库正被锁定，请稍后重试。",
-          db_missing: "未找到本地 Zotero 数据库，请在设置中检查路径。",
+          zotero_running: tr(
+            "Zotero 正在运行且未启用 Web API，请关闭 Zotero 后重试写回。",
+            "Zotero is running without Web API enabled. Close Zotero and retry syncing.",
+          ),
+          sqlite_locked: tr(
+            "本地 Zotero 数据库正被锁定，请稍后重试。",
+            "Local Zotero database is locked. Please try again shortly.",
+          ),
+          db_missing: tr(
+            "未找到本地 Zotero 数据库，请在设置中检查路径。",
+            "Local Zotero database not found. Check the path in Settings.",
+          ),
         };
         const msg =
           res.errors?.[0] ||
           (res.blockedReason ? blockedMap[res.blockedReason] : null) ||
-          "Zotero 正在运行，请关闭后重试写回。";
+          tr(
+            "Zotero 正在运行，请关闭后重试写回。",
+            "Zotero is running. Close Zotero and retry syncing.",
+          );
         setFlushFeedback(msg);
       } else {
         setFlushFeedback(
-          `写回完成：成功 ${res.flushed} 条${res.failed > 0 ? `，失败 ${res.failed} 条` : ""}`,
+          res.failed > 0
+            ? tr(
+                "写回完成：成功 {flushed} 条，失败 {failed} 条",
+                "Sync complete: {flushed} synced, {failed} failed",
+                { flushed: res.flushed, failed: res.failed },
+              )
+            : tr("写回完成：成功 {flushed} 条", "Sync complete: {flushed} synced", {
+                flushed: res.flushed,
+              }),
         );
       }
       await handleZoteroMutated();
     } catch (err) {
-      setFlushFeedback(`写回失败：${err instanceof Error ? err.message : String(err)}`);
+      setFlushFeedback(
+        tr("写回失败：{err}", "Sync failed: {err}", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setFlushing(false);
     }
-  }, [handleZoteroMutated]);
+  }, [handleZoteroMutated, tr]);
 
   const handleEnterItem = useCallback((item: ZoteroItemSummary) => {
     setSelectedItemKey(item.key);
@@ -249,7 +275,7 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
             type="button"
             data-ripple="true"
             onClick={() => setLeftOpen((v) => !v)}
-            title={leftOpen ? "折叠左侧栏" : "展开左侧栏"}
+            title={leftOpen ? tr("折叠左侧栏", "Collapse sidebar") : tr("展开左侧栏", "Expand sidebar")}
             className="orion-btn-ghost rounded-md p-1"
           >
             {leftOpen ? (
@@ -270,12 +296,12 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
               className="orion-btn-ghost inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs text-[var(--accent)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              文献列表
+              {tr("文献列表", "Library")}
             </button>
           )}
 
           <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            {itemDetail?.summary.title || "Zotero 伴读"}
+            {itemDetail?.summary.title || tr("Zotero 伴读", "Zotero Reader")}
           </span>
           {itemDetail?.summary.year && (
             <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
@@ -288,18 +314,18 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
           type="button"
           data-ripple="true"
           onClick={() => setRightOpen((v) => !v)}
-          title={rightOpen ? "隐藏 AI 伴读" : "展开 AI 伴读"}
+          title={rightOpen ? tr("隐藏 AI 伴读", "Hide AI companion") : tr("展开 AI 伴读", "Show AI companion")}
           className="orion-btn-ghost shrink-0 px-2 py-1 text-xs"
         >
           {rightOpen ? (
             <>
               <PanelRightClose className="h-4 w-4" />
-              <span className="hidden sm:inline">隐藏伴读</span>
+              <span className="hidden sm:inline">{tr("隐藏伴读", "Hide AI")}</span>
             </>
           ) : (
             <>
               <PanelRightOpen className="h-4 w-4 text-[var(--accent)]" />
-              <span className="hidden sm:inline">展开伴读</span>
+              <span className="hidden sm:inline">{tr("展开伴读", "Show AI")}</span>
             </>
           )}
         </button>
@@ -382,7 +408,7 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
               draggingRef.current = true;
               document.body.style.cursor = "col-resize";
             }}
-            title="拖拽调整侧栏宽度"
+            title={tr("拖拽调整侧栏宽度", "Drag to resize panel")}
             className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--accent)]/60"
           />
         )}
