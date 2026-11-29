@@ -2707,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "orion-studio"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2727,6 +2727,7 @@ dependencies = [
  "tokio",
  "urlencoding",
  "uuid",
+ "winreg",
 ]
 
 [[package]]

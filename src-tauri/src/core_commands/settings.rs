@@ -4,6 +4,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use tauri::State;
 
+use crate::autostart::{self, AutoStartBackend, SystemAutoStart};
 use crate::core_models::TopicRenameResult;
 use crate::db::{self, AppSettings};
 use crate::state::AppState;
@@ -24,6 +25,7 @@ fn normalize_setting_key(raw: &str) -> &str {
         "userAffiliation" => "user_affiliation",
         "onboardingCompleted" => "onboarding_completed",
         "closeToTray" => "close_to_tray",
+        "autoStart" | "auto_start" => "auto_start",
         "codexSavedModels" | "codexSavedModelsJson" => "codex_saved_models_json",
         "ncbiApiKey" => "ncbi_api_key",
         "semanticScholarApiKey" => "semantic_scholar_api_key",
@@ -99,15 +101,65 @@ fn normalize_string_list_json(raw: &str) -> Result<String> {
     Ok(serde_json::to_string(&deduped)?)
 }
 
-pub fn settings_update_inner(
+struct NoopAutoStart;
+
+impl AutoStartBackend for NoopAutoStart {
+    fn is_enabled(&self) -> Result<bool> {
+        Err(anyhow!("noop"))
+    }
+
+    fn set_enabled(&self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub fn settings_get_all_with_backend(
+    conn: &Connection,
+    backend: &dyn AutoStartBackend,
+) -> Result<AppSettings> {
+    let mut settings = db::load_app_settings(conn)?;
+    if let Ok(system_enabled) = backend.is_enabled() {
+        if settings.auto_start != system_enabled {
+            let _ = db::set_setting(
+                conn,
+                "auto_start",
+                if system_enabled { "true" } else { "false" },
+            );
+            settings.auto_start = system_enabled;
+        }
+    }
+    Ok(settings)
+}
+
+pub fn settings_update_with_backend(
     conn: &Connection,
     updates: HashMap<String, String>,
+    backend: &dyn AutoStartBackend,
 ) -> Result<AppSettings> {
+    let mut pending_auto_start: Option<bool> = None;
+    let mut other_updates: Vec<(String, String)> = Vec::with_capacity(updates.len());
+
     for (raw_key, value) in updates {
         let key = normalize_setting_key(raw_key.trim());
         if key.is_empty() || is_readonly_flag_key(key) {
             continue;
         }
+        if key == "auto_start" {
+            let parsed = autostart::parse_bool_setting(&value)?;
+            pending_auto_start = Some(parsed);
+            continue;
+        }
+        other_updates.push((key.to_string(), value));
+    }
+
+    // Apply system auto-start change before persisting to DB so OS errors never leave DB out of sync.
+    if let Some(enabled) = pending_auto_start {
+        backend.set_enabled(enabled)?;
+        db::set_setting(conn, "auto_start", if enabled { "true" } else { "false" })?;
+    }
+
+    for (key, value) in other_updates {
+        let key = key.as_str();
         if is_secret_setting_key(key) {
             let trimmed = value.trim();
             if trimmed.is_empty() {
@@ -142,7 +194,46 @@ pub fn settings_update_inner(
         db::set_setting(conn, key, value.trim())?;
     }
 
-    db::load_app_settings(conn)
+    let mut settings = db::load_app_settings(conn)?;
+    if let Some(enabled) = pending_auto_start {
+        settings.auto_start = enabled;
+    } else if let Ok(system_enabled) = backend.is_enabled() {
+        if settings.auto_start != system_enabled {
+            let _ = db::set_setting(
+                conn,
+                "auto_start",
+                if system_enabled { "true" } else { "false" },
+            );
+            settings.auto_start = system_enabled;
+        }
+    }
+    Ok(settings)
+}
+
+pub fn settings_update_inner(
+    conn: &Connection,
+    updates: HashMap<String, String>,
+) -> Result<AppSettings> {
+    settings_update_with_backend(conn, updates, &NoopAutoStart)
+}
+
+pub fn autostart_get_status_with_backend(
+    conn: &Connection,
+    backend: &dyn AutoStartBackend,
+) -> Result<bool> {
+    let enabled = backend.is_enabled()?;
+    let _ = db::set_setting(conn, "auto_start", if enabled { "true" } else { "false" });
+    Ok(enabled)
+}
+
+pub fn autostart_set_enabled_with_backend(
+    conn: &Connection,
+    enabled: bool,
+    backend: &dyn AutoStartBackend,
+) -> Result<bool> {
+    backend.set_enabled(enabled)?;
+    db::set_setting(conn, "auto_start", if enabled { "true" } else { "false" })?;
+    Ok(enabled)
 }
 
 pub fn topic_rename_references_inner(
@@ -190,7 +281,7 @@ pub fn topic_rename_references_inner(
 #[tauri::command]
 pub fn settings_get_all(state: State<'_, AppState>) -> Result<AppSettings, String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
-    db::load_app_settings(&conn).map_err(|e| e.to_string())
+    settings_get_all_with_backend(&conn, &SystemAutoStart).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -199,7 +290,19 @@ pub fn settings_update(
     updates: HashMap<String, String>,
 ) -> Result<AppSettings, String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
-    settings_update_inner(&conn, updates).map_err(|e| e.to_string())
+    settings_update_with_backend(&conn, updates, &SystemAutoStart).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn autostart_get_status(state: State<'_, AppState>) -> Result<bool, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    autostart_get_status_with_backend(&conn, &SystemAutoStart).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn autostart_set_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    autostart_set_enabled_with_backend(&conn, enabled, &SystemAutoStart).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -314,5 +417,93 @@ mod tests {
             assert_eq!(updated.theme, "light");
             assert_eq!(updated.user_name, "Dr. Orion");
         }
+    }
+
+    #[test]
+    fn test_autostart_settings_sync_idempotency_and_rollback() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct FakeAutoStart {
+            enabled: AtomicBool,
+            write_calls: AtomicUsize,
+            fail_next_write: AtomicBool,
+        }
+
+        impl FakeAutoStart {
+            fn new(initial: bool) -> Self {
+                Self {
+                    enabled: AtomicBool::new(initial),
+                    write_calls: AtomicUsize::new(0),
+                    fail_next_write: AtomicBool::new(false),
+                }
+            }
+        }
+
+        impl AutoStartBackend for FakeAutoStart {
+            fn is_enabled(&self) -> Result<bool> {
+                Ok(self.enabled.load(Ordering::SeqCst))
+            }
+
+            fn set_enabled(&self, enabled: bool) -> Result<()> {
+                self.write_calls.fetch_add(1, Ordering::SeqCst);
+                if self.fail_next_write.swap(false, Ordering::SeqCst) {
+                    return Err(anyhow!("registry write blocked"));
+                }
+                self.enabled.store(enabled, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+        let backend = FakeAutoStart::new(false);
+
+        // 1. Default must be false
+        let initial = settings_get_all_with_backend(&conn, &backend).unwrap();
+        assert!(!initial.auto_start);
+        assert_eq!(backend.write_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Updating unrelated settings must NOT invoke OS auto-start writes
+        let mut theme_only = HashMap::new();
+        theme_only.insert("theme".into(), "light".into());
+        let after_theme = settings_update_with_backend(&conn, theme_only, &backend).unwrap();
+        assert_eq!(after_theme.theme, "light");
+        assert!(!after_theme.auto_start);
+        assert_eq!(backend.write_calls.load(Ordering::SeqCst), 0);
+
+        // 3. Enable via camelCase `autoStart`
+        let mut enable_map = HashMap::new();
+        enable_map.insert("autoStart".into(), "true".into());
+        let enabled = settings_update_with_backend(&conn, enable_map, &backend).unwrap();
+        assert!(enabled.auto_start);
+        assert!(backend.is_enabled().unwrap());
+        assert_eq!(backend.write_calls.load(Ordering::SeqCst), 1);
+
+        // 4. External drift: user disables in OS -> settings_get_all reconciles to false
+        backend.enabled.store(false, Ordering::SeqCst);
+        let reconciled = settings_get_all_with_backend(&conn, &backend).unwrap();
+        assert!(!reconciled.auto_start);
+        assert_eq!(db::get_setting(&conn, "auto_start").unwrap().as_deref(), Some("false"));
+
+        // 5. Registry write failure must not corrupt DB setting
+        backend.fail_next_write.store(true, Ordering::SeqCst);
+        let mut fail_enable = HashMap::new();
+        fail_enable.insert("auto_start".into(), "true".into());
+        assert!(settings_update_with_backend(&conn, fail_enable, &backend).is_err());
+        assert_eq!(db::get_setting(&conn, "auto_start").unwrap().as_deref(), Some("false"));
+
+        // 6. Invalid boolean is rejected without touching backend
+        let before_invalid = backend.write_calls.load(Ordering::SeqCst);
+        let mut invalid = HashMap::new();
+        invalid.insert("auto_start".into(), "not-a-bool".into());
+        assert!(settings_update_with_backend(&conn, invalid, &backend).is_err());
+        assert_eq!(backend.write_calls.load(Ordering::SeqCst), before_invalid);
+
+        // 7. Standalone command helpers roundtrip & idempotency
+        assert!(autostart_set_enabled_with_backend(&conn, true, &backend).unwrap());
+        assert!(autostart_get_status_with_backend(&conn, &backend).unwrap());
+        assert!(!autostart_set_enabled_with_backend(&conn, false, &backend).unwrap());
+        assert!(!autostart_set_enabled_with_backend(&conn, false, &backend).unwrap());
+        assert!(!autostart_get_status_with_backend(&conn, &backend).unwrap());
     }
 }

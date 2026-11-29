@@ -55,7 +55,7 @@ pub fn generate_unique_zotero_key(conn: &Connection, library_id: i64) -> Result<
     Err(anyhow!("无法生成唯一的 Zotero 8 位对象键"))
 }
 
-/// Computes Zotero 7 `itemAnnotations.sortIndex`: `PPPPP|CCCCCC|TTTTT`
+/// Computes Zotero `itemAnnotations.sortIndex`: `PPPPP|CCCCCC|TTTTT`
 /// - `PPPPP`: 5-digit 0-based page index
 /// - `CCCCCC`: 6-digit char offset on page (000000 if unknown)
 /// - `TTTTT`: 5-digit top-down Y offset (`round(page_height_pt - max_y)`) so reading order sorts top-to-bottom.
@@ -215,7 +215,7 @@ fn markdown_to_simple_html(md: &str) -> String {
     html
 }
 
-/// Wraps note content into the exact Zotero 7 ProseMirror HTML envelope (`zotero-note znv1`).
+/// Wraps note content into the exact Zotero ProseMirror HTML envelope (`zotero-note znv1`).
 pub fn wrap_zotero_note_html(title: &str, content: &str, is_html: bool) -> (String, String) {
     let clean_title: String = title
         .trim()
@@ -353,7 +353,7 @@ fn attach_tags_tx(conn: &Connection, item_id: i64, tags: &[String]) -> Result<()
     Ok(())
 }
 
-/// Inserts a native Zotero 7 PDF annotation directly into an open SQLite connection (inside an active tx).
+/// Inserts a native Zotero PDF annotation directly into an open SQLite connection (inside an active tx).
 /// Verified invariants:
 /// - `items`: `version = 0, synced = 0, clientVersion = 0`, UTC timestamps
 /// - `itemAnnotations`: `parentItemID` = attachment `itemID`, `isExternal = 0`
@@ -428,7 +428,7 @@ pub fn insert_annotation_in_tx(
     Ok((key, now))
 }
 
-/// Inserts a native Zotero 7 child note directly into an open SQLite connection (inside an active tx).
+/// Inserts a native Zotero child note directly into an open SQLite connection (inside an active tx).
 /// Verified invariants:
 /// - `items`: `version = 0, synced = 0, clientVersion = 0`, UTC timestamps
 /// - `itemNotes`: `parentItemID` = bibliographic parent paper `itemID`
@@ -477,7 +477,7 @@ pub fn insert_note_in_tx(conn: &Connection, payload: &PendingNotePayload) -> Res
     Ok((key, now))
 }
 
-/// Safely deletes a Zotero 7 PDF annotation inside an active SQLite transaction.
+/// Safely deletes a Zotero PDF annotation inside an active SQLite transaction.
 /// - Local-only unsynced annotations (`version == 0 && synced == 0`): cleanly cascade-delete from `itemTags`, `itemAnnotations`, and `items`.
 /// - Synced annotations (`version > 0 || synced != 0`): Zotero-native soft-delete via `deletedItems` + `items.synced = 0`, preserving full Zotero cloud sync consistency.
 pub fn delete_annotation_in_tx(conn: &Connection, key: &str) -> Result<bool> {

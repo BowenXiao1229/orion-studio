@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -6,11 +6,14 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  Compass,
   Globe,
   Loader2,
   Moon,
+  Plus,
   Sun,
   Terminal,
+  Trash2,
   User,
   X,
 } from "lucide-react";
@@ -19,8 +22,16 @@ import type {
   AppSettings,
   CodexStatus,
   ReasoningEffort,
+  ResearchTopic,
 } from "../types/orion";
-import { codexGetStatus, isTauriRuntime, settingsUpdate } from "../lib/tauri";
+import {
+  codexGetStatus,
+  isTauriRuntime,
+  settingsUpdate,
+  topicDelete,
+  topicList,
+  topicUpsert,
+} from "../lib/tauri";
 import { OrionLogo } from "./OrionLogo";
 import { AiModelSelector } from "./AiModelSelector";
 import { CodexLoginPanel } from "./CodexLoginPanel";
@@ -38,7 +49,7 @@ interface OnboardingWizardProps {
   onCompleted: (updated: AppSettings) => void;
 }
 
-type WizardStep = 0 | 1;
+type WizardStep = 0 | 1 | 2;
 
 const EFFORT_ITEMS: Array<{ value: ReasoningEffort; label: string }> = [
   { value: "low", label: "low" },
@@ -46,6 +57,17 @@ const EFFORT_ITEMS: Array<{ value: ReasoningEffort; label: string }> = [
   { value: "high", label: "high" },
   { value: "xhigh", label: "xhigh" },
 ];
+
+const COLOR_SWATCHES = [
+  "#2f81f7",
+  "#6366f1",
+  "#10b981",
+  "#f0883e",
+  "#ec4899",
+  "#a371f7",
+  "#06b6d4",
+  "#64748b",
+] as const;
 
 export function OnboardingWizard({
   open,
@@ -58,8 +80,16 @@ export function OnboardingWizard({
   const toast = useToast();
 
   const [step, setStep] = useState<WizardStep>(0);
+  const [stepDir, setStepDir] = useState<1 | -1>(1);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.4");
+  const [appVersion, setAppVersion] = useState("1.5.5");
+  const wasOpenRef = useRef(false);
+  const hydratedSettingsRef = useRef(false);
+
+  const goToStep = (next: WizardStep) => {
+    setStepDir(next >= step ? 1 : -1);
+    setStep(next);
+  };
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -78,7 +108,18 @@ export function OnboardingWizard({
   const [userName, setUserName] = useState("");
   const [userAffiliation, setUserAffiliation] = useState("");
 
-  // Step 2: Dual AI Provider & Desktop Preferences
+  // Step 2: Research Lines (no built-in defaults; user configures their own)
+  const [topics, setTopics] = useState<ResearchTopic[]>([]);
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const [lineName, setLineName] = useState("");
+  const [lineColor, setLineColor] = useState<string>(COLOR_SWATCHES[0]);
+  const [lineKeywords, setLineKeywords] = useState<string[]>([]);
+  const [lineKeywordDraft, setLineKeywordDraft] = useState("");
+  const [lineDescription, setLineDescription] = useState("");
+  const [addingTopic, setAddingTopic] = useState(false);
+  const [deletingTopicId, setDeletingTopicId] = useState<string | null>(null);
+
+  // Step 3: Dual AI Provider & Desktop Preferences
   const [aiProviderMode, setAiProviderMode] = useState<AiProviderMode>("codex_cli");
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
   const [codexModel, setCodexModel] = useState("");
@@ -93,9 +134,56 @@ export function OnboardingWizard({
   const [closeToTray, setCloseToTray] = useState(true);
 
   useEffect(() => {
-    if (!open) return;
-    setStep(0);
-    if (initialSettings) {
+    if (!open) {
+      wasOpenRef.current = false;
+      hydratedSettingsRef.current = false;
+      return;
+    }
+
+    let disposed = false;
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+
+    if (justOpened) {
+      setStep(0);
+      setStepDir(1);
+      setLineName("");
+      setLineKeywords([]);
+      setLineKeywordDraft("");
+      setLineDescription("");
+
+      if (isTauriRuntime()) {
+        codexGetStatus()
+          .then((st) => {
+            if (disposed) return;
+            setCodexStatus(st);
+            if (st.configuredModel) {
+              setCodexModel((prev) => prev || st.configuredModel);
+            }
+          })
+          .catch(() => {});
+
+        setTopicsLoading(true);
+        topicList()
+          .then((list) => {
+            if (disposed) return;
+            setTopics(list);
+            setLineColor(COLOR_SWATCHES[list.length % COLOR_SWATCHES.length]);
+          })
+          .catch(() => {
+            if (!disposed) setTopics([]);
+          })
+          .finally(() => {
+            if (!disposed) setTopicsLoading(false);
+          });
+      } else {
+        setTopics([]);
+        setLineColor(COLOR_SWATCHES[0]);
+      }
+    }
+
+    if (initialSettings && !hydratedSettingsRef.current) {
+      hydratedSettingsRef.current = true;
       setUserName(initialSettings.userName || "");
       setUserAffiliation(initialSettings.userAffiliation || "");
       setAiProviderMode(
@@ -110,17 +198,106 @@ export function OnboardingWizard({
       setCustomApiSavedModels(initialSettings.customApiSavedModels ?? []);
       setCloseToTray(initialSettings.closeToTray ?? true);
     }
-    if (isTauriRuntime()) {
-      codexGetStatus()
-        .then((st) => {
-          setCodexStatus(st);
-          if (st.configuredModel) {
-            setCodexModel((prev) => prev || st.configuredModel);
-          }
-        })
-        .catch(() => {});
-    }
+
+    return () => {
+      disposed = true;
+    };
   }, [open, initialSettings]);
+
+  const commitLineKeywordDraft = () => {
+    const pieces = lineKeywordDraft
+      .split(/[,，\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (pieces.length === 0) return;
+    setLineKeywords((prev) => Array.from(new Set([...prev, ...pieces])));
+    setLineKeywordDraft("");
+  };
+
+  const handleAddTopic = async (e?: React.FormEvent): Promise<boolean> => {
+    e?.preventDefault();
+    const cleanName = lineName.trim();
+    if (!cleanName) {
+      toast.warning(tr("请输入研究线名称", "Please enter a research line name"));
+      return false;
+    }
+
+    if (topics.some((t) => t.name.trim().toLowerCase() === cleanName.toLowerCase())) {
+      toast.warning(
+        tr("已存在同名研究线「{name}」", 'Research line "{name}" already exists', {
+          name: cleanName,
+        }),
+      );
+      return false;
+    }
+
+    const extraKw = lineKeywordDraft
+      .split(/[,，\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const mergedKeywords = Array.from(new Set([...lineKeywords, ...extraKw]));
+
+    setAddingTopic(true);
+    try {
+      const created = await topicUpsert({
+        id: null,
+        name: cleanName,
+        color: lineColor,
+        description: lineDescription.trim(),
+        keywords: mergedKeywords,
+        active: true,
+      });
+      const refreshed = await topicList().catch(() => [...topics, created]);
+      setTopics(refreshed);
+      setLineName("");
+      setLineKeywords([]);
+      setLineKeywordDraft("");
+      setLineDescription("");
+      setLineColor(COLOR_SWATCHES[refreshed.length % COLOR_SWATCHES.length]);
+      window.dispatchEvent(new Event("orion:research-lines-updated"));
+      toast.success(
+        tr("已添加研究线「{name}」", 'Added research line "{name}"', {
+          name: created.name,
+        }),
+      );
+      return true;
+    } catch (err) {
+      toast.error(getErrorMessage(err), tr("添加研究线失败", "Failed to add research line"));
+      return false;
+    } finally {
+      setAddingTopic(false);
+    }
+  };
+
+  const handleDeleteTopic = async (topic: ResearchTopic) => {
+    setDeletingTopicId(topic.id);
+    try {
+      await topicDelete(topic.id);
+      setTopics((prev) => {
+        const next = prev.filter((t) => t.id !== topic.id);
+        setLineColor(COLOR_SWATCHES[next.length % COLOR_SWATCHES.length]);
+        return next;
+      });
+      window.dispatchEvent(new Event("orion:research-lines-updated"));
+      toast.success(
+        tr("已删除研究线「{name}」", 'Deleted research line "{name}"', {
+          name: topic.name,
+        }),
+      );
+    } catch (err) {
+      toast.error(getErrorMessage(err), tr("删除研究线失败", "Failed to delete research line"));
+    } finally {
+      setDeletingTopicId(null);
+    }
+  };
+
+  const handleNextFromResearchLines = async () => {
+    if (lineName.trim()) {
+      const ok = await handleAddTopic();
+      if (!ok) return;
+    }
+    goToStep(2);
+  };
 
   const handleFinish = async (skipped = false) => {
     if (!isTauriRuntime()) {
@@ -149,6 +326,7 @@ export function OnboardingWizard({
       const next = await settingsUpdate(updates);
       window.dispatchEvent(new Event("orion:settings-updated"));
       window.dispatchEvent(new Event("orion:ai-updated"));
+      window.dispatchEvent(new Event("orion:research-lines-updated"));
       onCompleted(next);
       toast.success(
         skipped
@@ -178,6 +356,14 @@ export function OnboardingWizard({
   };
 
   const boardPreviewTitle = userName.trim() || "Orion Studio";
+
+  const stepItems: Array<{ idx: WizardStep; label: string }> = [
+    { idx: 0, label: tr("1. 科研署名与外观", "1. Profile & Appearance") },
+    { idx: 1, label: tr("2. 设置研究线", "2. Research Lines") },
+    { idx: 2, label: tr("3. AI 推理引擎与偏好", "3. AI Engine & Preferences") },
+  ];
+
+  const isBusy = saving || addingTopic || Boolean(deletingTopicId);
 
   return (
     <SpringModal
@@ -249,7 +435,7 @@ export function OnboardingWizard({
 
           <button
             type="button"
-            disabled={saving}
+            disabled={isBusy}
             onClick={() => void handleFinish(true)}
             className="orion-btn-ghost px-2.5 py-1 text-[12px]"
             title={tr("跳过引导", "Skip setup")}
@@ -260,68 +446,66 @@ export function OnboardingWizard({
         </div>
       </div>
 
-        {/* Stepper */}
-        <div
-          className="flex items-center gap-2 px-6 py-2.5"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            borderBottom: "1px solid var(--border-subtle)",
-          }}
-        >
-          {[
-            { idx: 0 as WizardStep, label: tr("1. 科研署名与外观", "1. Profile & Appearance") },
-            { idx: 1 as WizardStep, label: tr("2. AI 推理引擎与偏好", "2. AI Engine & Preferences") },
-          ].map((item, i) => {
-            const active = step === item.idx;
-            const passed = step > item.idx;
-            return (
-              <button
-                key={item.idx}
-                type="button"
-                data-ripple="true"
-                onClick={() => setStep(item.idx)}
-                className="relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors"
-                style={{
-                  color: active
-                    ? "var(--accent)"
-                    : passed
-                      ? "var(--emerald)"
-                      : "var(--text-muted)",
-                }}
-              >
-                {active && (
-                  <ActivePill
-                    layoutId="onboarding-step-pill"
-                    className="pointer-events-none absolute inset-0 rounded-lg"
-                    style={{ backgroundColor: "var(--accent-soft)" }}
-                  />
+      {/* Stepper */}
+      <div
+        className="flex flex-wrap items-center gap-1.5 px-6 py-2.5"
+        style={{
+          backgroundColor: "var(--bg-elevated)",
+          borderBottom: "1px solid var(--border-subtle)",
+        }}
+      >
+        {stepItems.map((item, i) => {
+          const active = step === item.idx;
+          const passed = step > item.idx;
+          return (
+            <button
+              key={item.idx}
+              type="button"
+              data-ripple="true"
+              disabled={isBusy}
+              onClick={() => goToStep(item.idx)}
+              className="relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors"
+              style={{
+                color: active
+                  ? "var(--accent)"
+                  : passed
+                    ? "var(--emerald)"
+                    : "var(--text-muted)",
+              }}
+            >
+              {active && (
+                <ActivePill
+                  layoutId="onboarding-step-pill"
+                  className="pointer-events-none absolute inset-0 rounded-lg"
+                  style={{ backgroundColor: "var(--accent-soft)" }}
+                />
+              )}
+              <span className="relative z-10 flex items-center gap-1.5">
+                {passed && <Check className="h-3.5 w-3.5" />}
+                <span>{item.label}</span>
+                {i < stepItems.length - 1 && (
+                  <span className="ml-1 opacity-35" aria-hidden="true">
+                    /
+                  </span>
                 )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  {passed && <Check className="h-3.5 w-3.5" />}
-                  <span>{item.label}</span>
-                  {i === 0 && (
-                    <span className="ml-1 opacity-35" aria-hidden="true">
-                      /
-                    </span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
-          <AnimatePresence mode="wait" initial={false}>
-            {step === 0 ? (
-              <motion.div
-                key="onboarding-step-0"
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -10 }}
-                transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
-                className="space-y-5"
-              >
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <AnimatePresence mode="wait" initial={false}>
+          {step === 0 ? (
+            <motion.div
+              key="onboarding-step-0"
+              initial={{ opacity: 0, x: stepDir * 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -stepDir * 10 }}
+              transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
+              className="space-y-5"
+            >
               {/* Live Header Preview */}
               <div
                 className="rounded-xl p-4"
@@ -447,12 +631,311 @@ export function OnboardingWizard({
                 </div>
               </div>
             </motion.div>
-          ) : (
+          ) : step === 1 ? (
             <motion.div
               key="onboarding-step-1"
-              initial={{ opacity: 0, x: 10 }}
+              initial={{ opacity: 0, x: stepDir * 10 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 10 }}
+              exit={{ opacity: 0, x: -stepDir * 10 }}
+              transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
+              className="space-y-4"
+            >
+              {/* Intro Header */}
+              <div className="space-y-1">
+                <div
+                  className="flex items-center gap-2 text-[13.5px] font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  <Compass className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span>{tr("配置你的专属研究线", "Set Up Your Research Lines")}</span>
+                  <Badge variant="muted" size="xs" className="tabular-nums">
+                    {tr("{count} 条", "{count}", { count: topics.length })}
+                  </Badge>
+                </div>
+                <p className="text-[12px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  {tr(
+                    "研究线用于串联你的 Idea 灵感、学者文献匹配、时间轴与实验记录。软件不预置默认研究线，你可以现在添加一条或多条，也可直接跳过稍后在设置中配置。",
+                    "Research lines connect your ideas, scholar paper matching, timeline, and lab logs. No default lines are pre-installed — add one or more now, or skip and configure later in Settings.",
+                  )}
+                </p>
+              </div>
+
+              {/* Compact Add Research Line Form */}
+              <form
+                onSubmit={(e) => void handleAddTopic(e)}
+                className="space-y-3 rounded-xl border p-4"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+                  <div>
+                    <label
+                      className="mb-1 block text-[11.5px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("研究线名称 *", "Research Line Name *")}
+                    </label>
+                    <input
+                      type="text"
+                      value={lineName}
+                      onChange={(e) => setLineName(e.target.value)}
+                      placeholder={tr(
+                        "输入你的主攻课题或方向名称...",
+                        "Enter your research topic or project name...",
+                      )}
+                      className="orion-input w-full px-3 py-1.5 text-[13px]"
+                      autoFocus
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      className="mb-1.5 block text-[11.5px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("标识颜色", "Color")}
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {COLOR_SWATCHES.map((hex) => {
+                        const selected = lineColor.toLowerCase() === hex.toLowerCase();
+                        return (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => setLineColor(hex)}
+                            aria-label={tr("选择颜色 {hex}", "Select color {hex}", { hex })}
+                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110"
+                            style={{
+                              backgroundColor: hex,
+                              boxShadow: selected
+                                ? `0 0 0 2px var(--bg-elevated), 0 0 0 3.5px ${hex}`
+                                : undefined,
+                            }}
+                          >
+                            {selected && <Check className="h-2.5 w-2.5 text-white" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Keywords chip input */}
+                <div>
+                  <label
+                    className="mb-1 block text-[11.5px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {tr(
+                      "关联关键词（可选，用于学者文献自动匹配）",
+                      "Keywords (optional, for scholar paper matching)",
+                    )}
+                  </label>
+                  <div className="orion-input flex flex-wrap items-center gap-1.5 px-2.5 py-1.5">
+                    {lineKeywords.map((kw) => (
+                      <span
+                        key={kw}
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px]"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        {kw}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLineKeywords((prev) => prev.filter((k) => k !== kw))
+                          }
+                          aria-label={tr("移除关键词 {kw}", "Remove keyword {kw}", { kw })}
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                    <input
+                      type="text"
+                      value={lineKeywordDraft}
+                      onChange={(e) => setLineKeywordDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === "Enter" || e.key === "," || e.key === "，") {
+                          e.preventDefault();
+                          commitLineKeywordDraft();
+                        } else if (
+                          e.key === "Backspace" &&
+                          !lineKeywordDraft &&
+                          lineKeywords.length > 0
+                        ) {
+                          setLineKeywords((prev) => prev.slice(0, -1));
+                        }
+                      }}
+                      onBlur={commitLineKeywordDraft}
+                      placeholder={tr(
+                        "输入关键词后按回车或逗号添加...",
+                        "Type keywords and press Enter or comma...",
+                      )}
+                      className="min-w-[140px] flex-1 bg-transparent py-0.5 text-[12px] outline-none"
+                      style={{ color: "var(--text-primary)" }}
+                    />
+                  </div>
+                </div>
+
+                {/* Description + Add Action */}
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+                  <div className="flex-1">
+                    <label
+                      className="mb-1 block text-[11.5px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("方向说明 / 备注（可选）", "Description / Notes (optional)")}
+                    </label>
+                    <input
+                      type="text"
+                      value={lineDescription}
+                      onChange={(e) => setLineDescription(e.target.value)}
+                      placeholder={tr("课题目标或阶段备注", "Project goals or stage notes")}
+                      className="orion-input w-full px-3 py-1.5 text-[12.5px]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={addingTopic || !lineName.trim()}
+                    className="orion-btn-primary shrink-0 px-3.5 py-1.5 text-[12.5px]"
+                  >
+                    {addingTopic ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5" />
+                    )}
+                    {tr("添加研究线", "Add Line")}
+                  </button>
+                </div>
+              </form>
+
+              {/* Added Research Lines List */}
+              <div className="space-y-2">
+                <div
+                  className="flex items-center justify-between text-[11.5px] font-medium"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <span>{tr("已添加的研究线", "Added Research Lines")}</span>
+                  <span className="tabular-nums">
+                    {tr("{count} 条", "{count}", { count: topics.length })}
+                  </span>
+                </div>
+
+                {topicsLoading && topics.length === 0 ? (
+                  <div className="flex items-center justify-center py-6">
+                    <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
+                  </div>
+                ) : topics.length === 0 ? (
+                  <div
+                    className="rounded-xl border border-dashed px-4 py-5 text-center text-[12px]"
+                    style={{
+                      borderColor: "var(--border-strong)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {tr(
+                      "当前暂无研究线。可在上方添加一条或多条，或点击右下角跳过稍后配置。",
+                      "No research lines added yet. Add one or more above, or skip to configure later.",
+                    )}
+                  </div>
+                ) : (
+                  <div className="max-h-[180px] space-y-2 overflow-y-auto pr-0.5">
+                    {topics.map((topic) => (
+                      <div
+                        key={topic.id}
+                        className="relative flex items-start justify-between gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5"
+                        style={{
+                          backgroundColor: "var(--bg-elevated)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <span
+                          className="absolute top-0 bottom-0 left-0 w-[3px]"
+                          style={{ backgroundColor: topic.color || "var(--accent)" }}
+                        />
+                        <div className="min-w-0 flex-1 pl-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: topic.color || "var(--accent)" }}
+                            />
+                            <span
+                              className="truncate text-[13px] font-semibold"
+                              style={{ color: "var(--text-primary)" }}
+                            >
+                              {topic.name}
+                            </span>
+                          </div>
+                          {topic.description && (
+                            <p
+                              className="mt-0.5 line-clamp-1 text-[11.5px]"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {topic.description}
+                            </p>
+                          )}
+                          {topic.keywords.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {topic.keywords.slice(0, 6).map((kw) => (
+                                <span
+                                  key={kw}
+                                  className="rounded border px-1.5 py-0.5 text-[10.5px]"
+                                  style={{
+                                    backgroundColor: "var(--bg-surface)",
+                                    borderColor: "var(--border-subtle)",
+                                    color: "var(--text-secondary)",
+                                  }}
+                                >
+                                  {kw}
+                                </span>
+                              ))}
+                              {topic.keywords.length > 6 && (
+                                <span
+                                  className="px-1 text-[10.5px]"
+                                  style={{ color: "var(--text-muted)" }}
+                                >
+                                  +{topic.keywords.length - 6}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={deletingTopicId === topic.id}
+                          onClick={() => void handleDeleteTopic(topic)}
+                          title={tr("删除研究线", "Delete research line")}
+                          aria-label={tr("删除研究线 {name}", "Delete research line {name}", {
+                            name: topic.name,
+                          })}
+                          className="orion-btn-ghost shrink-0 p-1.5 hover:text-[var(--danger)]"
+                        >
+                          {deletingTopicId === topic.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="onboarding-step-2"
+              initial={{ opacity: 0, x: stepDir * 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -stepDir * 10 }}
               transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
               className="space-y-4"
             >
@@ -608,7 +1091,10 @@ export function OnboardingWizard({
                 style={{ borderColor: "var(--border-subtle)" }}
               >
                 <div>
-                  <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  <div
+                    className="text-[13px] font-semibold"
+                    style={{ color: "var(--text-primary)" }}
+                  >
                     {tr("关闭窗口时最小化到系统托盘", "Minimize to system tray on close")}
                   </div>
                   <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
@@ -659,62 +1145,102 @@ export function OnboardingWizard({
               </div>
             </motion.div>
           )}
-          </AnimatePresence>
+        </AnimatePresence>
+      </div>
+
+      {/* Footer */}
+      <div
+        className="flex items-center justify-between gap-3 px-6 py-3.5"
+        style={{
+          borderTop: "1px solid var(--border-subtle)",
+          backgroundColor: "var(--bg-elevated)",
+        }}
+      >
+        <div>
+          {step > 0 ? (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => goToStep((step - 1) as WizardStep)}
+              className="orion-btn-secondary px-3.5 py-1.5 text-[12.5px]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {tr("上一步", "Back")}
+            </button>
+          ) : (
+            <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {tr("后续可随时在「设置中心」修改", "You can change these anytime in Settings")}
+            </span>
+          )}
         </div>
 
-        {/* Footer */}
-        <div
-          className="flex items-center justify-between gap-3 px-6 py-3.5"
-          style={{
-            borderTop: "1px solid var(--border-subtle)",
-            backgroundColor: "var(--bg-elevated)",
-          }}
-        >
-          <div>
-            {step > 0 ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setStep(0)}
-                className="orion-btn-secondary px-3.5 py-1.5 text-[12.5px]"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                {tr("上一步", "Back")}
-              </button>
-            ) : (
-              <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {tr("后续可随时在「设置中心」修改", "You can change these anytime in Settings")}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {step === 0 ? (
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className="orion-btn-primary px-4 py-1.5 text-[12.5px]"
-              >
-                {tr("下一步", "Next")}
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleFinish(false)}
-                className="orion-btn-primary px-4 py-1.5 text-[13px]"
-              >
-                {saving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Check className="h-3.5 w-3.5" />
-                )}
-                {tr("进入工作台", "Get Started")}
-              </button>
-            )}
-          </div>
+        <div className="flex items-center gap-2">
+          {step === 0 ? (
+            <button
+              type="button"
+              onClick={() => goToStep(1)}
+              className="orion-btn-primary px-4 py-1.5 text-[12.5px]"
+            >
+              {tr("下一步", "Next")}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          ) : step === 1 ? (
+            <>
+              {lineName.trim() ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => goToStep(2)}
+                    className="orion-btn-ghost px-3 py-1.5 text-[12px]"
+                  >
+                    {tr("不保存，直接继续", "Continue without saving")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleNextFromResearchLines()}
+                    className="orion-btn-primary px-4 py-1.5 text-[12.5px]"
+                  >
+                    {addingTopic ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    {tr("添加并继续", "Add & Next")}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => goToStep(2)}
+                  className="orion-btn-primary px-4 py-1.5 text-[12.5px]"
+                >
+                  {topics.length === 0
+                    ? tr("跳过，下一步", "Skip & Next")
+                    : tr("下一步", "Next")}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleFinish(false)}
+              className="orion-btn-primary px-4 py-1.5 text-[13px]"
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Check className="h-3.5 w-3.5" />
+              )}
+              {tr("进入工作台", "Get Started")}
+            </button>
+          )}
         </div>
+      </div>
     </SpringModal>
   );
 }

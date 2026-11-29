@@ -1,18 +1,18 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.4-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
+[![Release](https://img.shields.io/badge/release-v1.5.5-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
 
-面向日常科研工作的本地优先（Local-First）桌面工作台。基于 Tauri v2、Rust 与 React 构建，把 Zotero 7 PDF 伴读、学者论文追踪、每日实验记录与研究灵感整合在一个原生客户端里，所有数据保存在本机 SQLite。
+面向日常科研工作的本地优先（Local-First）桌面工作台。基于 Tauri v2、Rust 与 React 构建，把 Zotero PDF 伴读、学者论文追踪、每日实验记录与研究灵感整合在一个原生客户端里，所有数据保存在本机 SQLite。
 
-![Orion Studio Zotero 7 PDF 伴读](docs/screenshots/zotero-reader.png)
+![Orion Studio Zotero PDF 伴读](docs/screenshots/zotero-reader.png)
 
 ## 主要工作流
 
-### Zotero 7 PDF 伴读与安全回写
+### Zotero PDF 伴读与安全回写
 
 - **不锁库读取**：从本地 `zotero.sqlite` 创建独立只读快照，Zotero 运行期间照常浏览目录、标签与全文 PDF（内置 `pdf.js`）。
 - **高亮大纲与图表框选**：双击文献可切换至高亮大纲侧栏，按页码或颜色筛选并跳转定位；在图表或空白区域直接鼠标左键框选（覆盖文字区域时按住 `Alt` 拖动），即可裁剪高清截图发送给视觉模型或存为带图 Idea。
@@ -50,9 +50,9 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.5.4)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4) 下载最新 Windows 安装包：
+前往 [GitHub Releases (v1.5.5)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5) 下载最新 Windows 安装包：
 
-- `Orion Studio_1.5.4_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
+- `Orion Studio_1.5.5_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ## 配置说明

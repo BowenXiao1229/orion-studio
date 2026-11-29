@@ -215,6 +215,14 @@ export function traySetLanguage(lang: string): Promise<void> {
   return assertTauri<void>("tray_set_language", { lang });
 }
 
+export function autostartGetStatus(): Promise<boolean> {
+  return assertTauri<boolean>("autostart_get_status");
+}
+
+export function autostartSetEnabled(enabled: boolean): Promise<boolean> {
+  return assertTauri<boolean>("autostart_set_enabled", { enabled });
+}
+
 export function appCheckGithubUpdate(force?: boolean): Promise<GithubUpdateInfo> {
   return assertTauri<GithubUpdateInfo>("app_check_github_update", {
     force: force ?? false,
@@ -566,7 +574,7 @@ export function labDailyNoteDelete(id: string): Promise<void> {
 }
 
 // ============================================================
-// Module 4: Zotero 7 Reader & Safe Write-Back
+// Module 4: Zotero Reader & Safe Write-Back
 // ============================================================
 export function zoteroGetStatus(): Promise<ZoteroStatus> {
   return assertTauri<ZoteroStatus>("zotero_get_status");
@@ -708,6 +716,8 @@ export const orionApi = {
   app: {
     quit: appQuit,
     setTrayLanguage: traySetLanguage,
+    getAutoStart: autostartGetStatus,
+    setAutoStart: autostartSetEnabled,
     checkGithubUpdate: appCheckGithubUpdate,
     listenNavigate: listenOrionNavigate,
   },

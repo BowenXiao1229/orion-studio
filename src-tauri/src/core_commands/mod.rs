@@ -284,4 +284,98 @@ mod tests {
         scholars::topic_delete_inner(&conn, &new_topic.id).unwrap();
         assert_eq!(scholars::scholar_list_inner(&conn).unwrap().len(), 0);
     }
+
+    #[test]
+    fn test_zero_research_lines_all_modules_work_cleanly() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        db::init_db(&conn).expect("init_db");
+
+        // Fresh DB must have 0 research topics and 0 default keywords
+        assert!(scholars::topic_list_inner(&conn).unwrap().is_empty());
+        let st = db::load_app_settings(&conn).unwrap();
+        assert!(st.research_topics_keywords.is_empty());
+        assert!(!st.auto_start);
+
+        // Dashboard with 0 topics & 0 records
+        let overview = dashboard::dashboard_get_overview_inner(&conn).unwrap();
+        assert!(overview.research_line_stats.is_empty());
+        assert_eq!(overview.scholar_count, 0);
+
+        // Capturing a paper with 0 research topics and 0 keywords must succeed without fallback defaults
+        let paper = scholars::insert_captured_paper_inner(
+            &conn,
+            CapturePaperInput {
+                url_or_title: "Quantum error correction on superconducting qubits".to_string(),
+                why_read: None,
+                scholar_id: None,
+                topic_id: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(paper.topic_id, None);
+        assert!(paper.matched_topics.is_empty());
+
+        // Creating ideas, timeline events, lab logs & daily notes with empty research_line works cleanly
+        let idea = ideas::idea_create_inner(
+            &conn,
+            IdeaInput {
+                title: "Untagged idea".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(idea.research_line, "");
+        assert_eq!(ideas::idea_list_inner(&conn, None, None, None).unwrap().len(), 1);
+
+        let ev = timeline::timeline_upsert_inner(
+            &conn,
+            TimelineEventInput {
+                event_type: "milestone".to_string(),
+                title: "General milestone".to_string(),
+                target_date: "2026-12-15".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(ev.research_line, "");
+        assert_eq!(timeline::timeline_list_inner(&conn, None, None).unwrap().len(), 1);
+
+        let log = lab::lab_log_upsert_inner(
+            &conn,
+            LabLogInput {
+                title: "General log".to_string(),
+                date: "2026-11-29".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(log.research_line, "");
+
+        let note = lab::lab_daily_note_upsert_inner(
+            &conn,
+            crate::core_models::LabDailyNoteInput {
+                id: None,
+                date: "2026-11-29".to_string(),
+                content: "General daily note".to_string(),
+                mentions: None,
+                research_line: None,
+                mood_tag: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(note.research_line, "");
+
+        // Dashboard still shows empty research_line_stats when all records have empty research_line
+        let overview_after = dashboard::dashboard_get_overview_inner(&conn).unwrap();
+        assert!(overview_after.research_line_stats.is_empty());
+        assert_eq!(overview_after.idea_total_count, 1);
+
+        // Renaming references when nothing matches returns 0 updated without error
+        let rename = settings::topic_rename_references_inner(&conn, "NonExistent", "New").unwrap();
+        assert_eq!(rename.ideas_updated, 0);
+        assert_eq!(rename.events_updated, 0);
+        assert_eq!(rename.logs_updated, 0);
+        assert_eq!(rename.daily_notes_updated, 0);
+    }
 }

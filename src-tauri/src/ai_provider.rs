@@ -390,6 +390,7 @@ mod tests {
             user_affiliation: String::new(),
             onboarding_completed: false,
             close_to_tray: true,
+            auto_start: false,
             codex_saved_models: saved.into_iter().map(String::from).collect(),
             ncbi_api_key_set: false,
             semantic_scholar_api_key_set: false,

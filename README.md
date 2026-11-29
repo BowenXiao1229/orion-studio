@@ -1,18 +1,18 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.4-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4)
+[![Release](https://img.shields.io/badge/release-v1.5.5-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
-A local-first desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, it combines Zotero 7 PDF reading, scholar tracking, daily lab logs, and research notes in a single native client with all data stored locally.
+A local-first desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, it combines Zotero PDF reading, scholar tracking, daily lab logs, and research notes in a single native client with all data stored locally.
 
-![Orion Studio Zotero 7 PDF reader and highlight outline](docs/screenshots/zotero-reader.png)
+![Orion Studio Zotero PDF reader and highlight outline](docs/screenshots/zotero-reader.png)
 
 ## Workflows
 
-### Zotero 7 PDF Reader & Safe Write-Back
+### Zotero PDF Reader & Safe Write-Back
 
 - **Lock-free library reads**: Reads from an isolated read-only snapshot of your local `zotero.sqlite`, so you can browse collections, tags, and full-text PDFs (via embedded `pdf.js`) while Zotero is running.
 - **Highlight outline & figure capture**: Double-click a paper to open its highlight outline sidebar, filter by page or color, and jump directly to annotations. Drag across a figure or blank region (hold `Alt` when dragging over text) to crop a high-resolution snapshot for a vision model or save it as an illustrated idea.
@@ -50,9 +50,9 @@ Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from 
 
 ## Download & Install
 
-Download the latest Windows installer from [GitHub Releases (v1.5.4)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4):
+Download the latest Windows installer from [GitHub Releases (v1.5.5)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5):
 
-- `Orion Studio_1.5.4_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
+- `Orion Studio_1.5.5_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ## Configuration

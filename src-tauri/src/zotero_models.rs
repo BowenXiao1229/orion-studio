@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 // ============================================================
-// Zotero 7 Read & Write-Back DTOs (100% aligned with src/types/orion.ts)
+// Zotero Read & Write-Back DTOs (100% aligned with src/types/orion.ts)
 // ============================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

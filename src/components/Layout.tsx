@@ -155,12 +155,12 @@ export function Layout({
   const { resolvedTheme, toggleTheme } = useTheme();
   const { tr, locale, setLanguagePref, fmtDate } = useI18n();
   const toast = useToast();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [navOrder, setNavOrder] = useState<PrimaryNavTab[]>(() => loadCachedNavOrder());
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.4");
+  const [appVersion, setAppVersion] = useState("1.5.5");
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);

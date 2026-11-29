@@ -35,6 +35,7 @@ import type {
   CodexStatus,
   LanguagePref,
   ReasoningEffort,
+  ResearchTopic,
   ZoteroFlushResult,
   ZoteroPendingWrite,
   ZoteroStatus,
@@ -47,6 +48,7 @@ import {
   pickFile,
   settingsGetAll,
   settingsUpdate,
+  topicList,
   zoteroDeletePendingWrite,
   zoteroFlushPendingWrites,
   zoteroGetStatus,
@@ -148,6 +150,7 @@ export default function SettingsPage(_props: PageProps) {
   const [aiStatus, setAiStatus] = useState<AiProviderStatus | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
   const [pendingWrites, setPendingWrites] = useState<ZoteroPendingWrite[]>([]);
+  const [researchTopics, setResearchTopics] = useState<ResearchTopic[]>([]);
 
   // Personal Profile & Desktop Tray drafts
   const [userName, setUserName] = useState("");
@@ -156,6 +159,9 @@ export default function SettingsPage(_props: PageProps) {
 
   const [closeToTray, setCloseToTray] = useState(true);
   const [savingTray, setSavingTray] = useState(false);
+
+  const [autoStart, setAutoStart] = useState(false);
+  const [savingAutoStart, setSavingAutoStart] = useState(false);
 
   // Dual AI Provider drafts
   const [aiProviderMode, setAiProviderMode] = useState<AiProviderMode>("codex_cli");
@@ -200,6 +206,7 @@ export default function SettingsPage(_props: PageProps) {
     setUserName(s.userName ?? "");
     setUserAffiliation(s.userAffiliation ?? "");
     setCloseToTray(s.closeToTray ?? true);
+    setAutoStart(s.autoStart ?? false);
     setZoteroDir(s.zoteroDir);
     setZoteroWebApiEnabled(s.zoteroWebApiEnabled);
     setZoteroUserId(s.zoteroUserId);
@@ -215,17 +222,28 @@ export default function SettingsPage(_props: PageProps) {
     setOpenalexEmail(s.openalexEmail);
   };
 
+  const refreshResearchTopics = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const list = await topicList();
+      setResearchTopics(list);
+    } catch {
+      // Non-fatal; keep current list
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     if (!isTauriRuntime()) {
       setLoading(false);
       return;
     }
     setLoading(true);
-    const [sRes, zRes, aiRes, pRes] = await Promise.allSettled([
+    const [sRes, zRes, aiRes, pRes, tRes] = await Promise.allSettled([
       settingsGetAll(),
       zoteroGetStatus(),
       aiGetStatus(),
       zoteroListPendingWrites(),
+      topicList(),
     ]);
     if (sRes.status === "fulfilled") hydrateFromSettings(sRes.value);
     if (zRes.status === "fulfilled") setZoteroStatus(zRes.value);
@@ -236,12 +254,21 @@ export default function SettingsPage(_props: PageProps) {
     if (pRes.status === "fulfilled") {
       setPendingWrites(pRes.value.filter((w) => w.status === "pending" || w.status === "failed"));
     }
+    if (tRes.status === "fulfilled") setResearchTopics(tRes.value);
     setLoading(false);
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    const onLinesUpdated = () => {
+      void refreshResearchTopics();
+    };
+    window.addEventListener("orion:research-lines-updated", onLinesUpdated);
+    return () => window.removeEventListener("orion:research-lines-updated", onLinesUpdated);
+  }, [refreshResearchTopics]);
 
   const handleSelectLanguage = async (next: LanguagePref) => {
     if (next === languagePref) return;
@@ -278,6 +305,7 @@ export default function SettingsPage(_props: PageProps) {
   };
 
   const handleToggleCloseToTray = async (checked: boolean) => {
+    const prev = closeToTray;
     setCloseToTray(checked);
     if (!isTauriRuntime()) return;
     setSavingTray(true);
@@ -296,9 +324,38 @@ export default function SettingsPage(_props: PageProps) {
             ),
       );
     } catch (err) {
+      setCloseToTray(prev);
       toast.error(getErrorMessage(err), tr("保存托盘设置失败", "Failed to save tray preference"));
     } finally {
       setSavingTray(false);
+    }
+  };
+
+  const handleToggleAutoStart = async (checked: boolean) => {
+    const prev = autoStart;
+    setAutoStart(checked);
+    if (!isTauriRuntime()) return;
+    setSavingAutoStart(true);
+    try {
+      const next = await settingsUpdate({ auto_start: String(checked) });
+      hydrateFromSettings(next);
+      window.dispatchEvent(new Event("orion:settings-updated"));
+      toast.success(
+        next.autoStart
+          ? tr(
+              "已开启开机自启：登录 Windows 时将自动启动 Orion Studio",
+              "Launch at startup enabled: Orion Studio will start on Windows sign-in",
+            )
+          : tr("已关闭开机自启", "Launch at startup disabled"),
+      );
+    } catch (err) {
+      setAutoStart(prev);
+      toast.error(
+        getErrorMessage(err),
+        tr("保存开机自启设置失败", "Failed to save startup preference"),
+      );
+    } finally {
+      setSavingAutoStart(false);
     }
   };
 
@@ -687,7 +744,318 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 2. Appearance, Language & Navigation */}
+        {/* 2. Research Lines, Keywords & Academic Search */}
+        <section className="orion-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Tag className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                {tr("研究线与学术检索配置", "Research Lines & Academic Search")}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+              className="orion-btn-secondary px-3 py-1 text-[12px]"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              {tr("管理研究线", "Manage Research Lines")}
+            </button>
+          </div>
+
+          <div className="mt-4 space-y-4">
+            {/* Configured Research Lines Overview / Empty State */}
+            <div
+              className="rounded-xl border p-3.5"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <GitBranch className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                  <span
+                    className="text-[12.5px] font-semibold"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {tr("我的研究线", "My Research Lines")}
+                  </span>
+                  <Badge
+                    variant={researchTopics.length > 0 ? "accent" : "muted"}
+                    size="xs"
+                    className="tabular-nums"
+                  >
+                    <AnimatedNumber value={researchTopics.length} />
+                  </Badge>
+                </div>
+                {researchTopics.length > 0 && (
+                  <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    {tr(
+                      "用于归类灵感、时间线、实验记录与文献巡航",
+                      "Organizes ideas, timeline, lab logs, and paper patrol",
+                    )}
+                  </span>
+                )}
+              </div>
+
+              {researchTopics.length === 0 ? (
+                <div
+                  className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-3"
+                  style={{
+                    borderColor: "var(--border-strong)",
+                    backgroundColor: "var(--bg-canvas)",
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="text-[12.5px] font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {tr("尚未添加研究线", "No research lines yet")}
+                    </div>
+                    <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {tr(
+                        "应用不预置默认研究线。添加你的课题方向后，可在灵感库、时间线、实验记录与文献巡航中按研究线协同管理。",
+                        "Orion Studio starts clean without preset research lines. Add your own research lines to organize ideas, timeline, lab logs, and paper patrol.",
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+                    className="orion-btn-primary shrink-0 px-3 py-1.5 text-[12px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {tr("添加研究线", "Add Research Line")}
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {researchTopics.map((topic) => (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] transition-opacity hover:opacity-85",
+                        !topic.active && "opacity-60",
+                      )}
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                      title={
+                        topic.description ||
+                        tr("点击管理此研究线", "Click to manage this research line")
+                      }
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: topic.color || "var(--accent)" }}
+                      />
+                      <span className="font-medium">{topic.name}</span>
+                      {!topic.active && (
+                        <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                          {tr("已暂停", "Paused")}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label
+                className="mb-1.5 block text-[12px] font-medium"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                {tr("研究主题关键词", "Research Keywords")} (<AnimatedNumber value={keywords.length} />)
+              </label>
+              <div className="mb-2.5 flex flex-wrap gap-1.5">
+                {keywords.map((kw) => (
+                  <span
+                    key={kw}
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12.5px]"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {kw}
+                    <button
+                      type="button"
+                      onClick={() => setKeywords((prev) => prev.filter((item) => item !== kw))}
+                      className="hover:opacity-75"
+                      style={{ color: "var(--text-muted)" }}
+                      aria-label={tr("移除 {kw}", "Remove {kw}", { kw })}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+                {keywords.length === 0 && (
+                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {tr(
+                      "暂无关键词，可在下方添加您的研究方向关键词",
+                      "No keywords yet. Add your research topics below.",
+                    )}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={keywordDraft}
+                  onChange={(e) => setKeywordDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addKeyword();
+                    }
+                  }}
+                  placeholder={tr(
+                    "输入中英文研究关键词（如 machine learning, genomics, single-cell），回车添加...",
+                    "Enter keywords (e.g., machine learning, genomics, single-cell) and press Enter...",
+                  )}
+                  className="orion-input flex-1 px-3 py-2 text-[13px]"
+                />
+                <button
+                  type="button"
+                  onClick={addKeyword}
+                  className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {tr("添加", "Add")}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label
+                  className="mb-1.5 block text-[12px] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  {tr(
+                    "OpenAlex / Unpaywall 礼貌邮箱（可选）",
+                    "OpenAlex / Unpaywall Email (optional)",
+                  )}
+                </label>
+                <input
+                  type="email"
+                  value={openalexEmail}
+                  onChange={(e) => setOpenalexEmail(e.target.value)}
+                  placeholder="your.name@university.edu"
+                  className="orion-input w-full px-3 py-2 text-[13px]"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    className="text-[12px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {tr("NCBI / PubMed API Key（可选）", "NCBI / PubMed API Key (optional)")}
+                  </label>
+                  {settings?.ncbiApiKeySet && (
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="emerald" size="xs">
+                        <KeyRound className="h-2.5 w-2.5" />
+                        {tr("已设置", "Saved")}
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => void handleClearNcbiKey()}
+                        className="text-[11px] hover:underline"
+                        style={{ color: "var(--danger)" }}
+                      >
+                        {tr("清除", "Clear")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={ncbiApiKeyInput}
+                  onChange={(e) => setNcbiApiKeyInput(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder={
+                    settings?.ncbiApiKeySet
+                      ? tr("已保存（留空保持不变）", "Saved (leave blank to keep)")
+                      : tr(
+                          "免费无需填写即可使用（填后 10 req/s）",
+                          "Optional (raises limit to 10 req/s)",
+                        )
+                  }
+                  className="orion-input w-full px-3 py-2 text-[13px]"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    className="text-[12px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {tr("Semantic Scholar API Key（可选）", "Semantic Scholar API Key (optional)")}
+                  </label>
+                  {settings?.semanticScholarApiKeySet && (
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="emerald" size="xs">
+                        <KeyRound className="h-2.5 w-2.5" />
+                        {tr("已设置", "Saved")}
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => void handleClearSemanticScholarKey()}
+                        className="text-[11px] hover:underline"
+                        style={{ color: "var(--danger)" }}
+                      >
+                        {tr("清除", "Clear")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={semanticScholarApiKeyInput}
+                  onChange={(e) => setSemanticScholarApiKeyInput(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder={
+                    settings?.semanticScholarApiKeySet
+                      ? tr("已保存（留空保持不变）", "Saved (leave blank to keep)")
+                      : tr("可选免费密钥，避免公共限流", "Optional free key to avoid rate limits")
+                  }
+                  className="orion-input w-full px-3 py-2 text-[13px]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              disabled={savingTopics}
+              onClick={() => void handleSaveTopics()}
+              className="orion-btn-primary px-4 py-1.5 text-[13px]"
+            >
+              {savingTopics ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              {tr("保存学术配置", "Save Academic Settings")}
+            </button>
+          </div>
+        </section>
+
+        {/* 3. Appearance, Language & Navigation */}
         <section className="orion-card p-5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -878,7 +1246,7 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 3. Dual AI Provider Engine (GPT / Codex Login vs Custom OpenAI-Compatible API) */}
+        {/* 4. Dual AI Provider Engine (GPT / Codex Login vs Custom OpenAI-Compatible API) */}
         <section className="orion-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1171,51 +1539,112 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 4. Desktop Window & System Tray Behavior */}
+        {/* 5. Desktop Startup, Window & System Tray Behavior */}
         <section className="orion-card p-5">
           <div className="flex items-center gap-2">
             <AppWindow className="h-4 w-4" style={{ color: "var(--accent)" }} />
             <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              {tr("窗口与系统托盘行为", "Window & System Tray")}
+              {tr("启动、窗口与系统托盘行为", "Startup, Window & System Tray")}
             </h2>
           </div>
 
-          <div
-            className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                {tr("关闭窗口时最小化到系统托盘", "Minimize to system tray on close")}
+          <div className="mt-3.5 space-y-2.5">
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="text-[13px] font-semibold"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {tr("开机自启", "Launch at Startup")}
+                  </span>
+                  <Badge variant={autoStart ? "emerald" : "muted"} size="xs">
+                    {autoStart ? tr("已开启", "Enabled") : tr("已关闭", "Disabled")}
+                  </Badge>
+                  {savingAutoStart && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      style={{ color: "var(--text-muted)" }}
+                    />
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {tr(
+                    "登录 Windows 系统时自动启动 Orion Studio（默认关闭）",
+                    "Automatically start Orion Studio when you sign in to Windows (off by default)",
+                  )}
+                </p>
               </div>
-              <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {tr(
-                  "关闭按钮隐藏窗口至托盘，点击托盘图标恢复",
-                  "Hide the window to the tray instead of quitting; click the tray icon to restore",
-                )}
-              </p>
-            </div>
-            <label className="relative inline-flex cursor-pointer items-center">
-              <input
-                type="checkbox"
-                disabled={savingTray}
-                checked={closeToTray}
-                onChange={(e) => void handleToggleCloseToTray(e.target.checked)}
-                className="peer sr-only"
-              />
-              <div
-                className="h-5 w-9 rounded-full transition-colors"
-                style={{
-                  backgroundColor: closeToTray ? "var(--accent)" : "var(--border-strong)",
-                }}
-              />
-              <span
+              <label
                 className={cn(
-                  "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
-                  closeToTray && "translate-x-4",
+                  "relative inline-flex items-center",
+                  savingAutoStart ? "cursor-not-allowed opacity-60" : "cursor-pointer",
                 )}
-              />
-            </label>
+              >
+                <input
+                  type="checkbox"
+                  disabled={savingAutoStart}
+                  checked={autoStart}
+                  onChange={(e) => void handleToggleAutoStart(e.target.checked)}
+                  aria-label={tr("开机自启", "Launch at Startup")}
+                  className="peer sr-only"
+                />
+                <div
+                  className="h-5 w-9 rounded-full transition-colors"
+                  style={{
+                    backgroundColor: autoStart ? "var(--accent)" : "var(--border-strong)",
+                  }}
+                />
+                <span
+                  className={cn(
+                    "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+                    autoStart && "translate-x-4",
+                  )}
+                />
+              </label>
+            </div>
+
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {tr("关闭窗口时最小化到系统托盘", "Minimize to system tray on close")}
+                </div>
+                <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {tr(
+                    "关闭按钮隐藏窗口至托盘，点击托盘图标恢复",
+                    "Hide the window to the tray instead of quitting; click the tray icon to restore",
+                  )}
+                </p>
+              </div>
+              <label className="relative inline-flex cursor-pointer items-center">
+                <input
+                  type="checkbox"
+                  disabled={savingTray}
+                  checked={closeToTray}
+                  onChange={(e) => void handleToggleCloseToTray(e.target.checked)}
+                  aria-label={tr("关闭窗口时最小化到系统托盘", "Minimize to system tray on close")}
+                  className="peer sr-only"
+                />
+                <div
+                  className="h-5 w-9 rounded-full transition-colors"
+                  style={{
+                    backgroundColor: closeToTray ? "var(--accent)" : "var(--border-strong)",
+                  }}
+                />
+                <span
+                  className={cn(
+                    "pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+                    closeToTray && "translate-x-4",
+                  )}
+                />
+              </label>
+            </div>
           </div>
 
           <div className="mt-3.5 flex items-center justify-end">
@@ -1230,13 +1659,13 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 5. Zotero Local Integration & Safe Write-Back */}
+        {/* 6. Zotero Local Integration & Safe Write-Back */}
         <section className="orion-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <BookOpen className="h-4 w-4" style={{ color: "var(--accent)" }} />
               <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                {tr("Zotero 7 本地集成与安全回写", "Zotero 7 Integration & Safe Write-Back")}
+                {tr("Zotero 本地集成与安全回写", "Zotero Integration & Safe Write-Back")}
               </h2>
             </div>
             <button
@@ -1591,214 +2020,6 @@ export default function SettingsPage(_props: PageProps) {
                 <Save className="h-3.5 w-3.5" />
               )}
               {tr("保存 Zotero 配置", "Save Zotero Settings")}
-            </button>
-          </div>
-        </section>
-
-        {/* 6. Research Lines, Keywords & Academic Search */}
-        <section className="orion-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Tag className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                {tr("研究线与学术检索配置", "Research Lines & Academic Search")}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
-              className="orion-btn-secondary px-3 py-1 text-[12px]"
-            >
-              <GitBranch className="h-3.5 w-3.5" />
-              {tr("管理研究线", "Manage Research Lines")}
-            </button>
-          </div>
-
-          <div className="mt-4 space-y-4">
-            <div>
-              <label
-                className="mb-1.5 block text-[12px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                {tr("研究主题关键词", "Research Keywords")} (<AnimatedNumber value={keywords.length} />)
-              </label>
-              <div className="mb-2.5 flex flex-wrap gap-1.5">
-                {keywords.map((kw) => (
-                  <span
-                    key={kw}
-                    className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12.5px]"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    {kw}
-                    <button
-                      type="button"
-                      onClick={() => setKeywords((prev) => prev.filter((item) => item !== kw))}
-                      className="hover:opacity-75"
-                      style={{ color: "var(--text-muted)" }}
-                      aria-label={tr("移除 {kw}", "Remove {kw}", { kw })}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-                {keywords.length === 0 && (
-                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                    {tr(
-                      "暂无关键词，可在下方添加您的研究方向关键词",
-                      "No keywords yet. Add your research topics below.",
-                    )}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={keywordDraft}
-                  onChange={(e) => setKeywordDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addKeyword();
-                    }
-                  }}
-                  placeholder={tr(
-                    "输入中英文研究关键词（如 machine learning, genomics, single-cell），回车添加...",
-                    "Enter keywords (e.g., machine learning, genomics, single-cell) and press Enter...",
-                  )}
-                  className="orion-input flex-1 px-3 py-2 text-[13px]"
-                />
-                <button
-                  type="button"
-                  onClick={addKeyword}
-                  className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {tr("添加", "Add")}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label
-                  className="mb-1.5 block text-[12px] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  {tr(
-                    "OpenAlex / Unpaywall 礼貌邮箱（可选）",
-                    "OpenAlex / Unpaywall Email (optional)",
-                  )}
-                </label>
-                <input
-                  type="email"
-                  value={openalexEmail}
-                  onChange={(e) => setOpenalexEmail(e.target.value)}
-                  placeholder="your.name@university.edu"
-                  className="orion-input w-full px-3 py-2 text-[13px]"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label
-                    className="text-[12px] font-medium"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    {tr("NCBI / PubMed API Key（可选）", "NCBI / PubMed API Key (optional)")}
-                  </label>
-                  {settings?.ncbiApiKeySet && (
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant="emerald" size="xs">
-                        <KeyRound className="h-2.5 w-2.5" />
-                        {tr("已设置", "Saved")}
-                      </Badge>
-                      <button
-                        type="button"
-                        onClick={() => void handleClearNcbiKey()}
-                        className="text-[11px] hover:underline"
-                        style={{ color: "var(--danger)" }}
-                      >
-                        {tr("清除", "Clear")}
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <input
-                  type="password"
-                  value={ncbiApiKeyInput}
-                  onChange={(e) => setNcbiApiKeyInput(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder={
-                    settings?.ncbiApiKeySet
-                      ? tr("已保存（留空保持不变）", "Saved (leave blank to keep)")
-                      : tr(
-                          "免费无需填写即可使用（填后 10 req/s）",
-                          "Optional (raises limit to 10 req/s)",
-                        )
-                  }
-                  className="orion-input w-full px-3 py-2 text-[13px]"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label
-                    className="text-[12px] font-medium"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    {tr("Semantic Scholar API Key（可选）", "Semantic Scholar API Key (optional)")}
-                  </label>
-                  {settings?.semanticScholarApiKeySet && (
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant="emerald" size="xs">
-                        <KeyRound className="h-2.5 w-2.5" />
-                        {tr("已设置", "Saved")}
-                      </Badge>
-                      <button
-                        type="button"
-                        onClick={() => void handleClearSemanticScholarKey()}
-                        className="text-[11px] hover:underline"
-                        style={{ color: "var(--danger)" }}
-                      >
-                        {tr("清除", "Clear")}
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <input
-                  type="password"
-                  value={semanticScholarApiKeyInput}
-                  onChange={(e) => setSemanticScholarApiKeyInput(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder={
-                    settings?.semanticScholarApiKeySet
-                      ? tr("已保存（留空保持不变）", "Saved (leave blank to keep)")
-                      : tr("可选免费密钥，避免公共限流", "Optional free key to avoid rate limits")
-                  }
-                  className="orion-input w-full px-3 py-2 text-[13px]"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-4 flex justify-end">
-            <button
-              type="button"
-              disabled={savingTopics}
-              onClick={() => void handleSaveTopics()}
-              className="orion-btn-primary px-4 py-1.5 text-[13px]"
-            >
-              {savingTopics ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              {tr("保存学术配置", "Save Academic Settings")}
             </button>
           </div>
         </section>

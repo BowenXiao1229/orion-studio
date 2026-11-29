@@ -1,5 +1,6 @@
 pub mod academic_search;
 pub mod ai_provider;
+pub mod autostart;
 pub mod citation_export;
 pub mod codex_commands;
 pub mod codex_service;
@@ -56,10 +57,12 @@ pub fn run() {
             tray::app_quit,
             tray::tray_set_language,
             update_check::app_check_github_update,
-            // Dashboard & Settings (4)
+            // Dashboard & Settings (6)
             core_commands::dashboard::dashboard_get_overview,
             core_commands::settings::settings_get_all,
             core_commands::settings::settings_update,
+            core_commands::settings::autostart_get_status,
+            core_commands::settings::autostart_set_enabled,
             core_commands::settings::topic_rename_references,
             // Scholars, Topics, AI Search, Avatars & Patrol (17)
             core_commands::scholars::scholar_list,
@@ -102,7 +105,7 @@ pub fn run() {
             core_commands::lab::lab_daily_note_list,
             core_commands::lab::lab_daily_note_upsert,
             core_commands::lab::lab_daily_note_delete,
-            // Zotero 7 Reader & Safe Write-Back (13)
+            // Zotero Reader & Safe Write-Back (13)
             zotero_commands::zotero_get_status,
             zotero_commands::zotero_list_collections,
             zotero_commands::zotero_list_items,

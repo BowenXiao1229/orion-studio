@@ -237,11 +237,15 @@ function OrionAppShell() {
       <OnboardingWizard
         open={onboardingOpen}
         initialSettings={settings}
-        onClose={() => setOnboardingOpen(false)}
+        onClose={() => {
+          setOnboardingOpen(false);
+          refreshResearchLineCount();
+        }}
         onCompleted={(updated) => {
           setSettings(updated);
           setOnboardingOpen(false);
           refreshProfileAndAi(false);
+          refreshResearchLineCount();
         }}
       />
     </Layout>

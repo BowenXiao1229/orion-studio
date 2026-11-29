@@ -42,6 +42,9 @@ pub struct AppSettings {
     pub user_affiliation: String,
     pub onboarding_completed: bool,
     pub close_to_tray: bool,
+    // v1.5.5 Launch at system startup (default: false)
+    #[serde(default)]
+    pub auto_start: bool,
     pub codex_saved_models: Vec<String>,
     pub ncbi_api_key_set: bool,
     pub semantic_scholar_api_key_set: bool,
@@ -395,6 +398,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
         user_affiliation: get("user_affiliation", ""),
         onboarding_completed: get_bool("onboarding_completed", false),
         close_to_tray: get_bool("close_to_tray", true),
+        auto_start: get_bool("auto_start", false),
         codex_saved_models,
         ncbi_api_key_set: is_secret_set("ncbi_api_key"),
         semantic_scholar_api_key_set: is_secret_set("semantic_scholar_api_key"),
@@ -417,7 +421,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
     let codex_path = detect_default_codex_path();
     let codex_model = detect_default_codex_model();
 
-    let defaults: [(&str, &str); 26] = [
+    let defaults: [(&str, &str); 27] = [
         ("theme", "dark"),
         ("zotero_dir", &zotero_dir),
         ("codex_path", &codex_path),
@@ -433,6 +437,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         ("user_affiliation", ""),
         ("onboarding_completed", "false"),
         ("close_to_tray", "true"),
+        ("auto_start", "false"),
         ("codex_saved_models_json", "[]"),
         ("ncbi_api_key", ""),
         ("semantic_scholar_api_key", ""),
@@ -751,6 +756,7 @@ mod tests {
         assert!(settings.research_topics_keywords.is_empty());
         assert!(!settings.zotero_api_key_set);
         assert!(settings.close_to_tray);
+        assert!(!settings.auto_start);
         assert!(!settings.onboarding_completed);
         assert!(!settings.ncbi_api_key_set);
         assert!(!settings.semantic_scholar_api_key_set);
@@ -784,6 +790,13 @@ mod tests {
         assert!(serialized.contains("\"semanticScholarApiKeySet\":true"));
         assert!(serialized.contains("\"customApiKeySet\":true"));
         assert!(serialized.contains("\"aiProviderMode\":\"custom_api\""));
+        assert!(serialized.contains("\"autoStart\":false"));
+
+        // Verify serde default fallback when `autoStart` is absent in JSON
+        let mut json_val = serde_json::to_value(&updated).unwrap();
+        json_val.as_object_mut().unwrap().remove("autoStart");
+        let deserialized: AppSettings = serde_json::from_value(json_val).unwrap();
+        assert!(!deserialized.auto_start);
     }
 
     #[test]

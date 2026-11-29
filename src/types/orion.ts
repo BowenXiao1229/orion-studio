@@ -350,6 +350,7 @@ export interface AppSettings {
   userAffiliation: string;
   onboardingCompleted: boolean;
   closeToTray: boolean;
+  autoStart: boolean;
   codexSavedModels?: string[];
   ncbiApiKeySet?: boolean;
   semanticScholarApiKeySet?: boolean;
@@ -758,7 +759,7 @@ export interface TimelineEventInput {
 }
 
 // ============================================================
-// Module 4: Zotero 7 & AI Reader
+// Module 4: Zotero & AI Reader
 // ============================================================
 export type ZoteroWriteMode = "direct_sqlite" | "web_api" | "queued";
 
