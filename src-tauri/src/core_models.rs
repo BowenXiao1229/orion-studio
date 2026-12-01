@@ -22,6 +22,10 @@ pub struct ResearchLineStat {
     pub ideas: i64,
     pub events: i64,
     pub logs: i64,
+    #[serde(default)]
+    pub expenses: i64,
+    #[serde(default)]
+    pub expense_total: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -31,6 +35,8 @@ pub struct TopicRenameResult {
     pub events_updated: usize,
     pub logs_updated: usize,
     pub daily_notes_updated: usize,
+    #[serde(default)]
+    pub expenses_updated: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -672,4 +678,228 @@ pub struct LabDailyNoteInput {
     pub research_line: Option<String>,
     #[serde(default)]
     pub mood_tag: Option<String>,
+}
+
+// ============================================================
+// Module 7: Accounting / Expense Tracking
+// ============================================================
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseFilter {
+    #[serde(default)]
+    pub research_line: Option<String>,
+    #[serde(default)]
+    pub research_lines: Option<Vec<String>>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub date_from: Option<String>,
+    #[serde(default)]
+    pub date_to: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expense {
+    pub id: String,
+    pub item_name: String,
+    pub research_line: String,
+    pub category: String,
+    pub vendor: String,
+    pub catalog_no: String,
+    pub spec: String,
+    pub experiment_purpose: String,
+    pub linked_sop_id: Option<String>,
+    pub linked_log_id: Option<String>,
+    pub sop_title: Option<String>,
+    pub log_title: Option<String>,
+    pub product_url: String,
+    pub image_path: String,
+    pub image_source_url: String,
+    pub unit_price: f64,
+    pub quantity: f64,
+    pub total_amount: f64,
+    pub currency: String,
+    pub purchase_date: String,
+    pub status: String,
+    pub invoice_no: String,
+    pub notes: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub item_name: String,
+    #[serde(default)]
+    pub research_line: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub catalog_no: Option<String>,
+    #[serde(default)]
+    pub spec: Option<String>,
+    #[serde(default)]
+    pub experiment_purpose: Option<String>,
+    #[serde(default)]
+    pub linked_sop_id: Option<String>,
+    #[serde(default)]
+    pub linked_log_id: Option<String>,
+    #[serde(default)]
+    pub product_url: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
+    #[serde(default)]
+    pub image_source_url: Option<String>,
+    #[serde(default)]
+    pub unit_price: Option<f64>,
+    #[serde(default)]
+    pub quantity: Option<f64>,
+    #[serde(default)]
+    pub total_amount: Option<f64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub purchase_date: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub invoice_no: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseCurrencyTotal {
+    pub currency: String,
+    pub total_amount: f64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseLineBreakdown {
+    pub research_line: String,
+    pub currency: String,
+    pub total_amount: f64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseCategoryBreakdown {
+    pub category: String,
+    pub currency: String,
+    pub total_amount: f64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseStatusBreakdown {
+    pub status: String,
+    pub currency: String,
+    pub total_amount: f64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseMonthBreakdown {
+    pub month: String,
+    pub currency: String,
+    pub total_amount: f64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseSummary {
+    pub total_count: i64,
+    pub currency_totals: Vec<ExpenseCurrencyTotal>,
+    pub by_research_line: Vec<ExpenseLineBreakdown>,
+    pub by_category: Vec<ExpenseCategoryBreakdown>,
+    pub by_status: Vec<ExpenseStatusBreakdown>,
+    pub by_month: Vec<ExpenseMonthBreakdown>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseFetchMetaInput {
+    pub url: String,
+    #[serde(default)]
+    pub expense_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseProductMetaResult {
+    pub ok: bool,
+    pub local_image_path: Option<String>,
+    pub image_source_url: String,
+    pub candidate_images: Vec<String>,
+    pub suggested_name: String,
+    pub suggested_vendor: String,
+    pub suggested_catalog_no: String,
+    pub suggested_spec: String,
+    pub suggested_price: Option<f64>,
+    pub suggested_currency: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseSaveImageInput {
+    #[serde(default)]
+    pub expense_id: Option<String>,
+    pub image_source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseImageResult {
+    pub image_path: String,
+    pub image_source_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpensePdfExportInput {
+    pub output_path: String,
+    #[serde(default)]
+    pub filter: Option<ExpenseFilter>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub include_images: Option<bool>,
+    #[serde(default)]
+    pub include_notes: Option<bool>,
+    #[serde(default)]
+    pub orientation: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpensePdfExportResult {
+    pub ok: bool,
+    pub output_path: String,
+    pub row_count: usize,
+    pub file_size_bytes: u64,
+    pub engine: String,
+    pub fallback_recommended: bool,
+    pub message: String,
 }

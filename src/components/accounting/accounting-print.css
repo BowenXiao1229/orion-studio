@@ -1,0 +1,187 @@
+/* Print-ready Accounting Table Export Sheet (fallback for window.print()) */
+
+.accounting-print-sheet {
+  display: none;
+}
+
+@media print {
+  @page accounting-landscape {
+    size: A4 landscape;
+    margin: 10mm 11mm;
+  }
+
+  @page accounting-portrait {
+    size: A4 portrait;
+    margin: 12mm 11mm;
+  }
+
+  .orion-shell-root,
+  .orion-shell-body {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .accounting-screen-only {
+    display: none !important;
+  }
+
+  .accounting-print-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", "Inter", sans-serif !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .accounting-print-sheet[data-orientation="landscape"] {
+    page: accounting-landscape;
+  }
+
+  .accounting-print-sheet[data-orientation="portrait"] {
+    page: accounting-portrait;
+  }
+
+  .accounting-print-sheet * {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+    transition: none !important;
+    box-shadow: none !important;
+  }
+
+  .accounting-print-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 2px solid #0f172a;
+  }
+
+  .accounting-print-title {
+    font-size: 17px;
+    font-weight: 700;
+    color: #0f172a;
+    margin: 0;
+  }
+
+  .accounting-print-subtitle {
+    font-size: 10.5px;
+    color: #475569;
+    margin-top: 3px;
+  }
+
+  .accounting-print-meta {
+    text-align: right;
+    font-size: 10px;
+    color: #475569;
+    line-height: 1.5;
+  }
+
+  .accounting-print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10px;
+    line-height: 1.4;
+    table-layout: auto;
+  }
+
+  .accounting-print-table thead {
+    display: table-header-group;
+  }
+
+  .accounting-print-table tfoot {
+    display: table-footer-group;
+  }
+
+  .accounting-print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .accounting-print-table th {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    font-weight: 600;
+    text-align: left;
+    padding: 6px 7px;
+    border: 1px solid #cbd5e1;
+    white-space: nowrap;
+  }
+
+  .accounting-print-table td {
+    padding: 6px 7px;
+    border: 1px solid #cbd5e1;
+    vertical-align: top;
+    color: #1e293b;
+    word-break: break-word;
+  }
+
+  .accounting-print-table tbody tr:nth-child(even) td {
+    background: #f8fafc !important;
+  }
+
+  .accounting-print-thumb {
+    width: 34px;
+    height: 34px;
+    object-fit: cover;
+    border-radius: 5px;
+    border: 1px solid #cbd5e1;
+    display: block;
+    background: #ffffff;
+  }
+
+  .accounting-print-thumb-empty {
+    width: 34px;
+    height: 34px;
+    border-radius: 5px;
+    border: 1px dashed #cbd5e1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #94a3b8;
+    font-size: 9px;
+  }
+
+  .accounting-print-num {
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .accounting-print-mono {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 9.5px;
+  }
+
+  .accounting-print-status {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid #cbd5e1;
+    font-size: 9.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .accounting-print-summary {
+    margin-top: 12px;
+    padding: 8px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #f8fafc !important;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

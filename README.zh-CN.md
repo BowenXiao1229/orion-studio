@@ -1,12 +1,12 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.5-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
+[![Release](https://img.shields.io/badge/release-v1.5.6-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
 
-面向日常科研工作的本地优先（Local-First）桌面工作台。基于 Tauri v2、Rust 与 React 构建，把 Zotero PDF 伴读、学者论文追踪、每日实验记录与研究灵感整合在一个原生客户端里，所有数据保存在本机 SQLite。
+面向日常科研工作的本地优先（Local-First）桌面工作台。基于 Tauri v2、Rust 与 React 构建，把 Zotero PDF 伴读、学者论文追踪、每日实验记录、实验记账与研究灵感整合在一个原生客户端里，所有数据保存在本机 SQLite。
 
 ![Orion Studio Zotero PDF 伴读](docs/screenshots/zotero-reader.png)
 
@@ -33,11 +33,17 @@
 - **按日记录随手记**：默认进入「今日实验」视图，按日期整理实验进展与状态标签；输入 `@` 可直接关联当天实验记录或 SOP 协议，生成可点击跳转的引用标签。
 - **SOP 知识库与步骤核对**：内置 12 份通用湿/干实验 SOP 模板，支持本地 Markdown 导入、按步骤勾选与实际参数记录，以及打印排版导出。
 
+### 实验记账与研究线 PDF 报表
+
+- **按研究线归类记账**：将试剂、耗材、抗体、试剂盒、仪器与外包服务支出归类到全局研究线，完整记录货号（Catalog/SKU）、规格、供应商、多币种金额、用于什么实验，并可关联 SOP 或实验记录。
+- **官网链接自动同步产品图片**：粘贴试剂/耗材官网链接即可自动解析商品信息并缓存高清缩略图至本地（同时支持本地图片上传与剪贴板 `Ctrl+V` 粘贴兜底）。
+- **按研究线一键导出 PDF 表格与 CSV**：支持勾选单条或多条研究线（或当前筛选结果）一键导出排版清晰、完整支持中文的横向/纵向 PDF 账目表格（可选含缩略图、备注与分币种小计），同时支持 UTF-8 CSV 导出。
+
 ### 总看板与全局研究线
 
 ![总看板与研究线管理](docs/screenshots/dashboard-lines.png)
 
-- **跨模块研究线**：任意页面均可唤出右侧研究线抽屉，统一管理课题颜色、文献匹配关键词与跨模块统计，重命名时自动同步更新 Idea、时间轴、实验记录与随手记。
+- **跨模块研究线**：任意页面均可唤出右侧研究线抽屉，统一管理课题颜色、文献匹配关键词与跨模块统计，重命名时自动同步更新 Idea、时间轴、实验记录、随手记与实验账目。
 - **自定义侧栏顺序**：左侧主导航支持直接拖拽重排并持久化保存，设置页或顶栏菜单可一键恢复默认顺序；同时保留时间轴模块管理投稿与会议节点。
 
 ### 灵感库与双主题支持
@@ -50,9 +56,9 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.5.5)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5) 下载最新 Windows 安装包：
+前往 [GitHub Releases (v1.5.6)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6) 下载最新 Windows 安装包：
 
-- `Orion Studio_1.5.5_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
+- `Orion Studio_1.5.6_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ## 配置说明
@@ -64,7 +70,7 @@
   - **自定义 OpenAI 兼容 API**：支持 OpenAI、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。
   - **Codex CLI**：如本机已安装 `@openai/codex`，可在应用内通过浏览器 OAuth、设备码或 API Key 登录使用。
 
-不配置 AI 也可正常使用 Zotero 阅读/高亮回写、学者列表管理、8 源公开文献检索、期刊分区/IF 展示、实验中心与灵感库。
+不配置 AI 也可正常使用 Zotero 阅读/高亮回写、学者列表管理、8 源公开文献检索、期刊分区/IF 展示、实验中心、实验记账与灵感库。
 
 ---
 

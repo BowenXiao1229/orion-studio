@@ -8,6 +8,8 @@ pub mod core_commands;
 pub mod core_models;
 pub mod custom_api;
 pub mod db;
+pub mod expense_media;
+pub mod expense_pdf;
 pub mod journal_metrics;
 pub mod lab_seed_sops;
 pub mod oa_pdf;
@@ -105,6 +107,16 @@ pub fn run() {
             core_commands::lab::lab_daily_note_list,
             core_commands::lab::lab_daily_note_upsert,
             core_commands::lab::lab_daily_note_delete,
+            // Accounting / Expense Tracking (9)
+            core_commands::expenses::expense_list,
+            core_commands::expenses::expense_upsert,
+            core_commands::expenses::expense_delete,
+            core_commands::expenses::expense_get_summary,
+            expense_media::expense_fetch_product_meta,
+            expense_media::expense_save_image,
+            expense_pdf::expense_export_pdf,
+            expense_pdf::expense_open_path,
+            expense_pdf::expense_export_csv,
             // Zotero Reader & Safe Write-Back (13)
             zotero_commands::zotero_get_status,
             zotero_commands::zotero_list_collections,

@@ -21,6 +21,7 @@ import {
   PanelLeftOpen,
   Plus,
   Radar,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -62,6 +63,7 @@ export const DEFAULT_NAV_ORDER: PrimaryNavTab[] = [
   "timeline",
   "zotero",
   "lab",
+  "accounting",
 ];
 
 export const NAV_ORDER_STORAGE_KEY = "orion.nav.order.v1";
@@ -80,6 +82,7 @@ const PRIMARY_NAV_MAP: Record<PrimaryNavTab, NavItemConfig> = {
   timeline: { id: "timeline", labelZh: "时间轴", labelEn: "Timeline", icon: CalendarRange },
   zotero: { id: "zotero", labelZh: "Zotero 伴读", labelEn: "Zotero Reader", icon: BookOpen },
   lab: { id: "lab", labelZh: "实验中心", labelEn: "Lab Center", icon: FlaskConical },
+  accounting: { id: "accounting", labelZh: "实验记账", labelEn: "Expenses", icon: Receipt },
 };
 
 const TAB_LABELS: Record<NavTab, readonly [string, string]> = {
@@ -89,6 +92,7 @@ const TAB_LABELS: Record<NavTab, readonly [string, string]> = {
   timeline: ["时间轴", "Timeline"],
   zotero: ["Zotero 伴读", "Zotero Reader"],
   lab: ["实验中心", "Lab Center"],
+  accounting: ["实验记账", "Expenses"],
   settings: ["设置", "Settings"],
 };
 
@@ -160,7 +164,7 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.5");
+  const [appVersion, setAppVersion] = useState("1.5.6");
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -401,7 +405,7 @@ export function Layout({
 
   return (
     <div
-      className="flex h-full w-full flex-col overflow-hidden"
+      className="orion-shell-root flex h-full w-full flex-col overflow-hidden"
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
       {/* Immersive Custom Frameless Title Bar (Req 14, 34px) */}
@@ -1008,7 +1012,7 @@ export function Layout({
       </header>
 
       {/* Shell Body: Left Draggable Sidebar + Main Content */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="orion-shell-body flex min-h-0 flex-1 overflow-hidden">
         <motion.aside
           initial={false}
           animate={{ width: expanded ? 204 : 56 }}

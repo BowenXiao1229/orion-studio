@@ -181,6 +181,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       });
 
       let cascadedTotal = 0;
+      let cascadedExpenses = 0;
       if (
         form.id &&
         form.cascadeRename &&
@@ -189,11 +190,13 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       ) {
         try {
           const res = await topicRenameReferences(form.originalName.trim(), cleanName);
+          cascadedExpenses = res.expensesUpdated ?? 0;
           cascadedTotal =
             res.ideasUpdated +
             res.eventsUpdated +
             res.logsUpdated +
-            res.dailyNotesUpdated;
+            res.dailyNotesUpdated +
+            cascadedExpenses;
         } catch {
           // Graceful if older backend binary doesn't expose cascade command yet
         }
@@ -204,11 +207,17 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       window.dispatchEvent(new Event("orion:research-lines-updated"));
       toast.success(
         cascadedTotal > 0
-          ? tr(
-              "已保存，并同步更新 {count} 条关联记录",
-              "Saved and updated {count} linked records",
-              { count: cascadedTotal },
-            )
+          ? cascadedExpenses > 0
+            ? tr(
+                "已保存，并同步更新 {count} 条关联记录（含 {expenses} 条账目）",
+                "Saved and updated {count} linked records ({expenses} expenses)",
+                { count: cascadedTotal, expenses: cascadedExpenses },
+              )
+            : tr(
+                "已保存，并同步更新 {count} 条关联记录",
+                "Saved and updated {count} linked records",
+                { count: cascadedTotal },
+              )
           : form.id
             ? tr("已更新研究线", "Research line updated")
             : tr("已新建研究线", "Research line created"),
@@ -398,8 +407,8 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                   />
                   <span>
                     {tr(
-                      "同步更新已有 Idea、时间轴与实验记录中的名称",
-                      "Rename references across existing ideas, timeline, and lab logs",
+                      "同步更新已有 Idea、时间轴、实验记录与账目中的名称",
+                      "Rename references across existing ideas, timeline, lab logs, and expenses",
                     )}
                   </span>
                 </label>
@@ -623,6 +632,10 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                             <span>
                               {tr("实验 {count}", "Logs {count}", { count: st?.logs ?? 0 })}
                             </span>
+                            <span>·</span>
+                            <span>
+                              {tr("账目 {count}", "Expenses {count}", { count: st?.expenses ?? 0 })}
+                            </span>
                           </div>
 
                           {topic.keywords.length > 0 && (
@@ -721,7 +734,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
                         style={{ color: "var(--text-muted)" }}
                       >
                         {tr("{count} 条", "{count} items", {
-                          count: st.ideas + st.events + st.logs,
+                          count: st.ideas + st.events + st.logs + (st.expenses ?? 0),
                         })}
                       </span>
                     </div>

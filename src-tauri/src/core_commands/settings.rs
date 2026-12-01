@@ -268,6 +268,10 @@ pub fn topic_rename_references_inner(
         "UPDATE lab_daily_notes SET research_line = ?1, updated_at = ?2 WHERE TRIM(research_line) = ?3",
         params![new_clean, now, old_clean],
     )?;
+    let expenses_updated = tx.execute(
+        "UPDATE expenses SET research_line = ?1, updated_at = ?2 WHERE TRIM(research_line) = ?3",
+        params![new_clean, now, old_clean],
+    )?;
     tx.commit()?;
 
     Ok(TopicRenameResult {
@@ -275,6 +279,7 @@ pub fn topic_rename_references_inner(
         events_updated,
         logs_updated,
         daily_notes_updated,
+        expenses_updated,
     })
 }
 
@@ -318,8 +323,10 @@ pub fn topic_rename_references(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core_commands::{ideas, lab, timeline};
-    use crate::core_models::{IdeaInput, LabDailyNoteInput, LabLogInput, TimelineEventInput};
+    use crate::core_commands::{expenses, ideas, lab, timeline};
+    use crate::core_models::{
+        ExpenseInput, IdeaInput, LabDailyNoteInput, LabLogInput, TimelineEventInput,
+    };
 
     #[test]
     fn test_nav_order_setting_and_topic_rename_cascade() {
@@ -374,12 +381,28 @@ mod tests {
             },
         )
         .unwrap();
+        let exp = expenses::expense_upsert_inner(
+            &conn,
+            ExpenseInput {
+                item_name: "Buffer Solution".into(),
+                research_line: Some("OldLine".into()),
+                unit_price: Some(120.0),
+                quantity: Some(2.0),
+                purchase_date: "2026-11-28".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
 
         let res = topic_rename_references_inner(&conn, "OldLine", "NewLine").unwrap();
         assert_eq!(res.ideas_updated, 1);
         assert_eq!(res.events_updated, 1);
         assert_eq!(res.logs_updated, 1);
         assert_eq!(res.daily_notes_updated, 1);
+        assert_eq!(res.expenses_updated, 1);
+        let refreshed = expenses::expense_get_by_id_inner(&conn, &exp.id).unwrap();
+        assert_eq!(refreshed.research_line, "NewLine");
     }
 
     #[test]

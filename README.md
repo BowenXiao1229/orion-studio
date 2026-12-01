@@ -1,12 +1,12 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.5-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5)
+[![Release](https://img.shields.io/badge/release-v1.5.6-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
-A local-first desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, it combines Zotero PDF reading, scholar tracking, daily lab logs, and research notes in a single native client with all data stored locally.
+A local-first desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, it combines Zotero PDF reading, scholar tracking, daily lab logs, lab expense accounting, and research notes in a single native client with all data stored locally.
 
 ![Orion Studio Zotero PDF reader and highlight outline](docs/screenshots/zotero-reader.png)
 
@@ -33,11 +33,17 @@ A local-first desktop workspace for academic research. Built with Tauri v2, Rust
 - **Date-based lab logs**: Opens on the Today's Lab view to log daily experimental progress and status tags. Type `@` to link records from the same day or reference an SOP protocol as a clickable tag.
 - **SOP library & run checklists**: Includes 12 wet-lab and dry-lab SOP templates, supports importing local Markdown protocols, tracks per-step checkboxes and actual run parameters, and exports clean print layouts.
 
+### Lab Accounting & Research-Line PDF Reports
+
+- **Research-line expense tracking**: Organize reagent, consumable, antibody, kit, equipment, and service purchases under global Research Lines, capturing catalog/SKU numbers, specs, vendor, multi-currency totals, experiment purpose, and links to SOPs or lab logs.
+- **Official URL product image auto-sync**: Paste a vendor product URL to parse metadata and cache the product photo locally (with local file upload and clipboard image paste fallbacks).
+- **One-click PDF table & CSV export**: Select one or more Research Lines (or the active filter) to generate clean, CJK-ready landscape or portrait PDF tables with optional thumbnails, notes, and currency subtotals, or export UTF-8 CSV sheets.
+
 ### Dashboard & Global Research Lines
 
 ![Dashboard overview and research line drawer](docs/screenshots/dashboard-lines.png)
 
-- **Cross-module research lines**: Open the right-hand research line drawer from any view to manage topic colors, literature matching keywords, and cross-module counts. Renaming a research line propagates across ideas, timeline milestones, lab records, and quick notes.
+- **Cross-module research lines**: Open the right-hand research line drawer from any view to manage topic colors, literature matching keywords, and cross-module counts. Renaming a research line propagates across ideas, timeline milestones, lab records, quick notes, and accounting entries.
 - **Customizable navigation**: Drag and drop sidebar items to reorder your workspace and persist the layout (with one-click reset from Settings or the header menu), alongside a Timeline view for submission deadlines and conference milestones.
 
 ### Ideas Vault & Dual Themes
@@ -50,9 +56,9 @@ Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from 
 
 ## Download & Install
 
-Download the latest Windows installer from [GitHub Releases (v1.5.5)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.5):
+Download the latest Windows installer from [GitHub Releases (v1.5.6)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6):
 
-- `Orion Studio_1.5.5_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
+- `Orion Studio_1.5.6_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ## Configuration
@@ -64,7 +70,7 @@ Download the latest Windows installer from [GitHub Releases (v1.5.5)](https://gi
   - **Custom OpenAI-compatible API**: Connects to any `/v1` endpoint (OpenAI, DeepSeek, OpenRouter, SiliconFlow, Ollama, etc.) with `/models` discovery, connectivity tests, and multimodal vision support.
   - **Codex CLI**: If `@openai/codex` is installed locally, you can sign in from the app via browser OAuth, device code, or an API key.
 
-AI is entirely optional. Without configuring a model, Zotero PDF reading and highlight write-back, scholar tracking, 8-source literature search, journal metrics, the Lab Hub, and the Ideas Vault all work offline or directly against public APIs.
+AI is entirely optional. Without configuring a model, Zotero PDF reading and highlight write-back, scholar tracking, 8-source literature search, journal metrics, the Lab Hub, Lab Accounting, and the Ideas Vault all work offline or directly against public APIs.
 
 ---
 

@@ -704,6 +704,39 @@ CREATE TABLE IF NOT EXISTS journal_metrics_cache (
   metrics_source TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
+
+-- ============================================================
+-- MODULE 7: ACCOUNTING / EXPENSE TRACKING (实验记账)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS expenses (
+  id TEXT PRIMARY KEY,
+  item_name TEXT NOT NULL,
+  research_line TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'reagent',
+  vendor TEXT NOT NULL DEFAULT '',
+  catalog_no TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL DEFAULT '',
+  experiment_purpose TEXT NOT NULL DEFAULT '',
+  linked_sop_id TEXT REFERENCES lab_sops(id) ON DELETE SET NULL,
+  linked_log_id TEXT REFERENCES lab_logs(id) ON DELETE SET NULL,
+  product_url TEXT NOT NULL DEFAULT '',
+  image_path TEXT NOT NULL DEFAULT '',
+  image_source_url TEXT NOT NULL DEFAULT '',
+  unit_price REAL NOT NULL DEFAULT 0.0,
+  quantity REAL NOT NULL DEFAULT 1.0,
+  total_amount REAL NOT NULL DEFAULT 0.0,
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  purchase_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'purchased',
+  invoice_no TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_expenses_research_line ON expenses(research_line);
+CREATE INDEX IF NOT EXISTS idx_expenses_purchase_date ON expenses(purchase_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category);
+CREATE INDEX IF NOT EXISTS idx_expenses_status ON expenses(status);
 "#;
 
 #[cfg(test)]
@@ -724,7 +757,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 14, "Expected exactly 14 tables");
+        assert_eq!(table_count, 15, "Expected exactly 15 tables");
 
         let wet_count: i64 = conn
             .query_row(

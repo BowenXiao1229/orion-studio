@@ -72,8 +72,8 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
     let mut recent_logs = lab::lab_log_list_inner(conn, None, None)?;
     recent_logs.truncate(6);
 
-    // Aggregate per-research-line counts across ideas, timeline_events, lab_logs, and lab_daily_notes
-    let mut line_map: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+    // Aggregate per-research-line counts across ideas, timeline_events, lab_logs, lab_daily_notes, and expenses
+    let mut line_map: BTreeMap<String, (i64, i64, i64, i64, f64)> = BTreeMap::new();
 
     {
         let mut stmt = conn.prepare(
@@ -84,7 +84,7 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for item in rows {
             let (name, cnt) = item?;
-            line_map.entry(name).or_insert((0, 0, 0)).0 += cnt;
+            line_map.entry(name).or_insert((0, 0, 0, 0, 0.0)).0 += cnt;
         }
     }
     {
@@ -96,7 +96,7 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for item in rows {
             let (name, cnt) = item?;
-            line_map.entry(name).or_insert((0, 0, 0)).1 += cnt;
+            line_map.entry(name).or_insert((0, 0, 0, 0, 0.0)).1 += cnt;
         }
     }
     {
@@ -108,7 +108,7 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for item in rows {
             let (name, cnt) = item?;
-            line_map.entry(name).or_insert((0, 0, 0)).2 += cnt;
+            line_map.entry(name).or_insert((0, 0, 0, 0, 0.0)).2 += cnt;
         }
     }
     {
@@ -120,22 +120,47 @@ pub fn dashboard_get_overview_inner(conn: &Connection) -> Result<DashboardOvervi
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for item in rows {
             let (name, cnt) = item?;
-            line_map.entry(name).or_insert((0, 0, 0)).2 += cnt;
+            line_map.entry(name).or_insert((0, 0, 0, 0, 0.0)).2 += cnt;
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT TRIM(research_line), COUNT(*), COALESCE(SUM(total_amount), 0.0)
+             FROM expenses
+             WHERE TRIM(research_line) != ''
+             GROUP BY TRIM(research_line)",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, f64>(2)?,
+            ))
+        })?;
+        for item in rows {
+            let (name, cnt, total) = item?;
+            let entry = line_map.entry(name).or_insert((0, 0, 0, 0, 0.0));
+            entry.3 += cnt;
+            if total.is_finite() {
+                entry.4 += total;
+            }
         }
     }
 
     let mut research_line_stats: Vec<ResearchLineStat> = line_map
         .into_iter()
-        .map(|(name, (ideas, events, logs))| ResearchLineStat {
+        .map(|(name, (ideas, events, logs, expenses, expense_total))| ResearchLineStat {
             name,
             ideas,
             events,
             logs,
+            expenses,
+            expense_total: (expense_total * 100.0).round() / 100.0,
         })
         .collect();
     research_line_stats.sort_by(|a, b| {
-        let total_b = b.ideas + b.events + b.logs;
-        let total_a = a.ideas + a.events + a.logs;
+        let total_b = b.ideas + b.events + b.logs + b.expenses;
+        let total_a = a.ideas + a.events + a.logs + a.expenses;
         total_b.cmp(&total_a).then_with(|| a.name.cmp(&b.name))
     });
 

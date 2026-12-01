@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { open as openShell } from "@tauri-apps/plugin-shell";
 import type {
   AcademicSearchInput,
@@ -31,6 +31,16 @@ import type {
   DeleteAnnotationInput,
   DeleteAnnotationResult,
   DownloadOaPdfInput,
+  Expense,
+  ExpenseFetchMetaInput,
+  ExpenseFilter,
+  ExpenseImageResult,
+  ExpenseInput,
+  ExpensePdfExportInput,
+  ExpensePdfExportResult,
+  ExpenseProductMetaResult,
+  ExpenseSaveImageInput,
+  ExpenseSummary,
   GithubUpdateInfo,
   Idea,
   IdeaInput,
@@ -155,6 +165,34 @@ export async function pickFile(options?: {
     filters: options?.filters,
   });
   return typeof selected === "string" ? selected : null;
+}
+
+export async function saveFile(options?: {
+  title?: string;
+  defaultPath?: string;
+  filters?: Array<{ name: string; extensions: string[] }>;
+}): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: options?.title,
+    defaultPath: options?.defaultPath,
+    filters: options?.filters,
+  });
+  return typeof selected === "string" && selected.trim() ? selected : null;
+}
+
+export async function openPath(
+  targetPath: string,
+  revealInFolder = false,
+): Promise<boolean> {
+  const trimmed = targetPath.trim();
+  if (!trimmed || !isTauriRuntime()) return false;
+  try {
+    await expenseOpenPath(trimmed, revealInFolder);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================
@@ -574,6 +612,52 @@ export function labDailyNoteDelete(id: string): Promise<void> {
 }
 
 // ============================================================
+// Module 7: Lab Accounting & Expense Tracking
+// ============================================================
+export function expenseList(filter?: ExpenseFilter): Promise<Expense[]> {
+  return assertTauri<Expense[]>("expense_list", { filter });
+}
+
+export function expenseUpsert(payload: ExpenseInput): Promise<Expense> {
+  return assertTauri<Expense>("expense_upsert", { payload });
+}
+
+export function expenseDelete(id: string): Promise<void> {
+  return assertTauri<void>("expense_delete", { id });
+}
+
+export function expenseGetSummary(filter?: ExpenseFilter): Promise<ExpenseSummary> {
+  return assertTauri<ExpenseSummary>("expense_get_summary", { filter });
+}
+
+export function expenseFetchProductMeta(
+  payload: ExpenseFetchMetaInput,
+): Promise<ExpenseProductMetaResult> {
+  return assertTauri<ExpenseProductMetaResult>("expense_fetch_product_meta", { payload });
+}
+
+export function expenseSaveImage(payload: ExpenseSaveImageInput): Promise<ExpenseImageResult> {
+  return assertTauri<ExpenseImageResult>("expense_save_image", { payload });
+}
+
+export function expenseExportPdf(
+  payload: ExpensePdfExportInput,
+): Promise<ExpensePdfExportResult> {
+  return assertTauri<ExpensePdfExportResult>("expense_export_pdf", { payload });
+}
+
+export function expenseOpenPath(path: string, revealInFolder?: boolean): Promise<void> {
+  return assertTauri<void>("expense_open_path", {
+    path,
+    revealInFolder: revealInFolder ?? false,
+  });
+}
+
+export function expenseExportCsv(outputPath: string, csvContent: string): Promise<number> {
+  return assertTauri<number>("expense_export_csv", { outputPath, csvContent });
+}
+
+// ============================================================
 // Module 4: Zotero Reader & Safe Write-Back
 // ============================================================
 export function zoteroGetStatus(): Promise<ZoteroStatus> {
@@ -784,6 +868,17 @@ export const orionApi = {
     listDailyNotes: labDailyNoteList,
     upsertDailyNote: labDailyNoteUpsert,
     deleteDailyNote: labDailyNoteDelete,
+  },
+  expenses: {
+    list: expenseList,
+    upsert: expenseUpsert,
+    delete: expenseDelete,
+    getSummary: expenseGetSummary,
+    fetchProductMeta: expenseFetchProductMeta,
+    saveImage: expenseSaveImage,
+    exportPdf: expenseExportPdf,
+    openPath: expenseOpenPath,
+    exportCsv: expenseExportCsv,
   },
   zotero: {
     getStatus: zoteroGetStatus,

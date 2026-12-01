@@ -82,7 +82,7 @@ export function OnboardingWizard({
   const [step, setStep] = useState<WizardStep>(0);
   const [stepDir, setStepDir] = useState<1 | -1>(1);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.5");
+  const [appVersion, setAppVersion] = useState("1.5.6");
   const wasOpenRef = useRef(false);
   const hydratedSettingsRef = useRef(false);
 

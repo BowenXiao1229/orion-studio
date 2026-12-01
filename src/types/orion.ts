@@ -11,6 +11,7 @@ export type NavTab =
   | "timeline"
   | "zotero"
   | "lab"
+  | "accounting"
   | "settings";
 
 export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
@@ -369,6 +370,8 @@ export interface ResearchLineStat {
   ideas: number;
   events: number;
   logs: number;
+  expenses?: number;
+  expenseTotal?: number;
 }
 
 export interface TopicRenameResult {
@@ -376,6 +379,7 @@ export interface TopicRenameResult {
   eventsUpdated: number;
   logsUpdated: number;
   dailyNotesUpdated: number;
+  expensesUpdated?: number;
 }
 
 export interface DashboardOverview {
@@ -1132,4 +1136,177 @@ export interface LabDailyNoteInput {
   mentions?: LabMentionRef[];
   researchLine?: string;
   moodTag?: string;
+}
+
+// ============================================================
+// Module 7: Lab Accounting & Expense Tracking
+// ============================================================
+export type ExpenseCategory =
+  | "reagent"
+  | "consumable"
+  | "antibody"
+  | "kit"
+  | "equipment"
+  | "service"
+  | "animal"
+  | "software"
+  | "other";
+
+export type ExpenseStatus = "planned" | "ordered" | "purchased" | "reimbursed";
+
+export type ExpenseCurrency = "CNY" | "USD" | "EUR" | "GBP" | "JPY";
+
+export interface ExpenseFilter {
+  researchLine?: string;
+  researchLines?: string[];
+  category?: string;
+  status?: string;
+  currency?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+}
+
+export interface Expense {
+  id: string;
+  itemName: string;
+  researchLine: string;
+  category: ExpenseCategory | string;
+  vendor: string;
+  catalogNo: string;
+  spec: string;
+  experimentPurpose: string;
+  linkedSopId?: string | null;
+  linkedLogId?: string | null;
+  sopTitle?: string | null;
+  logTitle?: string | null;
+  productUrl: string;
+  imagePath: string;
+  imageSourceUrl: string;
+  unitPrice: number;
+  quantity: number;
+  totalAmount: number;
+  currency: string;
+  purchaseDate: string;
+  status: ExpenseStatus | string;
+  invoiceNo: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseInput {
+  id?: string | null;
+  itemName: string;
+  researchLine?: string;
+  category?: string;
+  vendor?: string;
+  catalogNo?: string;
+  spec?: string;
+  experimentPurpose?: string;
+  linkedSopId?: string | null;
+  linkedLogId?: string | null;
+  productUrl?: string;
+  imagePath?: string;
+  imageSourceUrl?: string;
+  unitPrice?: number;
+  quantity?: number;
+  totalAmount?: number | null;
+  currency?: string;
+  purchaseDate?: string;
+  status?: string;
+  invoiceNo?: string;
+  notes?: string;
+}
+
+export interface ExpenseCurrencyTotal {
+  currency: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface ExpenseLineBreakdown {
+  researchLine: string;
+  currency: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface ExpenseCategoryBreakdown {
+  category: string;
+  currency: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface ExpenseStatusBreakdown {
+  status: string;
+  currency: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface ExpenseMonthBreakdown {
+  month: string;
+  currency: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface ExpenseSummary {
+  totalCount: number;
+  currencyTotals: ExpenseCurrencyTotal[];
+  byResearchLine: ExpenseLineBreakdown[];
+  byCategory: ExpenseCategoryBreakdown[];
+  byStatus: ExpenseStatusBreakdown[];
+  byMonth: ExpenseMonthBreakdown[];
+}
+
+export interface ExpenseFetchMetaInput {
+  url: string;
+  expenseId?: string | null;
+}
+
+export interface ExpenseProductMetaResult {
+  ok: boolean;
+  localImagePath?: string | null;
+  imageSourceUrl: string;
+  candidateImages: string[];
+  suggestedName: string;
+  suggestedVendor: string;
+  suggestedCatalogNo: string;
+  suggestedSpec: string;
+  suggestedPrice?: number | null;
+  suggestedCurrency: string;
+  message: string;
+}
+
+export interface ExpenseSaveImageInput {
+  expenseId?: string | null;
+  imageSource: string;
+}
+
+export interface ExpenseImageResult {
+  imagePath: string;
+  imageSourceUrl: string;
+}
+
+export interface ExpensePdfExportInput {
+  outputPath: string;
+  filter?: ExpenseFilter | null;
+  title?: string | null;
+  locale?: string | null;
+  includeImages?: boolean;
+  includeNotes?: boolean;
+  orientation?: "landscape" | "portrait" | string | null;
+}
+
+export interface ExpensePdfExportResult {
+  ok: boolean;
+  outputPath: string;
+  rowCount: number;
+  fileSizeBytes: number;
+  engine: string;
+  fallbackRecommended: boolean;
+  message: string;
 }

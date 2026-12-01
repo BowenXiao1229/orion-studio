@@ -22,6 +22,7 @@ import IdeasPage from "./pages/IdeasPage";
 import TimelinePage from "./pages/TimelinePage";
 import ZoteroReaderPage from "./pages/ZoteroReaderPage";
 import LabCenterPage from "./pages/LabCenterPage";
+import AccountingPage from "./pages/AccountingPage";
 import SettingsPage from "./pages/SettingsPage";
 
 const VALID_TABS: ReadonlySet<string> = new Set<NavTab>([
@@ -31,6 +32,7 @@ const VALID_TABS: ReadonlySet<string> = new Set<NavTab>([
   "timeline",
   "zotero",
   "lab",
+  "accounting",
   "settings",
 ]);
 
@@ -214,6 +216,9 @@ function OrionAppShell() {
         )}
         {activeTab === "lab" && (
           <LabCenterPage onNavigate={handleNavigate} navContext={navContext} />
+        )}
+        {activeTab === "accounting" && (
+          <AccountingPage onNavigate={handleNavigate} navContext={navContext} />
         )}
         {activeTab === "settings" && (
           <SettingsPage onNavigate={handleNavigate} navContext={navContext} />

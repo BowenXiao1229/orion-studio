@@ -1,4 +1,5 @@
 pub mod dashboard;
+pub mod expenses;
 pub mod ideas;
 pub mod lab;
 pub mod scholars;
@@ -377,5 +378,6 @@ mod tests {
         assert_eq!(rename.events_updated, 0);
         assert_eq!(rename.logs_updated, 0);
         assert_eq!(rename.daily_notes_updated, 0);
+        assert_eq!(rename.expenses_updated, 0);
     }
 }
