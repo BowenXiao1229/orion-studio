@@ -1083,6 +1083,8 @@ async fn execute_patrol_task(
             candidates.len(),
             if effective_provider == "custom_api" {
                 "自定义 API"
+            } else if effective_provider == "antigravity_cli" {
+                "Antigravity CLI (Gemini)"
             } else {
                 "Codex CLI"
             },
@@ -1145,7 +1147,14 @@ async fn execute_patrol_task(
             output_schema_path: Some(schema_path.clone()),
             timeout_secs: 360,
         };
-        let res = codex_service::execute_codex_streaming(&app, active_runs, req).await;
+        let res = ai_provider::execute_ai_streaming(
+            &app,
+            active_runs,
+            &settings,
+            Some(&effective_provider),
+            req,
+        )
+        .await;
         let _ = fs::remove_file(&schema_path);
         res
     };

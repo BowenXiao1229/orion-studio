@@ -521,6 +521,7 @@ export function CodexChatPane({
   }
 
   const isCustomApi = aiStatus?.activeProvider === "custom_api";
+  const isAgy = aiStatus?.activeProvider === "antigravity_cli";
   const healthDot = aiStatus
     ? aiStatus.ready
       ? "bg-emerald-500"
@@ -551,7 +552,7 @@ export function CodexChatPane({
               className={`h-2 w-2 shrink-0 rounded-full ${healthDot}`}
             />
             <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-              {tr("AI 伴读", "AI Companion")}
+              {isAgy ? tr("Gemini 伴读", "Gemini Companion") : tr("AI 伴读", "AI Companion")}
             </span>
           </div>
 
@@ -597,7 +598,7 @@ export function CodexChatPane({
           </div>
         </div>
 
-        {!isCustomApi && (
+        {!isCustomApi && !isAgy && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
               <input
@@ -860,6 +861,17 @@ export function CodexChatPane({
                   {pendingQuote.text && (
                     <div className="mt-0.5 line-clamp-2 text-[var(--text-secondary)]">
                       {tr("“{text}”", '"{text}"', { text: pendingQuote.text })}
+                    </div>
+                  )}
+                  {isAgy && pendingQuote.imageDataUrl && (
+                    <div
+                      className="mt-1 text-[10.5px]"
+                      style={{ color: "var(--amber)" }}
+                    >
+                      {tr(
+                        "提示：Gemini CLI 当前按文本与上下文解析；如需看图分析请切换为 GPT 或自定义视觉 API。",
+                        "Note: Gemini CLI runs in text mode; switch to GPT or a vision Custom API for image analysis.",
+                      )}
                     </div>
                   )}
                 </div>

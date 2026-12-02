@@ -35,6 +35,12 @@ export const CUSTOM_API_PRESETS: CustomApiPreset[] = [
     suggestedModel: "gpt-4o",
   },
   {
+    id: "gemini",
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    suggestedModel: "gemini-2.5-flash",
+  },
+  {
     id: "deepseek",
     label: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",

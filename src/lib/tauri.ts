@@ -5,6 +5,7 @@ import { open as openShell } from "@tauri-apps/plugin-shell";
 import type {
   AcademicSearchInput,
   AcademicSearchResponse,
+  AgyStatus,
   AiModelsResponse,
   AiProviderMode,
   AiProviderStatus,
@@ -747,6 +748,20 @@ export function codexLogout(): Promise<CodexStatus> {
   return assertTauri<CodexStatus>("codex_logout");
 }
 
+export function agyGetStatus(forceRefresh = false): Promise<AgyStatus> {
+  return assertTauri<AgyStatus>("agy_get_status", { forceRefresh });
+}
+
+export function agyRefreshModels(): Promise<AiModelsResponse> {
+  return assertTauri<AiModelsResponse>("agy_refresh_models");
+}
+
+export function agyLaunchLogin(binaryPath?: string): Promise<string> {
+  return assertTauri<string>("agy_launch_login", {
+    binaryPath: binaryPath?.trim() || undefined,
+  });
+}
+
 export function aiGetStatus(): Promise<AiProviderStatus> {
   return assertTauri<AiProviderStatus>("ai_get_status");
 }
@@ -908,6 +923,11 @@ export const orionApi = {
     getStatus: aiGetStatus,
     listModels: aiListModels,
     testCustomApi: aiTestCustomApi,
+  },
+  agy: {
+    getStatus: agyGetStatus,
+    refreshModels: agyRefreshModels,
+    launchLogin: agyLaunchLogin,
   },
   codex: {
     getStatus: codexGetStatus,

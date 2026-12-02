@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.7-2f75c3.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
+[![Release](https://img.shields.io/badge/release-v1.5.8-2f75c3.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.8)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.8)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -23,7 +23,7 @@ A local-first desktop workspace for academic research. Built with Tauri v2, Rust
 ![Scholar tracking and publication list](docs/screenshots/scholars.png)
 
 - **Offline journal metrics**: Ships with a built-in journal index covering 22,462 journals with CAS 2025 divisions/Top flags, Clarivate JCR 2024 impact factors, and NLM/PubMed title abbreviations, backed by SQLite caching and OpenAlex fallback. Preprints never display synthetic journal metrics.
-- **Scholar lookup & batch triage**: Search researchers with natural-language queries (parsing affiliation, field, and English/Chinese names across PubMed, Europe PMC, and OpenAlex) with verified avatar lookup and monogram fallbacks. Publication cards support multi-select, `Shift`-click ranges, and batch read/star actions.
+- **Strict scholar matching, institutional avatars & accurate unread triage**: Natural-language scholar lookup parses affiliation, field, and English/Chinese names across PubMed, Europe PMC, and OpenAlex with strict author-name, ORCID, and affiliation verification that blocks homonym mix-ups and filters non-paper dataset/software repositories (such as Figshare and Zenodo). Portrait resolution adds dual-path university/hospital website search (direct + AI-assisted) with SSRF/dimension checks and source badges, while publication triage supports accurate global unread counts, `Shift`-click ranges, and one-click **Mark All Read**.
 - **Account-free 8-source search & OA PDFs**: Queries and deduplicates across PubMed, Europe PMC, OpenAlex, CrossRef, arXiv, bioRxiv, medRxiv, and Semantic Scholar in parallel, with validated open-access PDF downloads and citation export in BibTeX, RIS, EndNote, APA, Nature, IEEE, and Vancouver formats.
 
 ### Lab Hub: Daily Logs & SOPs
@@ -56,9 +56,9 @@ Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from 
 
 ## Download & Install
 
-Download the latest Windows installer from [GitHub Releases (v1.5.7)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7):
+Download the latest Windows installer from [GitHub Releases (v1.5.8)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.8):
 
-- `Orion Studio_1.5.7_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
+- `Orion Studio_1.5.8_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ## Configuration
@@ -66,9 +66,10 @@ Download the latest Windows installer from [GitHub Releases (v1.5.7)](https://gi
 - **Single instance & GitHub update check**: Re-launching Orion Studio focuses the existing window instead of spawning duplicate processes or tray icons. The Open-Source Edition checks GitHub Releases automatically in the background (with a manual **Check for Updates** trigger in the title bar menu) and surfaces an update button in the title bar when a newer release is available.
 - **Interface language**: Detects your OS language automatically on first launch (`System` / `简体中文` / `English`), and switches immediately without restart in **Settings** (including the desktop system tray menu).
 - **Zotero data directory**: On first launch, Orion Studio reads `prefs.js` in your Zotero profile directory to locate the local library automatically. You can set a custom directory or enable Zotero Web API v3 in **Settings**.
-- **AI backend (optional, two modes)**:
-  - **Custom OpenAI-compatible API**: Connects to any `/v1` endpoint (OpenAI, DeepSeek, OpenRouter, SiliconFlow, Ollama, etc.) with `/models` discovery, connectivity tests, and multimodal vision support.
+- **AI backend (optional, three modes)**:
+  - **Custom OpenAI-compatible API**: Connects to any `/v1` endpoint (OpenAI, Google Gemini AI Studio, DeepSeek, OpenRouter, SiliconFlow, Ollama, etc.) with `/models` discovery, connectivity tests, and multimodal vision support.
   - **Codex CLI**: If `@openai/codex` is installed locally, you can sign in from the app via browser OAuth, device code, or an API key.
+  - **Antigravity CLI (Google sign-in · Gemini)**: If the official `agy` CLI is installed locally, sign in via `agy acp --login` to use Gemini models through your Google account without manually managing API keys.
 
 AI is entirely optional. Without configuring a model, Zotero PDF reading and highlight write-back, scholar tracking, 8-source literature search, journal metrics, the Lab Hub, Lab Accounting, and the Ideas Vault all work offline or directly against public APIs.
 

@@ -769,6 +769,69 @@ fn upsert_synced_work(
     }
 }
 
+/// Removes previously misattributed `source = 'openalex'` rows for a tracked scholar while
+/// strictly preserving starred, Zotero-imported, manual, AI, and PubMed/Europe PMC papers.
+/// - When `purge_all_unstarred_openalex` is true (e.g. stored `openalex_id` was proven to belong
+///   to a different person and repaired/cleared), removes all unstarred, unimported OpenAlex rows.
+/// - Otherwise removes unstarred OpenAlex rows from data/code repositories (Figshare/Zenodo/Dryad)
+///   or non-truncated author lists (`len < 15`) that contain no strict match for `scholar.name`.
+pub fn prune_mismatched_openalex_papers_for_scholar(
+    conn: &Connection,
+    scholar: &Scholar,
+    purge_all_unstarred_openalex: bool,
+) -> Result<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT id, authors_json, venue, doi, url
+         FROM scholar_papers
+         WHERE scholar_id = ?1
+           AND source = 'openalex'
+           AND is_starred = 0
+           AND imported_to_zotero = 0",
+    )?;
+    let rows: Vec<(String, String, String, String, String)> = stmt
+        .query_map(params![&scholar.id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .filter_map(Result::ok)
+        .collect();
+
+    let latin_scholar_name = openalex::extract_latin_name_from_scholar(&scholar.name);
+    let mut to_delete: Vec<String> = Vec::new();
+
+    for (paper_id, authors_json, venue, doi, url) in rows {
+        if purge_all_unstarred_openalex
+            || openalex::is_excluded_data_or_code_repository(&venue, &doi, &url)
+        {
+            to_delete.push(paper_id);
+            continue;
+        }
+        if let Some(ref scholar_name) = latin_scholar_name {
+            let authors = parse_string_vec(&authors_json);
+            // Only judge by stored `authors_json` when not truncated at the legacy 15-author cap
+            if !authors.is_empty() && authors.len() < 15 {
+                let any_match = authors.iter().any(|au| {
+                    let m = openalex::match_author_names(scholar_name, au);
+                    if openalex::is_full_latin_name(scholar_name) && openalex::is_full_latin_name(au)
+                    {
+                        m >= openalex::AuthorNameMatch::MiddleNameExpanded
+                    } else {
+                        m >= openalex::AuthorNameMatch::InitialOnly
+                    }
+                });
+                if !any_match {
+                    to_delete.push(paper_id);
+                }
+            }
+        }
+    }
+
+    let mut deleted = 0usize;
+    for pid in to_delete {
+        deleted += conn.execute("DELETE FROM scholar_papers WHERE id = ?1", params![pid])?;
+    }
+    Ok(deleted)
+}
+
 // ============================================================
 // Tauri Command Exports
 // ============================================================
@@ -895,30 +958,122 @@ pub async fn scholar_sync_openalex(
 
     for scholar in target_scholars {
         let aff_opt = (!scholar.affiliation.trim().is_empty()).then_some(scholar.affiliation.as_str());
+        let orcid_opt = (!scholar.orcid.trim().is_empty()).then_some(scholar.orcid.as_str());
+        let focus_opt =
+            (!scholar.research_focus.trim().is_empty()).then_some(scholar.research_focus.as_str());
+        let has_pubmed_query = !scholar.pubmed_query.trim().is_empty();
 
-        // 1. Resolve OpenAlex ID (keep existing or attempt auto-match if no PubMed-only tracking)
+        let match_ctx = openalex::ScholarMatchContext {
+            openalex_id: None,
+            name: &scholar.name,
+            orcid: orcid_opt,
+            affiliation: aff_opt,
+            research_focus: focus_opt,
+        };
+
+        // 1. Verify existing OpenAlex binding or carefully resolve a verified one:
+        //    - Never blindly bind a PubMed-only scholar to an unverified OpenAlex homonym.
+        //    - If a previously stored `openalex_id` fails identity verification, auto-repair via
+        //      ORCID-first verified resolution or unbind cleanly back to PubMed-only tracking.
         let mut oa_id = openalex::short_openalex_id(&scholar.openalex_id);
-        if oa_id.is_empty() {
-            if let Ok(candidates) =
-                openalex::search_authors_with_affiliation(&scholar.name, aff_opt, email.as_deref())
-                    .await
+        let mut oa_binding_repaired = false;
+        let mut binding_note: Option<String> = None;
+
+        if !oa_id.is_empty() {
+            if let Ok(Some(existing_profile)) =
+                openalex::fetch_author_enriched_by_id(&oa_id, aff_opt, email.as_deref()).await
             {
-                if let Some(first) = candidates.first() {
-                    oa_id = first.openalex_id.clone();
-                    if let Ok(conn) = state.lock_db() {
-                        let _ = conn.execute(
-                            "UPDATE scholars SET openalex_id = ?1, updated_at = ?2 WHERE id = ?3",
-                            params![&oa_id, db::now_iso(), &scholar.id],
-                        );
+                if !openalex::verify_openalex_profile_for_scholar(&existing_profile, &match_ctx, true)
+                {
+                    let old_oa = oa_id.clone();
+                    oa_binding_repaired = true;
+                    match openalex::resolve_verified_openalex_author(&match_ctx, email.as_deref())
+                        .await
+                    {
+                        Ok(Some(verified)) => {
+                            oa_id = verified.candidate.openalex_id.clone();
+                            if let Ok(conn) = state.lock_db() {
+                                let _ = conn.execute(
+                                    "UPDATE scholars
+                                     SET openalex_id = ?1, h_index = ?2, works_count = ?3, citations_count = ?4, updated_at = ?5
+                                     WHERE id = ?6",
+                                    params![
+                                        &oa_id,
+                                        verified.candidate.h_index,
+                                        verified.candidate.works_count,
+                                        verified.candidate.citations_count,
+                                        db::now_iso(),
+                                        &scholar.id
+                                    ],
+                                );
+                            }
+                            binding_note = Some(format!(
+                                "已纠偏 OpenAlex 绑定 ({old_oa} → {oa_id})"
+                            ));
+                        }
+                        _ => {
+                            oa_id.clear();
+                            if let Ok(conn) = state.lock_db() {
+                                let _ = conn.execute(
+                                    "UPDATE scholars
+                                     SET openalex_id = '', h_index = 0, works_count = 0, citations_count = 0, updated_at = ?1
+                                     WHERE id = ?2",
+                                    params![db::now_iso(), &scholar.id],
+                                );
+                            }
+                            binding_note = Some(format!(
+                                "原 OpenAlex 绑定 ({old_oa}) 与学者不符已解绑，保留纯 PubMed 追踪"
+                            ));
+                        }
                     }
                 }
             }
+        } else if has_pubmed_query {
+            // Respect PubMed-only scholars: only attach OpenAlex automatically when exact ORCID matches
+            if let Some(orcid) = orcid_opt {
+                if let Ok(by_orcid) =
+                    openalex::fetch_authors_by_orcid(orcid, aff_opt, email.as_deref()).await
+                {
+                    if let Some(verified) = by_orcid
+                        .into_iter()
+                        .find(|p| openalex::verify_openalex_profile_for_scholar(p, &match_ctx, false))
+                    {
+                        oa_id = verified.candidate.openalex_id.clone();
+                        if let Ok(conn) = state.lock_db() {
+                            let _ = conn.execute(
+                                "UPDATE scholars SET openalex_id = ?1, updated_at = ?2 WHERE id = ?3",
+                                params![&oa_id, db::now_iso(), &scholar.id],
+                            );
+                        }
+                    }
+                }
+            }
+        } else if let Ok(Some(verified)) =
+            openalex::resolve_verified_openalex_author(&match_ctx, email.as_deref()).await
+        {
+            oa_id = verified.candidate.openalex_id.clone();
+            if let Ok(conn) = state.lock_db() {
+                let _ = conn.execute(
+                    "UPDATE scholars SET openalex_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![&oa_id, db::now_iso(), &scholar.id],
+                );
+            }
         }
 
-        let should_sync_pubmed = !scholar.pubmed_query.trim().is_empty()
-            || !scholar.orcid.trim().is_empty()
+        // Clean up any legacy misattributed/Figshare OpenAlex rows for this scholar before inserting fresh works
+        let pruned_count = state
+            .lock_db()
+            .ok()
+            .and_then(|conn| {
+                prune_mismatched_openalex_papers_for_scholar(&conn, &scholar, oa_binding_repaired)
+                    .ok()
+            })
+            .unwrap_or(0);
+
+        let should_sync_pubmed = has_pubmed_query
+            || orcid_opt.is_some()
             || oa_id.is_empty()
-            || !pubmed::contains_cjk(&scholar.name);
+            || openalex::extract_latin_name_from_scholar(&scholar.name).is_some();
 
         if oa_id.is_empty() && !should_sync_pubmed {
             summary_lines.push(format!(
@@ -933,7 +1088,7 @@ pub async fn scholar_sync_openalex(
         let mut added_pm = 0i64;
         let mut synced_any = false;
 
-        // 2. OpenAlex metrics + works
+        // 2. OpenAlex metrics + strictly verified scholarly works
         if !oa_id.is_empty() {
             if let Ok(metrics) = openalex::fetch_author_metrics(&oa_id, email.as_deref()).await {
                 if let Ok(conn) = state.lock_db() {
@@ -958,7 +1113,14 @@ pub async fn scholar_sync_openalex(
                 }
             }
 
-            match openalex::fetch_author_works(&oa_id, &from_date, email.as_deref()).await {
+            match openalex::fetch_author_works_for_scholar(
+                &oa_id,
+                &match_ctx,
+                &from_date,
+                email.as_deref(),
+            )
+            .await
+            {
                 Ok(works) => {
                     synced_any = true;
                     if let Ok(conn) = state.lock_db() {
@@ -989,7 +1151,6 @@ pub async fn scholar_sync_openalex(
         if should_sync_pubmed {
             let pm_query_opt = (!scholar.pubmed_query.trim().is_empty())
                 .then_some(scholar.pubmed_query.as_str());
-            let orcid_opt = (!scholar.orcid.trim().is_empty()).then_some(scholar.orcid.as_str());
             let name_opt = (!scholar.name.trim().is_empty()).then_some(scholar.name.as_str());
 
             match pubmed::fetch_scholar_works(
@@ -1035,17 +1196,34 @@ pub async fn scholar_sync_openalex(
             }
         }
 
+        let mut extra_notes: Vec<String> = Vec::new();
+        if let Some(note) = binding_note {
+            extra_notes.push(note);
+        }
+        if pruned_count > 0 {
+            extra_notes.push(format!("已清理 {pruned_count} 条历史误归入/非论文条目"));
+        }
+        let extra_suffix = if extra_notes.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", extra_notes.join("；"))
+        };
+
         if synced_any {
             summary_lines.push(format!(
-                "- **{}**: 新增 {} 篇（OpenAlex {} / PubMed+Europe PMC {}，窗口起始 {}）",
+                "- **{}**: 新增 {} 篇（OpenAlex {} / PubMed+Europe PMC {}，窗口起始 {}）{}",
                 scholar.name,
                 added_oa + added_pm,
                 added_oa,
                 added_pm,
-                from_date
+                from_date,
+                extra_suffix
             ));
         } else {
-            summary_lines.push(format!("- **{}**: 同步失败，请稍后重试", scholar.name));
+            summary_lines.push(format!(
+                "- **{}**: 同步失败，请稍后重试{}",
+                scholar.name, extra_suffix
+            ));
         }
     }
 
@@ -1420,5 +1598,252 @@ mod tests {
         let serialized = serde_json::to_string(&enriched[0]).unwrap();
         assert!(serialized.contains("\"journalMetrics\""));
         assert!(serialized.contains("\"casZone\":3"));
+    }
+
+    #[test]
+    fn test_prune_mismatched_openalex_papers_preserves_valid_and_starred_entries() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let xin = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                name: "Xin Chen".into(),
+                affiliation: Some("Department of Oncology, Pacific General Hospital, Stanford University".into()),
+                orcid: Some("0000-0002-5000-1189".into()),
+                openalex_id: Some("A5100001001".into()),
+                pubmed_query: Some(
+                    "\"Xin Chen\"[Author] AND \"Pacific General Hospital\"[Affiliation]".into(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let now = db::now_iso();
+        let figshare = OpenAlexWorkRecord {
+            external_id: "W7200000001".into(),
+            title: "Codes of PV-Refined framework".into(),
+            authors: vec!["Xinyi Chen".into(), "Qingrui Wang".into(), "Shuchang Chen".into()],
+            venue: "Figshare".into(),
+            year: Some(2026),
+            published_date: "2026-09-02".into(),
+            doi: "10.6084/m9.figshare.32681988".into(),
+            url: "https://doi.org/10.6084/m9.figshare.32681988".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &xin.id, &figshare, "openalex", &[], &[], &now));
+
+        let xinyi_journal = OpenAlexWorkRecord {
+            external_id: "W7204591545".into(),
+            title: "Cohort study of maternal nutrition".into(),
+            authors: vec!["Jing Tan".into(), "Xinyi Chen".into()],
+            venue: "BMC Medicine".into(),
+            year: Some(2026),
+            published_date: "2026-08-28".into(),
+            doi: "10.1186/s12916-026-09897-2".into(),
+            url: "https://doi.org/10.1186/s12916-026-09897-2".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &xin.id, &xinyi_journal, "openalex", &[], &[], &now));
+
+        let valid_oa = OpenAlexWorkRecord {
+            external_id: "W7000001".into(),
+            title: "Checkpoint blockade remodeling in solid tumors".into(),
+            authors: vec!["Yifan Zhang".into(), "Xin Chen".into()],
+            venue: "Nature Medicine".into(),
+            year: Some(2026),
+            published_date: "2026-10-01".into(),
+            doi: "10.1038/s41591-026-00001-1".into(),
+            url: "https://doi.org/10.1038/s41591-026-00001-1".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &xin.id, &valid_oa, "openalex", &[], &[], &now));
+
+        let long_authors: Vec<String> = (1..=15).map(|i| format!("Coauthor {i} Name")).collect();
+        let legacy_long = OpenAlexWorkRecord {
+            external_id: "W7000002".into(),
+            title: "Large multicenter oncology trial".into(),
+            authors: long_authors,
+            venue: "Lancet Oncology".into(),
+            year: Some(2026),
+            published_date: "2026-05-01".into(),
+            doi: "10.1016/s1470-2045(26)00002-2".into(),
+            url: "https://doi.org/10.1016/s1470-2045(26)00002-2".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &xin.id, &legacy_long, "openalex", &[], &[], &now));
+
+        let starred_wrong = OpenAlexWorkRecord {
+            external_id: "W7000003".into(),
+            title: "Starred item kept by user".into(),
+            authors: vec!["Xinyi Chen".into()],
+            venue: "Figshare".into(),
+            year: Some(2026),
+            published_date: "2026-06-01".into(),
+            doi: "10.6084/m9.figshare.99999999".into(),
+            url: "https://doi.org/10.6084/m9.figshare.99999999".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &xin.id, &starred_wrong, "openalex", &[], &[], &now));
+        let starred_id: String = conn
+            .query_row(
+                "SELECT id FROM scholar_papers WHERE external_id = 'W7000003'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        scholar_update_paper_flags_inner(&conn, &starred_id, None, Some(true), None).unwrap();
+
+        let valid_epmc = OpenAlexWorkRecord {
+            external_id: "pmid:41900001".into(),
+            title: "Targeted Immunotherapy Outcomes".into(),
+            authors: vec!["Yifan Zhang".into(), "Xin Chen".into()],
+            venue: "Nature Medicine".into(),
+            year: Some(2026),
+            published_date: "2026-03-27".into(),
+            doi: "10.1038/s41591-026-00003-3".into(),
+            url: "https://pubmed.ncbi.nlm.nih.gov/41900001/".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &xin.id, &valid_epmc, "europepmc", &[], &[], &now));
+
+        let removed = prune_mismatched_openalex_papers_for_scholar(&conn, &xin, false).unwrap();
+        assert_eq!(removed, 2);
+        let remaining = scholar_list_papers_inner(&conn, None).unwrap();
+        let rem_ids: Vec<&str> = remaining.iter().map(|p| p.external_id.as_str()).collect();
+        assert!(!rem_ids.contains(&"W7200000001"));
+        assert!(!rem_ids.contains(&"W7204591545"));
+        assert!(rem_ids.contains(&"W7000001"));
+        assert!(rem_ids.contains(&"W7000002"));
+        assert!(rem_ids.contains(&"W7000003"));
+        assert!(rem_ids.contains(&"pmid:41900001"));
+
+        let purged = prune_mismatched_openalex_papers_for_scholar(&conn, &xin, true).unwrap();
+        assert_eq!(purged, 2);
+        let after_purge = scholar_list_papers_inner(&conn, None).unwrap();
+        let after_ids: Vec<&str> = after_purge.iter().map(|p| p.external_id.as_str()).collect();
+        assert_eq!(after_ids.len(), 2);
+        assert!(after_ids.contains(&"W7000003"));
+        assert!(after_ids.contains(&"pmid:41900001"));
+    }
+
+    #[test]
+    fn test_prune_mismatched_openalex_papers_cjk_and_mixed_names() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+        let now = db::now_iso();
+
+        let cjk_scholar = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                name: "陈新".into(),
+                affiliation: Some("Pacific General Hospital, Stanford University".into()),
+                openalex_id: Some("A5100001001".into()),
+                orcid: Some("0000-0002-5000-1189".into()),
+                research_focus: Some("Oncology".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let valid_latin = OpenAlexWorkRecord {
+            external_id: "W8000001".into(),
+            title: "Tumor microenvironment atlas".into(),
+            authors: vec!["Yifan Zhang".into(), "Xin Chen".into()],
+            venue: "Nature Cancer".into(),
+            year: Some(2026),
+            published_date: "2026-04-01".into(),
+            doi: "10.1038/s43018-026-00010-1".into(),
+            url: "https://doi.org/10.1038/s43018-026-00010-1".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        let figshare_bad = OpenAlexWorkRecord {
+            external_id: "W8000002".into(),
+            title: "Codes of PV-Refined framework".into(),
+            authors: vec!["Xinyi Chen".into()],
+            venue: "Figshare".into(),
+            year: Some(2026),
+            published_date: "2026-04-02".into(),
+            doi: "10.6084/m9.figshare.32681988".into(),
+            url: "https://doi.org/10.6084/m9.figshare.32681988".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &cjk_scholar.id, &valid_latin, "openalex", &[], &[], &now));
+        assert!(upsert_synced_work(&conn, &cjk_scholar.id, &figshare_bad, "openalex", &[], &[], &now));
+
+        let removed_cjk = prune_mismatched_openalex_papers_for_scholar(&conn, &cjk_scholar, false).unwrap();
+        assert_eq!(removed_cjk, 1);
+        let rem_cjk = scholar_list_papers_inner(
+            &conn,
+            Some(ScholarPaperFilter {
+                scholar_id: Some(cjk_scholar.id.clone()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(rem_cjk.len(), 1);
+        assert_eq!(rem_cjk[0].external_id, "W8000001");
+
+        let mixed_scholar = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                name: "陈新 (Xin Chen)".into(),
+                affiliation: Some("Pacific General Hospital, Stanford University".into()),
+                openalex_id: Some("A5100001001".into()),
+                orcid: Some("0000-0002-5000-1189".into()),
+                research_focus: Some("Oncology".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let valid_latin_mixed = OpenAlexWorkRecord {
+            external_id: "W8000004".into(),
+            title: "Single-cell immune checkpoint atlas".into(),
+            authors: vec!["Yifan Zhang".into(), "Xin Chen".into()],
+            venue: "Nature Cancer".into(),
+            year: Some(2026),
+            published_date: "2026-04-04".into(),
+            doi: "10.1038/s43018-026-00011-2".into(),
+            url: "https://doi.org/10.1038/s43018-026-00011-2".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        let xinyi_journal = OpenAlexWorkRecord {
+            external_id: "W8000003".into(),
+            title: "Cohort study of maternal nutrition".into(),
+            authors: vec!["Jing Tan".into(), "Xinyi Chen".into()],
+            venue: "BMC Medicine".into(),
+            year: Some(2026),
+            published_date: "2026-04-03".into(),
+            doi: "10.1186/s12916-026-09897-2".into(),
+            url: "https://doi.org/10.1186/s12916-026-09897-2".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+        };
+        assert!(upsert_synced_work(&conn, &mixed_scholar.id, &valid_latin_mixed, "openalex", &[], &[], &now));
+        assert!(upsert_synced_work(&conn, &mixed_scholar.id, &xinyi_journal, "openalex", &[], &[], &now));
+
+        let removed_mixed = prune_mismatched_openalex_papers_for_scholar(&conn, &mixed_scholar, false).unwrap();
+        assert_eq!(removed_mixed, 1);
+        let rem_mixed = scholar_list_papers_inner(
+            &conn,
+            Some(ScholarPaperFilter {
+                scholar_id: Some(mixed_scholar.id.clone()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(rem_mixed.len(), 1);
+        assert_eq!(rem_mixed[0].external_id, "W8000004");
     }
 }

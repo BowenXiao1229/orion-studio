@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgyStatus,
   AiProviderMode,
   AiProviderStatus,
   AppSettings,
@@ -42,6 +43,8 @@ import type {
   ZoteroStatus,
 } from "../types/orion";
 import {
+  agyGetStatus,
+  agyLaunchLogin,
   aiGetStatus,
   appQuit,
   isTauriRuntime,
@@ -144,6 +147,15 @@ function formatBlockedFlushReason(
   );
 }
 
+function normalizeAiProviderMode(raw?: string | null): AiProviderMode {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "custom_api") return "custom_api";
+  if (v === "antigravity_cli" || v === "agy" || v === "gemini_cli") {
+    return "antigravity_cli";
+  }
+  return "codex_cli";
+}
+
 export default function SettingsPage(_props: PageProps) {
   const { theme, setTheme, contrast, setContrast } = useTheme();
   const { tr, languagePref, systemLocale, setLanguagePref, fmtDateTime } = useI18n();
@@ -154,6 +166,7 @@ export default function SettingsPage(_props: PageProps) {
   const [zoteroStatus, setZoteroStatus] = useState<ZoteroStatus | null>(null);
   const [aiStatus, setAiStatus] = useState<AiProviderStatus | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
+  const [agyStatus, setAgyStatus] = useState<AgyStatus | null>(null);
   const [pendingWrites, setPendingWrites] = useState<ZoteroPendingWrite[]>([]);
   const [researchTopics, setResearchTopics] = useState<ResearchTopic[]>([]);
 
@@ -168,7 +181,7 @@ export default function SettingsPage(_props: PageProps) {
   const [autoStart, setAutoStart] = useState(false);
   const [savingAutoStart, setSavingAutoStart] = useState(false);
 
-  // Dual AI Provider drafts
+  // Multi AI Provider drafts (Codex CLI / Antigravity CLI Gemini / Custom API)
   const [aiProviderMode, setAiProviderMode] = useState<AiProviderMode>("codex_cli");
 
   // Codex CLI (GPT) drafts
@@ -176,6 +189,12 @@ export default function SettingsPage(_props: PageProps) {
   const [codexModel, setCodexModel] = useState("");
   const [codexEffort, setCodexEffort] = useState<ReasoningEffort>("medium");
   const [codexUseMcp, setCodexUseMcp] = useState(false);
+
+  // Antigravity CLI (Google Login · Gemini) drafts
+  const [agyPath, setAgyPath] = useState("");
+  const [agyModel, setAgyModel] = useState("");
+  const [checkingAgy, setCheckingAgy] = useState(false);
+  const [launchingAgyLogin, setLaunchingAgyLogin] = useState(false);
 
   // Custom OpenAI-Compatible API drafts
   const [customApiBaseUrl, setCustomApiBaseUrl] = useState("");
@@ -215,11 +234,13 @@ export default function SettingsPage(_props: PageProps) {
     setZoteroDir(s.zoteroDir);
     setZoteroWebApiEnabled(s.zoteroWebApiEnabled);
     setZoteroUserId(s.zoteroUserId);
-    setAiProviderMode(s.aiProviderMode === "custom_api" ? "custom_api" : "codex_cli");
+    setAiProviderMode(normalizeAiProviderMode(s.aiProviderMode));
     setCodexPath(s.codexPath);
     setCodexModel(s.codexModel || "");
     setCodexEffort(s.codexEffort);
     setCodexUseMcp(s.codexUseMcp);
+    setAgyPath(s.agyPath ?? "");
+    setAgyModel(s.agyModel || "");
     setCustomApiBaseUrl(s.customApiBaseUrl ?? "");
     setCustomApiModel(s.customApiModel ?? "");
     setCustomApiSavedModels(s.customApiSavedModels ?? []);
@@ -255,6 +276,7 @@ export default function SettingsPage(_props: PageProps) {
     if (aiRes.status === "fulfilled") {
       setAiStatus(aiRes.value);
       setCodexStatus(aiRes.value.codex);
+      setAgyStatus(aiRes.value.agy ?? null);
     }
     if (pRes.status === "fulfilled") {
       setPendingWrites(pRes.value.filter((w) => w.status === "pending" || w.status === "failed"));
@@ -394,6 +416,7 @@ export default function SettingsPage(_props: PageProps) {
       const st = await aiGetStatus();
       setAiStatus(st);
       setCodexStatus(st.codex);
+      setAgyStatus(st.agy ?? null);
       toast.info(
         st.summary ||
           (st.ready
@@ -404,6 +427,66 @@ export default function SettingsPage(_props: PageProps) {
       toast.error(getErrorMessage(err), tr("AI 状态检测失败", "AI check failed"));
     } finally {
       setCheckingAi(false);
+    }
+  };
+
+  const refreshAgyDiagnostics = async (forceRefresh = true) => {
+    if (!isTauriRuntime()) return;
+    setCheckingAgy(true);
+    try {
+      const st = await agyGetStatus(forceRefresh);
+      setAgyStatus(st);
+      setAiStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              agy: st,
+              ready:
+                prev.activeProvider === "antigravity_cli"
+                  ? st.binaryExists && st.authenticated
+                  : prev.ready,
+              summary: prev.activeProvider === "antigravity_cli" ? st.authSummary : prev.summary,
+            }
+          : prev,
+      );
+      window.dispatchEvent(new Event("orion:ai-updated"));
+      if (st.authenticated) {
+        toast.success(
+          tr(
+            "Antigravity CLI 已就绪（已识别 {count} 个可用模型）",
+            "Antigravity CLI ready ({count} models detected)",
+            { count: st.modelsCount },
+          ),
+        );
+      } else {
+        toast.warning(st.authSummary || tr("Antigravity CLI 尚未完成 Google 登录", "Antigravity CLI is not signed in yet"));
+      }
+    } catch (err) {
+      toast.error(getErrorMessage(err), tr("Antigravity CLI 检测失败", "Antigravity CLI check failed"));
+    } finally {
+      setCheckingAgy(false);
+    }
+  };
+
+  const handleLaunchAgyLogin = async () => {
+    if (!isTauriRuntime()) {
+      toast.warning(tr("请在桌面端运行以启动 Google 登录", "Run in the desktop app to sign in with Google"));
+      return;
+    }
+    setLaunchingAgyLogin(true);
+    try {
+      const msg = await agyLaunchLogin(agyPath.trim() || undefined);
+      toast.info(
+        msg ||
+          tr(
+            "已在外部终端启动 Google 登录（agy acp --login），完成浏览器授权后点击“刷新模型与登录态”。",
+            "Launched Google login in terminal (agy acp --login). Click Refresh after browser sign-in.",
+          ),
+      );
+    } catch (err) {
+      toast.error(getErrorMessage(err), tr("无法启动 Google 登录终端", "Failed to launch Google sign-in"));
+    } finally {
+      setLaunchingAgyLogin(false);
     }
   };
 
@@ -420,6 +503,14 @@ export default function SettingsPage(_props: PageProps) {
     if (file) setCodexPath(file);
   };
 
+  const handlePickAgyBinary = async () => {
+    const file = await pickFile({
+      defaultPath: agyPath || undefined,
+      filters: [{ name: "Antigravity CLI Executable", extensions: ["exe", "cmd", "bat"] }],
+    });
+    if (file) setAgyPath(file);
+  };
+
   const handleSaveAiProvider = async () => {
     setSavingAi(true);
     try {
@@ -428,6 +519,7 @@ export default function SettingsPage(_props: PageProps) {
         codex_path: codexPath.trim(),
         codex_effort: codexEffort,
         codex_use_mcp: String(codexUseMcp),
+        agy_path: agyPath.trim(),
         custom_api_base_url: customApiBaseUrl.trim(),
         custom_api_model: customApiModel.trim(),
         custom_api_saved_models_json: JSON.stringify(customApiSavedModels),
@@ -436,6 +528,11 @@ export default function SettingsPage(_props: PageProps) {
         codexModel.trim() || settings?.codexModel || codexStatus?.configuredModel || "";
       if (resolvedCodexModel) {
         updates.codex_model = resolvedCodexModel;
+      }
+      const resolvedAgyModel =
+        agyModel.trim() || settings?.agyModel || agyStatus?.configuredModel || "";
+      if (resolvedAgyModel) {
+        updates.agy_model = resolvedAgyModel;
       }
       if (customApiKeyInput.trim()) {
         updates.custom_api_key = customApiKeyInput.trim();
@@ -448,7 +545,9 @@ export default function SettingsPage(_props: PageProps) {
       toast.success(
         aiProviderMode === "custom_api"
           ? tr("已保存自定义 OpenAI 兼容 API 配置", "Custom OpenAI-compatible API settings saved")
-          : tr("已保存 GPT / Codex CLI 引擎配置", "GPT / Codex CLI engine settings saved"),
+          : aiProviderMode === "antigravity_cli"
+            ? tr("已保存 Antigravity CLI (Gemini) 引擎配置", "Antigravity CLI (Gemini) engine settings saved")
+            : tr("已保存 GPT / Codex CLI 引擎配置", "GPT / Codex CLI engine settings saved"),
       );
       await refreshAiDiagnostics();
     } catch (err) {
@@ -1320,12 +1419,14 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 4. Dual AI Provider Engine (GPT / Codex Login vs Custom OpenAI-Compatible API) */}
+        {/* 4. Multi AI Provider Engine (GPT / Codex CLI vs Antigravity CLI Gemini vs Custom OpenAI-Compatible API) */}
         <section className="orion-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               {aiProviderMode === "custom_api" ? (
                 <Globe className="h-4 w-4" style={{ color: "var(--purple)" }} />
+              ) : aiProviderMode === "antigravity_cli" ? (
+                <Sparkles className="h-4 w-4" style={{ color: "var(--emerald)" }} />
               ) : (
                 <Terminal className="h-4 w-4" style={{ color: "var(--accent)" }} />
               )}
@@ -1350,9 +1451,9 @@ export default function SettingsPage(_props: PageProps) {
             </button>
           </div>
 
-          {/* Segmented Provider Switcher */}
+          {/* Segmented Provider Switcher (3 Engines) */}
           <div
-            className="mt-4 grid grid-cols-1 gap-2 rounded-xl border p-1 sm:grid-cols-2"
+            className="mt-4 grid grid-cols-1 gap-2 rounded-xl border p-1 sm:grid-cols-3"
             style={{
               backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--border-subtle)",
@@ -1362,7 +1463,7 @@ export default function SettingsPage(_props: PageProps) {
               type="button"
               data-ripple="true"
               onClick={() => setAiProviderMode("codex_cli")}
-              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors"
+              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-colors"
               style={{
                 color:
                   aiProviderMode === "codex_cli" ? "var(--accent)" : "var(--text-secondary)",
@@ -1379,9 +1480,38 @@ export default function SettingsPage(_props: PageProps) {
                   }}
                 />
               )}
-              <Terminal className="relative z-10 h-4 w-4" />
-              <span className="relative z-10">
-                {tr("GPT (ChatGPT / Codex 登录)", "GPT (ChatGPT / Codex)")}
+              <Terminal className="relative z-10 h-4 w-4 shrink-0" />
+              <span className="relative z-10 truncate">
+                {tr("GPT (Codex CLI)", "GPT (Codex CLI)")}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-ripple="true"
+              onClick={() => setAiProviderMode("antigravity_cli")}
+              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-colors"
+              style={{
+                color:
+                  aiProviderMode === "antigravity_cli"
+                    ? "var(--emerald)"
+                    : "var(--text-secondary)",
+              }}
+            >
+              {aiProviderMode === "antigravity_cli" && (
+                <motion.span
+                  layoutId="settings-ai-provider"
+                  transition={ORION_SPRING_PILL}
+                  className="pointer-events-none absolute inset-0 rounded-lg border"
+                  style={{
+                    backgroundColor: "var(--emerald-soft)",
+                    borderColor: "var(--emerald-border)",
+                  }}
+                />
+              )}
+              <Sparkles className="relative z-10 h-4 w-4 shrink-0" />
+              <span className="relative z-10 truncate">
+                {tr("Gemini (Google 登录)", "Gemini (Google Login)")}
               </span>
             </button>
 
@@ -1389,7 +1519,7 @@ export default function SettingsPage(_props: PageProps) {
               type="button"
               data-ripple="true"
               onClick={() => setAiProviderMode("custom_api")}
-              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors"
+              className="relative flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-colors"
               style={{
                 color:
                   aiProviderMode === "custom_api" ? "var(--purple)" : "var(--text-secondary)",
@@ -1406,9 +1536,9 @@ export default function SettingsPage(_props: PageProps) {
                   }}
                 />
               )}
-              <Globe className="relative z-10 h-4 w-4" />
-              <span className="relative z-10">
-                {tr("自定义 API (OpenAI 兼容)", "Custom API (OpenAI-Compatible)")}
+              <Globe className="relative z-10 h-4 w-4 shrink-0" />
+              <span className="relative z-10 truncate">
+                {tr("自定义 API (OpenAI)", "Custom API (OpenAI)")}
               </span>
             </button>
           </div>
@@ -1567,8 +1697,227 @@ export default function SettingsPage(_props: PageProps) {
                   </label>
                 </div>
               </motion.div>
+            ) : aiProviderMode === "antigravity_cli" ? (
+              /* Mode B: Antigravity CLI (Google Account Login -> Gemini Models) */
+              <motion.div
+                key="settings-provider-agy"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
+                className="mt-4 space-y-4"
+              >
+                {/* Antigravity CLI Status & Login Card */}
+                <div
+                  className="rounded-xl border p-4"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: agyStatus?.authenticated
+                      ? "var(--emerald-border)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="text-[13.5px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          {tr("Google Antigravity CLI (agy)", "Google Antigravity CLI (agy)")}
+                        </span>
+                        {agyStatus?.binaryExists ? (
+                          <Badge variant="accent" size="xs" className="font-mono">
+                            {agyStatus.version ? `v${agyStatus.version}` : tr("已安装", "Installed")}
+                          </Badge>
+                        ) : (
+                          <Badge variant="amber" size="xs">
+                            {tr("未检测到 agy", "agy Not Found")}
+                          </Badge>
+                        )}
+                        <Badge
+                          variant={agyStatus?.authenticated ? "emerald" : "amber"}
+                          size="xs"
+                          dot
+                        >
+                          {agyStatus?.authenticated
+                            ? tr("已登录 Google", "Google Signed In")
+                            : tr("未登录 Google", "Not Signed In")}
+                        </Badge>
+                        {agyStatus && agyStatus.modelsCount > 0 && (
+                          <Badge variant="muted" size="xs">
+                            {tr("{count} 个可用模型", "{count} models", {
+                              count: agyStatus.modelsCount,
+                            })}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                        {agyStatus?.authSummary ||
+                          tr(
+                            "通过本机官方 Antigravity CLI 登录个人 Google 账号，无需手填 API Key 即可使用 Gemini 系列模型。",
+                            "Sign in with your personal Google account via the official Antigravity CLI to use Gemini models without manual API keys.",
+                          )}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={launchingAgyLogin}
+                        onClick={() => void handleLaunchAgyLogin()}
+                        className="orion-btn-primary px-3 py-1.5 text-[12px]"
+                      >
+                        {launchingAgyLogin ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <KeyRound className="h-3.5 w-3.5" />
+                        )}
+                        {tr("打开终端登录 Google", "Sign In with Google")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={checkingAgy}
+                        onClick={() => void refreshAgyDiagnostics(true)}
+                        className="orion-btn-secondary px-2.5 py-1.5 text-[12px]"
+                      >
+                        <RefreshCw className={cn("h-3.5 w-3.5", checkingAgy && "animate-spin")} />
+                        {tr("刷新模型与登录态", "Refresh Models & Status")}
+                      </button>
+                    </div>
+                  </div>
+
+                  {!agyStatus?.binaryExists && (
+                    <div
+                      className="mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
+                      style={{
+                        backgroundColor: "var(--amber-soft)",
+                        borderColor: "var(--amber-border)",
+                        color: "var(--amber)",
+                      }}
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {tr(
+                          "未检测到本机 agy 可执行文件。请先安装 Google Antigravity CLI（默认路径 %USERPROFILE%\\.gemini\\bin\\agy.exe），或在下方手动指定路径；也可切换到「自定义 API」使用 Google Gemini AI Studio API Key。",
+                          "Antigravity CLI (agy) was not detected. Install Google Antigravity CLI (default: %USERPROFILE%\\.gemini\\bin\\agy.exe), pick its path below, or switch to Custom API to use a Google Gemini API key.",
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      className="mb-1.5 block text-[12px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("默认 Gemini 模型", "Default Gemini Model")}
+                    </label>
+                    <AiModelSelector
+                      variant="field"
+                      provider="antigravity_cli"
+                      allowProviderSwitch={false}
+                      value={agyModel}
+                      onChange={setAgyModel}
+                      placeholder={tr("选择 Gemini 模型...", "Select Gemini model...")}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      className="mb-1.5 block text-[12px] font-medium"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {tr("默认推理强度 (Reasoning Effort)", "Default Reasoning Effort")}
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {EFFORT_OPTIONS.map((opt) => {
+                        const active = codexEffort === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-ripple="true"
+                            onClick={() => setCodexEffort(opt.value)}
+                            title={tr(opt.descZh, opt.descEn)}
+                            className="relative rounded-lg border px-2 py-2 text-center text-[12px] font-medium transition-colors"
+                            style={{
+                              backgroundColor: active ? "transparent" : "var(--bg-elevated)",
+                              borderColor: active ? "var(--emerald)" : "var(--border-subtle)",
+                              color: active ? "var(--emerald)" : "var(--text-secondary)",
+                            }}
+                          >
+                            {active && (
+                              <ActivePill
+                                layoutId="settings-agy-effort-pill"
+                                className="pointer-events-none absolute inset-0 rounded-[7px]"
+                                style={{ backgroundColor: "var(--emerald-soft)" }}
+                              />
+                            )}
+                            <span className="relative z-10">{opt.value}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    className="mb-1.5 block text-[12px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {tr(
+                      "Antigravity CLI (agy) 路径（留空则自动检测 PATH 与 %USERPROFILE%\\.gemini\\bin\\agy.exe）",
+                      "Antigravity CLI (agy) Path (leave blank to auto-detect PATH & %USERPROFILE%\\.gemini\\bin\\agy.exe)",
+                    )}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={agyPath}
+                      onChange={(e) => setAgyPath(e.target.value)}
+                      placeholder={tr(
+                        "自动检测本机 agy 可执行文件",
+                        "Auto-detect local agy binary",
+                      )}
+                      className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handlePickAgyBinary()}
+                      className="orion-btn-secondary shrink-0 px-3 py-2 text-[12.5px]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {tr("浏览...", "Browse...")}
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11.5px] leading-relaxed"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <CheckCircle2
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--emerald)" }}
+                  />
+                  <span>
+                    {tr(
+                      "使用官方未修改的 agy 无头流式子进程（不读取任何 OAuth 令牌），单次冷启动约 3–4 秒。若需在 Zotero 伴读中分析截图图片，请临时切换为 Codex CLI 或支持视觉的自定义 API。",
+                      "Runs the official unmodified agy CLI in headless streaming mode (never reads OAuth tokens directly; ~3–4s cold start). For PDF screenshot vision in Zotero Reader, switch to Codex CLI or a vision-capable Custom API.",
+                    )}
+                  </span>
+                </div>
+              </motion.div>
             ) : (
-              /* Mode B: Custom OpenAI-Compatible API */
+              /* Mode C: Custom OpenAI-Compatible API */
               <motion.div
                 key="settings-provider-custom"
                 initial={{ opacity: 0, y: 6 }}
@@ -1608,7 +1957,9 @@ export default function SettingsPage(_props: PageProps) {
               )}
               {aiProviderMode === "custom_api"
                 ? tr("保存并启用自定义 API", "Save & Enable Custom API")
-                : tr("保存并启用 GPT / Codex", "Save & Enable GPT / Codex")}
+                : aiProviderMode === "antigravity_cli"
+                  ? tr("保存并启用 Gemini (Antigravity)", "Save & Enable Gemini (Antigravity)")
+                  : tr("保存并启用 GPT / Codex", "Save & Enable GPT / Codex")}
             </button>
           </div>
         </section>

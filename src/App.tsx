@@ -191,7 +191,9 @@ function OrionAppShell() {
         aiStatus?.activeModel ||
         (settings?.aiProviderMode === "custom_api"
           ? settings?.customApiModel
-          : settings?.codexModel)
+          : settings?.aiProviderMode === "antigravity_cli"
+            ? settings?.agyModel
+            : settings?.codexModel)
       }
       savedNavOrder={settings?.navOrder}
     >

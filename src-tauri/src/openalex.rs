@@ -144,7 +144,7 @@ fn is_middle_initial(tok: &str) -> bool {
         || (clean.len() == 2 && (has_dot || clean.chars().all(|c| c.is_ascii_uppercase())))
 }
 
-/// Splits a free-text query such as `"David Hunter Sydney"` or `"Chuanju Liu, Yale"`
+/// Splits a free-text query such as `"Alice Smith Stanford"` or `"Wei Chen, Yale"`
 /// into `(author_name, optional_context_hint)`.
 pub fn split_name_and_context(query: &str) -> (String, Option<String>) {
     let trimmed = query.trim();
@@ -196,6 +196,1386 @@ fn looks_like_cjk_institution_noise(display_name: &str) -> bool {
         }
     }
     false
+}
+
+// ============================================================
+// Strict Author Name Matching, Affiliation Overlap & Non-Paper Filtering
+// ============================================================
+
+/// Confidence tier of matching two academic author names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AuthorNameMatch {
+    None = 0,
+    /// Surname matches and one side is initial(s) compatible with the other side's given name
+    /// (e.g. `"X. Chen"` <-> `"Xin Chen"`, `"W.-M. Lin"` / `"WM Lin"` <-> `"Wei-Ming Lin"`).
+    InitialOnly = 1,
+    /// Surname & exact first name match; one side carries a full Western middle name
+    /// (e.g. `"David Miller"` <-> `"David John Miller"`).
+    MiddleNameExpanded = 2,
+    /// Surname & exact first name match with compatible single-letter middle initial
+    /// (e.g. `"David J. Miller"` <-> `"David Miller"` / `"David John Miller"`).
+    Strong = 3,
+    /// Exact normalized full-name match (case, diacritics, hyphen/space collapse in given name,
+    /// `"Last, First"` comma syntax, and 2-token Western/Chinese order swap).
+    Exact = 4,
+}
+
+/// Context describing a tracked scholar for OpenAlex/PubMed profile and work verification.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScholarMatchContext<'a> {
+    pub openalex_id: Option<&'a str>,
+    pub name: &'a str,
+    pub orcid: Option<&'a str>,
+    pub affiliation: Option<&'a str>,
+    pub research_focus: Option<&'a str>,
+}
+
+fn fold_diacritics_char(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä'
+        | 'Å' | 'Ā' | 'Ă' | 'Ą' => 'a',
+        'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => 'c',
+        'ď' | 'đ' | 'Ď' | 'Đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ē'
+        | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => 'e',
+        'ğ' | 'ģ' | 'Ğ' | 'Ģ' => 'g',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'į' | 'ı' | 'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī'
+        | 'Į' | 'İ' => 'i',
+        'ķ' | 'Ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' | 'Ĺ' | 'Ļ' | 'Ľ' | 'Ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'Ñ' | 'Ń' | 'Ņ' | 'Ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø'
+        | 'Ō' | 'Ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' | 'Ŕ' | 'Ŗ' | 'Ř' => 'r',
+        'ś' | 'ş' | 'š' | 'Ś' | 'Ş' | 'Š' => 's',
+        'ţ' | 'ť' | 'Ţ' | 'Ť' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ů' | 'ű' | 'ų' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ'
+        | 'Ū' | 'Ů' | 'Ű' | 'Ų' => 'u',
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => 'y',
+        'ź' | 'ż' | 'ž' | 'Ź' | 'Ż' | 'Ž' => 'z',
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+        | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}' => '-',
+        _ => c.to_ascii_lowercase(),
+    }
+}
+
+pub fn fold_latin_ascii(s: &str) -> String {
+    s.chars().map(fold_diacritics_char).collect()
+}
+
+fn alpha_only_folded(s: &str) -> String {
+    s.chars()
+        .map(fold_diacritics_char)
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn normalize_cjk_exact(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation() && *c != '·' && *c != '・')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct ParsedNameForm {
+    given_parts: Vec<String>,
+    given_joined: String,
+    surname: String,
+    has_hyphen_in_given: bool,
+    single_token_allcaps_initials: bool,
+    strict_only: bool,
+}
+
+impl ParsedNameForm {
+    fn is_initials_only(&self) -> bool {
+        if self.given_parts.is_empty() {
+            return false;
+        }
+        self.given_parts.iter().all(|p| p.len() == 1)
+            || (self.given_parts.len() == 1 && self.single_token_allcaps_initials)
+    }
+
+    fn initials_chars(&self) -> Vec<char> {
+        if self.given_parts.len() == 1 && self.single_token_allcaps_initials {
+            self.given_parts[0].chars().collect()
+        } else {
+            self.given_parts
+                .iter()
+                .filter_map(|p| p.chars().next())
+                .collect()
+        }
+    }
+}
+
+fn is_name_suffix(tok_lc: &str) -> bool {
+    matches!(
+        tok_lc,
+        "jr" | "sr" | "ii" | "iii" | "iv" | "md" | "phd" | "dr" | "prof"
+    )
+}
+
+fn is_surname_particle(tok_lc: &str) -> bool {
+    matches!(
+        tok_lc,
+        "van" | "von" | "de" | "del" | "della" | "der" | "den" | "la" | "le" | "da" | "di" | "du"
+            | "st" | "saint" | "mc" | "mac"
+    )
+}
+
+fn clean_raw_name_tokens(raw: &str) -> Vec<(String, bool)> {
+    // Normalize unicode dashes -> '-', dots -> space (so "M.K. Weber" & "David J.Miller" tokenize cleanly)
+    let normalized_dashes: String = raw
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+            | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}' => '-',
+            '.' => ' ',
+            _ => c,
+        })
+        .collect();
+
+    let mut alpha_count = 0usize;
+    let mut upper_count = 0usize;
+    for c in normalized_dashes.chars() {
+        if c.is_alphabetic() {
+            alpha_count += 1;
+            if c.is_uppercase() {
+                upper_count += 1;
+            }
+        }
+    }
+    let whole_all_caps = alpha_count >= 2 && alpha_count == upper_count;
+
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for piece in normalized_dashes.split_whitespace() {
+        let trimmed = piece.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
+        let trimmed = trimmed.trim_matches('-');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_2char_allcaps_init = !whole_all_caps
+            && trimmed.len() == 2
+            && trimmed.chars().all(|c| c.is_ascii_uppercase());
+        let folded = fold_latin_ascii(trimmed);
+        let cleaned: String = folded
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        let cleaned = cleaned.trim_matches('-').to_string();
+        if !cleaned.is_empty() {
+            out.push((cleaned, is_2char_allcaps_init));
+        }
+    }
+    while out.len() >= 3 && is_name_suffix(&out.last().unwrap().0) {
+        out.pop();
+    }
+    while out.len() >= 3 && matches!(out.first().unwrap().0.as_str(), "dr" | "prof") {
+        out.remove(0);
+    }
+    out
+}
+
+fn build_name_form(
+    given_raw: &[(String, bool)],
+    surname_raw: &str,
+    strict_only: bool,
+) -> Option<ParsedNameForm> {
+    let surname = alpha_only_folded(surname_raw);
+    if surname.is_empty() || given_raw.is_empty() {
+        return None;
+    }
+    let mut given_parts: Vec<String> = Vec::new();
+    let mut has_hyphen = false;
+    for (tok, _) in given_raw {
+        if tok.contains('-') {
+            has_hyphen = true;
+            for sub in tok.split('-') {
+                let clean = alpha_only_folded(sub);
+                if !clean.is_empty() {
+                    given_parts.push(clean);
+                }
+            }
+        } else {
+            let clean = alpha_only_folded(tok);
+            if !clean.is_empty() {
+                given_parts.push(clean);
+            }
+        }
+    }
+    if given_parts.is_empty() {
+        return None;
+    }
+    let single_token_allcaps_initials = given_raw.len() == 1 && given_raw[0].1;
+    let given_joined = given_parts.concat();
+    Some(ParsedNameForm {
+        given_parts,
+        given_joined,
+        surname,
+        has_hyphen_in_given: has_hyphen,
+        single_token_allcaps_initials,
+        strict_only,
+    })
+}
+
+fn parse_latin_name_forms(raw: &str) -> Vec<ParsedNameForm> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || contains_cjk(trimmed) {
+        return Vec::new();
+    }
+
+    // Comma-separated "Last, First [Middle]" form is unambiguous
+    if let Some((left, right)) = trimmed.split_once(',') {
+        let left_toks = clean_raw_name_tokens(left);
+        let right_toks = clean_raw_name_tokens(right);
+        if !left_toks.is_empty() && !right_toks.is_empty() {
+            let surname_joined: String = left_toks.iter().map(|(s, _)| s.as_str()).collect();
+            let mut forms = Vec::new();
+            if let Some(f) = build_name_form(&right_toks, &surname_joined, false) {
+                forms.push(f);
+            }
+            return forms;
+        }
+    }
+
+    let tokens = clean_raw_name_tokens(trimmed);
+    if tokens.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut forms = Vec::new();
+    match tokens.as_slice() {
+        [t0, t1] => {
+            // Standard Western / Pinyin: "First Last" — a surname is never a 1-letter initial ("F")
+            // or a mixed-case 2-letter ALL-CAPS initial pair ("DJ", "WM", "MK").
+            if t1.0.len() >= 2 && !t1.1 {
+                if let Some(f) = build_name_form(&[t0.clone()], &t1.0, false) {
+                    forms.push(f);
+                }
+            }
+            // Chinese / PubMed reversed order: "Last First" or "Last Initials" (e.g. "Chen Xin", "Weber F", "Miller DJ")
+            if !t1.0.is_empty() && !t0.1 && t0.0.len() >= 2 {
+                if let Some(f) = build_name_form(&[t1.clone()], &t0.0, false) {
+                    forms.push(f);
+                }
+            }
+        }
+        _ => {
+            let last_idx = tokens.len() - 1;
+            // Standard Western: given = tokens[..last], surname = tokens[last]
+            if let Some(f) = build_name_form(&tokens[..last_idx], &tokens[last_idx].0, false) {
+                forms.push(f);
+            }
+            // Compound European surname with particle (e.g. "Jan van der Berg")
+            if tokens.len() >= 3 && is_surname_particle(&tokens[last_idx - 1].0) {
+                let mut start = last_idx - 1;
+                while start > 1 && is_surname_particle(&tokens[start - 1].0) {
+                    start -= 1;
+                }
+                let compound_surname: String =
+                    tokens[start..].iter().map(|(s, _)| s.as_str()).collect();
+                if let Some(f) = build_name_form(&tokens[..start], &compound_surname, false) {
+                    forms.push(f);
+                }
+            }
+            // 3-token Chinese/PubMed reversed order: "Lin Wei Ming" or "Weber Martin K"
+            if tokens.len() == 3 && !tokens[0].0.contains('-') && tokens[0].0.len() >= 2 {
+                let is_last_first_mi = tokens[2].0.len() == 1 && tokens[1].0.len() >= 2;
+                if let Some(f) = build_name_form(&tokens[1..], &tokens[0].0, !is_last_first_mi) {
+                    forms.push(f);
+                }
+            }
+        }
+    }
+
+    forms
+}
+
+fn initials_match_full(inits: &[char], full: &ParsedNameForm) -> bool {
+    if inits.is_empty() || full.given_parts.is_empty() {
+        return false;
+    }
+    match inits.len() {
+        1 => full.given_parts[0].starts_with(inits[0]),
+        2 => {
+            if full.given_parts.len() >= 2 {
+                full.given_parts[0].starts_with(inits[0])
+                    && full.given_parts[1].starts_with(inits[1])
+            } else {
+                let word = &full.given_parts[0];
+                // Joined 2-syllable Pinyin like "weiming" (WM), "meiling" (ML), "xinyi" (XY).
+                // Must NOT match short 1-syllable names like "xin" against "XY"!
+                word.starts_with(inits[0])
+                    && word.len() >= 5
+                    && word[1..].chars().any(|c| c == inits[1])
+            }
+        }
+        n => {
+            full.given_parts.len() >= n
+                && inits
+                    .iter()
+                    .zip(full.given_parts.iter())
+                    .all(|(ch, part)| part.starts_with(*ch))
+        }
+    }
+}
+
+fn compare_name_forms(a: &ParsedNameForm, b: &ParsedNameForm) -> AuthorNameMatch {
+    if a.surname != b.surname {
+        return AuthorNameMatch::None;
+    }
+    let a_init = a.is_initials_only();
+    let b_init = b.is_initials_only();
+
+    if a_init && b_init {
+        return if a.initials_chars() == b.initials_chars() {
+            AuthorNameMatch::InitialOnly
+        } else {
+            AuthorNameMatch::None
+        };
+    }
+
+    if a_init || b_init {
+        if a.strict_only || b.strict_only {
+            return AuthorNameMatch::None;
+        }
+        let (init_form, full_form) = if a_init { (a, b) } else { (b, a) };
+        return if initials_match_full(&init_form.initials_chars(), full_form) {
+            AuthorNameMatch::InitialOnly
+        } else {
+            AuthorNameMatch::None
+        };
+    }
+
+    // Both sides have full given names:
+    // 1. Exact joined match (handles "Wei-Ming" == "Weiming" == "Wei Ming")
+    if a.given_joined == b.given_joined {
+        return AuthorNameMatch::Exact;
+    }
+
+    if a.strict_only || b.strict_only {
+        return AuthorNameMatch::None;
+    }
+
+    // Hyphenated compound given names (e.g. "Xin-Yi", "Ming-Xin", "Wei-Ping") are ONE given name,
+    // never "first + optional middle initial".
+    if a.has_hyphen_in_given || b.has_hyphen_in_given {
+        return AuthorNameMatch::None;
+    }
+
+    // 2. Same exact first name + compatible single-letter middle initial
+    //    (e.g. "David J" <-> "David John", "David J" <-> "David", "Martin K" <-> "Martin")
+    if a.given_parts[0] == b.given_parts[0] {
+        let first_len = a.given_parts[0].len();
+        match (a.given_parts.len(), b.given_parts.len()) {
+            (1, 2) | (2, 1) => {
+                let extra = if a.given_parts.len() == 2 {
+                    &a.given_parts[1]
+                } else {
+                    &b.given_parts[1]
+                };
+                if extra.len() == 1 {
+                    return AuthorNameMatch::Strong;
+                }
+                // Full Western middle name (e.g. "David Miller" <-> "David John Miller").
+                // Rejects short Pinyin pairs like "Xin" vs "Xin Yi" / "Xin De" / "Wei" vs "Wei Ping".
+                if first_len >= 4 && extra.len() >= 4 {
+                    return AuthorNameMatch::MiddleNameExpanded;
+                }
+            }
+            (2, 2) => {
+                let ma = &a.given_parts[1];
+                let mb = &b.given_parts[1];
+                if (ma.len() == 1 && mb.starts_with(ma.as_str()))
+                    || (mb.len() == 1 && ma.starts_with(mb.as_str()))
+                {
+                    return AuthorNameMatch::Strong;
+                }
+            }
+            _ => {
+                if a.given_parts.len() >= 2 && b.given_parts.len() >= 2 {
+                    let ma = &a.given_parts[1];
+                    let mb = &b.given_parts[1];
+                    if ma == mb
+                        || (ma.len() == 1 && mb.starts_with(ma.as_str()))
+                        || (mb.len() == 1 && ma.starts_with(mb.as_str()))
+                    {
+                        return AuthorNameMatch::Strong;
+                    }
+                }
+            }
+        }
+    }
+
+    AuthorNameMatch::None
+}
+
+/// Strictly matches two academic author names without prefix/substring collisions.
+/// - `"Xin Chen"` matches `"Xin Chen"`, `"Chen Xin"`, `"Chen, Xin"`, `"XIN CHEN"` (`Exact`),
+///   and `"X. Chen"` (`InitialOnly`).
+/// - `"Xin Chen"` NEVER matches `"Xinyi Chen"`, `"Xin-Yi Chen"`, `"Xin Yi Chen"`,
+///   `"Shuchang Chen"`, `"Yuxin Chen"`, `"Ming-Xin Chen"`, `"Lixin Chen"`, or `"X. Y. Chen"`.
+/// - Handles hyphenation (`"Wei-Ming Lin"` == `"Weiming Lin"`),
+///   middle initials (`"David J. Miller"` <-> `"David Miller"` / `"David John Miller"`),
+///   and CJK exact matching.
+pub fn match_author_names(a: &str, b: &str) -> AuthorNameMatch {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta.is_empty() || tb.is_empty() {
+        return AuthorNameMatch::None;
+    }
+
+    let a_cjk = contains_cjk(ta);
+    let b_cjk = contains_cjk(tb);
+    if a_cjk || b_cjk {
+        if a_cjk && b_cjk && normalize_cjk_exact(ta) == normalize_cjk_exact(tb) {
+            return AuthorNameMatch::Exact;
+        }
+        return AuthorNameMatch::None;
+    }
+
+    let forms_a = parse_latin_name_forms(ta);
+    let forms_b = parse_latin_name_forms(tb);
+    if forms_a.is_empty() || forms_b.is_empty() {
+        let sa = alpha_only_folded(ta);
+        let sb = alpha_only_folded(tb);
+        if !sa.is_empty() && sa == sb {
+            return AuthorNameMatch::Exact;
+        }
+        return AuthorNameMatch::None;
+    }
+
+    let mut best = AuthorNameMatch::None;
+    for fa in &forms_a {
+        for fb in &forms_b {
+            let m = compare_name_forms(fa, fb);
+            if m > best {
+                best = m;
+                if best == AuthorNameMatch::Exact {
+                    return best;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Extracts an embedded Latin person name from a mixed CJK+Latin scholar name
+/// (e.g. `"陈新 (Xin Chen)"`, `"林伟明 · Wei-Ming Lin"`, `"陈新 / Xin Chen"` -> `Some("Xin Chen")`).
+/// Returns `Some(trimmed)` when input is already Latin-only, or `None` for pure CJK names.
+pub fn extract_latin_name_from_scholar(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !contains_cjk(trimmed) {
+        return Some(trimmed.to_string());
+    }
+
+    let latin_only: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() || matches!(c, ' ' | '-' | '.' | ',') {
+                c
+            } else if matches!(
+                c,
+                '\u{2010}'
+                    | '\u{2011}'
+                    | '\u{2012}'
+                    | '\u{2013}'
+                    | '\u{2014}'
+                    | '\u{2015}'
+                    | '\u{2212}'
+                    | '\u{FE58}'
+                    | '\u{FE63}'
+                    | '\u{FF0D}'
+            ) {
+                '-'
+            } else {
+                ' '
+            }
+        })
+        .collect();
+
+    let tokens: Vec<String> = latin_only
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphabetic() && c != '-' && c != '.'))
+        .map(|t| t.trim_matches('-'))
+        .filter(|t| !t.is_empty() && t.chars().any(|c| c.is_ascii_alphabetic()))
+        .map(String::from)
+        .collect();
+
+    // Require at least 2 name tokens (ignoring pure suffix like "MD"/"PhD") so "陈新 MD" stays None
+    let meaningful_count = tokens
+        .iter()
+        .filter(|t| !is_name_suffix(&t.trim_matches('.').to_ascii_lowercase()))
+        .count();
+    if meaningful_count < 2 {
+        return None;
+    }
+    Some(tokens.join(" "))
+}
+
+/// Returns `true` if `raw` is a full Latin person name (2+ tokens, not initials-only).
+pub fn is_full_latin_name(raw: &str) -> bool {
+    let forms = parse_latin_name_forms(raw);
+    !forms.is_empty() && forms.iter().any(|f| !f.is_initials_only())
+}
+
+/// Matches a queried scholar name against an OpenAlex author's `display_name` and `name_alternatives`.
+/// Crucial anti-pollution guard: if `display_name` is already a full Latin name that explicitly
+/// contradicts `query_name` (e.g. `display_name = "Xinyi Chen"` vs `query = "Xin Chen"`),
+/// initial-only alternatives like `"X. Chen"` in `name_alternatives` are NOT allowed to rescue it.
+pub fn match_scholar_to_openalex_author(
+    query_name: &str,
+    display_name: &str,
+    name_alternatives: &[String],
+) -> AuthorNameMatch {
+    let disp_match = match_author_names(query_name, display_name);
+    if disp_match >= AuthorNameMatch::MiddleNameExpanded {
+        return disp_match;
+    }
+
+    if !contains_cjk(query_name) && is_full_latin_name(display_name) && disp_match == AuthorNameMatch::None {
+        return AuthorNameMatch::None;
+    }
+
+    let mut best = disp_match;
+    for alt in name_alternatives {
+        let m = match_author_names(query_name, alt);
+        if m > best {
+            best = m;
+        }
+    }
+    best
+}
+
+// ============================================================
+// Institution Anchor Extraction, Affiliation Overlap & Domain Checks
+// ============================================================
+
+fn strip_affiliation_email_local(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let cut_pos = [
+        "electronic address:",
+        "e-mail:",
+        "email:",
+        "; email",
+        ". email",
+    ]
+    .iter()
+    .filter_map(|m| lower.find(m))
+    .min();
+    let without_email = match cut_pos {
+        Some(pos) => &trimmed[..pos],
+        None => trimmed,
+    };
+    without_email
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'))
+        .trim()
+        .to_string()
+}
+
+/// Extracts up to 3 concise institution queries (e.g. `"Pacific General Hospital"`, `"Stanford University"`)
+/// from a verbose affiliation string like `"Department of Oncology, Pacific General Hospital, Stanford University, Palo Alto, USA"`.
+pub fn extract_institution_search_queries(raw_affiliation: &str) -> Vec<String> {
+    let cleaned = strip_affiliation_email_local(raw_affiliation);
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+
+    const INST_HINTS: &[&str] = &[
+        "university",
+        "universite",
+        "hospital",
+        "hopital",
+        "college",
+        "institute",
+        "medical",
+        "clinic",
+        "academy",
+        "school of medicine",
+        "mayo",
+        "harvard",
+        "stanford",
+        "yale",
+        "oxford",
+        "cambridge",
+        "mit",
+        "inserm",
+        "nih",
+        "cnrs",
+        "tsinghua",
+        "fudan",
+        "peking",
+    ];
+
+    let mut primary: Vec<String> = Vec::new();
+    let mut secondary: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for raw_seg in cleaned.split([',', ';', '|', '/']) {
+        let seg = raw_seg
+            .trim()
+            .trim_end_matches("...")
+            .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'))
+            .trim();
+        if seg.len() < 4 || seg.chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
+            continue;
+        }
+        let lc = fold_latin_ascii(seg);
+        let is_dept = lc.starts_with("department of ")
+            || lc.starts_with("dept of ")
+            || lc.starts_with("dept. of ")
+            || lc.starts_with("division of ")
+            || lc.starts_with("section of ")
+            || lc.starts_with("service de ")
+            || lc.starts_with("key laboratory")
+            || lc.starts_with("state key laboratory");
+        if is_dept {
+            continue;
+        }
+        if INST_HINTS.iter().any(|h| lc.contains(h)) {
+            if seen.insert(lc.clone()) {
+                primary.push(seg.to_string());
+            }
+            // If segment has "... Affiliated Hospital of X University", also extract "X University".
+            // Slice `lc` (not `seg`) so multi-byte UTF-8 diacritics/dashes never cause byte-offset panics.
+            if let Some(pos) = lc.find(" of ") {
+                let tail_lc = lc[pos + 4..].trim();
+                if tail_lc.len() >= 6
+                    && INST_HINTS.iter().any(|h| tail_lc.contains(h))
+                    && seen.insert(tail_lc.to_string())
+                {
+                    secondary.push(tail_lc.to_string());
+                }
+            }
+        }
+    }
+
+    let mut out = primary;
+    out.extend(secondary);
+    if out.is_empty() && cleaned.split_whitespace().count() <= 6 {
+        out.push(cleaned);
+    }
+    out.truncate(3);
+    out
+}
+
+pub fn distinctive_institution_tokens(aff: &str) -> HashSet<String> {
+    const STOP: &[&str] = &[
+        "department",
+        "dept",
+        "division",
+        "section",
+        "service",
+        "center",
+        "centre",
+        "school",
+        "faculty",
+        "college",
+        "institute",
+        "institution",
+        "medicine",
+        "medical",
+        "health",
+        "clinical",
+        "science",
+        "sciences",
+        "research",
+        "laboratory",
+        "lab",
+        "key",
+        "state",
+        "national",
+        "provincial",
+        "municipal",
+        "public",
+        "china",
+        "chinese",
+        "usa",
+        "france",
+        "australia",
+        "germany",
+        "japan",
+        "korea",
+        "canada",
+        "italy",
+        "spain",
+        "united",
+        "states",
+        "kingdom",
+        "california",
+        "of",
+        "the",
+        "and",
+        "for",
+        "in",
+        "at",
+        "to",
+        "de",
+        "du",
+        "la",
+        "le",
+        "affiliated",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "people",
+        "peoples",
+        "general",
+        "hospital",
+        "hopital",
+        "university",
+        "universite",
+        "clinic",
+        "academy",
+        "surgery",
+        "surgical",
+        "road",
+        "street",
+        "avenue",
+        "district",
+        "city",
+        "province",
+    ];
+    let clean = strip_affiliation_email_local(aff);
+    fold_latin_ascii(&clean)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(String::from)
+        .filter(|w| {
+            w.len() >= 3
+                && !STOP.contains(&w.as_str())
+                && !w.chars().all(|c| c.is_ascii_digit())
+        })
+        .collect()
+}
+
+/// Computes normalized overlap score (0.0..=1.0) between two affiliation strings,
+/// handling verbose department+city strings vs concise OpenAlex institution names.
+pub fn affiliation_overlap_score(a: &str, b: &str) -> f64 {
+    let ca = fold_latin_ascii(&strip_affiliation_email_local(a));
+    let cb = fold_latin_ascii(&strip_affiliation_email_local(b));
+    if ca.is_empty() || cb.is_empty() {
+        return 0.0;
+    }
+
+    // 1. Direct multi-word institution anchor containment (require >= 2 words so bare city names never falsely score 1.0)
+    let anchors_a = extract_institution_search_queries(a);
+    let anchors_b = extract_institution_search_queries(b);
+    for aa in &anchors_a {
+        let la = fold_latin_ascii(aa);
+        if la.len() >= 8 && la.split_whitespace().count() >= 2 && cb.contains(&la) {
+            return 1.0;
+        }
+    }
+    for ab in &anchors_b {
+        let lb = fold_latin_ascii(ab);
+        if lb.len() >= 8 && lb.split_whitespace().count() >= 2 && ca.contains(&lb) {
+            return 1.0;
+        }
+    }
+
+    // 2. Distinctive token overlap
+    let ta = distinctive_institution_tokens(a);
+    let tb = distinctive_institution_tokens(b);
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    if inter == 0.0 {
+        return 0.0;
+    }
+    let min_len = ta.len().min(tb.len()) as f64;
+    let mut score = inter / min_len;
+
+    // Penalize single-city-token overlap when one side is a Medical University / Hospital
+    // and the other is a non-medical comprehensive university (e.g. "Department of Cardiology,
+    // Harbor Medical University" vs "Harbor University"). Genuine same-university hospitals
+    // (e.g. "Stanford University Hospital" vs "Stanford University") already returned 1.0 in Step 1.
+    if inter == 1.0 && (ta.len() == 1 || tb.len() == 1) {
+        let a_med = ca.contains("medical") || ca.contains("hospital") || ca.contains("medicine");
+        let b_med = cb.contains("medical") || cb.contains("hospital") || cb.contains("medicine");
+        if a_med != b_med {
+            score *= 0.35;
+        }
+    }
+    score
+}
+
+/// Returns `true` when affiliation / research focus text clearly denotes a biomedical/clinical scholar.
+pub fn text_suggests_biomedical(text: &str) -> bool {
+    let lc = fold_latin_ascii(text);
+    const HINTS: &[&str] = &[
+        "hospital",
+        "medical",
+        "medicine",
+        "clinic",
+        "clinical",
+        "surgery",
+        "surgical",
+        "oncolog",
+        "cardiolog",
+        "neurolog",
+        "immunolog",
+        "dermatol",
+        "nephrol",
+        "hepatol",
+        "endocrinol",
+        "hematol",
+        "gastroenterol",
+        "pulmonol",
+        "pediatr",
+        "gynecol",
+        "obstetr",
+        "ophthalm",
+        "anesthes",
+        "radiolog",
+        "patholog",
+        "pharmacol",
+        "rheumatol",
+        "biomed",
+        "cancer",
+        "tumor",
+        "tumour",
+        "医院",
+        "医科",
+        "医学",
+        "临床",
+        "外科",
+        "内科",
+    ];
+    HINTS.iter().any(|h| lc.contains(h))
+}
+
+/// Detects non-paper data/code repositories (Figshare, Zenodo, Dryad, GitHub, etc.)
+/// while explicitly preserving academic preprint servers (bioRxiv, medRxiv, arXiv, Research Square, etc.).
+pub fn is_excluded_data_or_code_repository(venue: &str, doi: &str, url: &str) -> bool {
+    let v_lc = venue.trim().to_ascii_lowercase();
+    let d_lc = strip_doi_prefix(doi).to_ascii_lowercase();
+    let u_lc = url.trim().to_ascii_lowercase();
+
+    if v_lc.contains("preprint")
+        || v_lc.contains("biorxiv")
+        || v_lc.contains("medrxiv")
+        || v_lc.contains("arxiv")
+        || v_lc.contains("research square")
+        || v_lc.contains("ssrn")
+    {
+        return false;
+    }
+
+    const REPO_VENUES: &[&str] = &[
+        "figshare",
+        "zenodo",
+        "dryad",
+        "mendeley data",
+        "harvard dataverse",
+        "dataverse",
+        "code ocean",
+        "ieee dataport",
+        "science data bank",
+        "github",
+        "gitlab",
+        "bitbucket",
+        "kaggle",
+        "open science framework",
+        "osf.io",
+    ];
+    if REPO_VENUES.iter().any(|r| v_lc.contains(r)) {
+        return true;
+    }
+
+    const REPO_DOI_PREFIXES: &[&str] = &[
+        "10.6084/m9.figshare",
+        "10.6084/m9.",
+        "10.5281/zenodo",
+        "10.5061/dryad",
+        "10.17632/",
+        "10.7910/dvn",
+        "10.24433/co.",
+        "10.21227/",
+    ];
+    if REPO_DOI_PREFIXES.iter().any(|p| d_lc.starts_with(p)) {
+        return true;
+    }
+
+    const REPO_URL_HOSTS: &[&str] = &[
+        "figshare.com",
+        "zenodo.org",
+        "datadryad.org",
+        "data.mendeley.com",
+        "dataverse.harvard.edu",
+        "codeocean.com",
+        "github.com/",
+        "gitlab.com/",
+    ];
+    if REPO_URL_HOSTS.iter().any(|h| u_lc.contains(h)) {
+        return true;
+    }
+
+    false
+}
+
+/// Returns `true` when an OpenAlex work JSON represents a non-paper artifact (dataset, software/code,
+/// paratext, Figshare/Zenodo repository upload, conference abstract, erratum, retracted entry, etc.).
+pub fn is_excluded_non_paper_work(w: &Value) -> bool {
+    if w.get("is_paratext").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if w.get("is_retracted").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+
+    let work_type = w
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        work_type.as_str(),
+        "dataset"
+            | "software"
+            | "paratext"
+            | "supplementary-materials"
+            | "peer-review"
+            | "erratum"
+            | "retraction"
+            | "grant"
+            | "component"
+            | "libguides"
+            | "standard"
+            | "conference-abstract"
+            | "proceedings-abstract"
+            | "other"
+    ) {
+        return true;
+    }
+
+    let type_crossref = w
+        .get("type_crossref")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        type_crossref.as_str(),
+        "dataset"
+            | "software"
+            | "component"
+            | "peer-review"
+            | "grant"
+            | "proceedings-abstract"
+            | "other"
+    ) {
+        return true;
+    }
+
+    let venue = w
+        .pointer("/primary_location/source/display_name")
+        .or_else(|| w.pointer("/best_oa_location/source/display_name"))
+        .or_else(|| w.pointer("/host_venue/display_name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let doi = w.get("doi").and_then(Value::as_str).unwrap_or_default();
+    let url = w
+        .pointer("/primary_location/landing_page_url")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    if is_excluded_data_or_code_repository(venue, doi, url) {
+        return true;
+    }
+
+    let src_type = w
+        .pointer("/primary_location/source/type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if src_type == "repository" {
+        let v_lc = venue.to_ascii_lowercase();
+        let is_preprint_or_archive = v_lc.contains("arxiv")
+            || v_lc.contains("biorxiv")
+            || v_lc.contains("medrxiv")
+            || v_lc.contains("chemrxiv")
+            || v_lc.contains("research square")
+            || v_lc.contains("ssrn")
+            || v_lc.contains("preprint")
+            || v_lc.contains("authorea")
+            || v_lc.contains("pubmed")
+            || v_lc.contains("pmc")
+            || v_lc.contains("hal");
+        if !is_preprint_or_archive {
+            let title_lc = w
+                .get("display_name")
+                .or_else(|| w.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if title_lc.starts_with("codes of ")
+                || title_lc.starts_with("code of ")
+                || title_lc.starts_with("code for ")
+                || title_lc.starts_with("source code ")
+                || title_lc.starts_with("dataset for ")
+                || title_lc.starts_with("data from:")
+                || title_lc.starts_with("supplementary ")
+                || title_lc.starts_with("additional file ")
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Validates whether an OpenAlex work JSON actually belongs to the tracked scholar:
+/// 1. Rejects non-paper items (Figshare, Zenodo, dataset, software, paratext, etc.).
+/// 2. Checks the FULL `authorships` array (before display truncation) for strict author name
+///    or ORCID match (rejecting e.g. `Xinyi Chen` / `Shuchang Chen` when tracking `Xin Chen`).
+/// 3. Checks author-level affiliation compatibility when both scholar & work authorship declare
+///    comparable institutions (catching OpenAlex homonym merges across unrelated universities).
+pub fn work_matches_tracked_scholar(w: &Value, ctx: &ScholarMatchContext<'_>) -> bool {
+    if is_excluded_non_paper_work(w) {
+        return false;
+    }
+
+    let target_name = ctx.name.trim();
+    let effective_latin_name = extract_latin_name_from_scholar(target_name);
+    let pure_cjk_name = !target_name.is_empty() && effective_latin_name.is_none();
+    let target_oa = ctx
+        .openalex_id
+        .map(short_openalex_id)
+        .filter(|s| !s.is_empty());
+    let target_orcid = ctx
+        .orcid
+        .map(short_orcid)
+        .filter(|s| !s.is_empty());
+    let target_aff = ctx
+        .affiliation
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target_aff_tokens = target_aff
+        .map(distinctive_institution_tokens)
+        .unwrap_or_default();
+
+    if target_name.is_empty() && target_orcid.is_none() {
+        return true;
+    }
+
+    let Some(authorships) = w.get("authorships").and_then(Value::as_array) else {
+        return false;
+    };
+    if authorships.is_empty() {
+        return false;
+    }
+
+    let mut matched_any = false;
+    for a in authorships {
+        let au_oa = a
+            .pointer("/author/id")
+            .and_then(Value::as_str)
+            .map(short_openalex_id)
+            .unwrap_or_default();
+        let au_orcid = a
+            .pointer("/author/orcid")
+            .and_then(Value::as_str)
+            .map(short_orcid)
+            .unwrap_or_default();
+        let au_disp = a
+            .pointer("/author/display_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let au_raw = a
+            .get("raw_author_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+
+        // Exact ORCID match on this authorship is authoritative
+        if let Some(ref t_orcid) = target_orcid {
+            if !au_orcid.is_empty() && au_orcid.eq_ignore_ascii_case(t_orcid) {
+                return true;
+            }
+        }
+
+        let mut au_affs: Vec<&str> = Vec::new();
+        if let Some(insts) = a.get("institutions").and_then(Value::as_array) {
+            for inst in insts {
+                if let Some(dn) = inst.get("display_name").and_then(Value::as_str) {
+                    if !dn.trim().is_empty() {
+                        au_affs.push(dn.trim());
+                    }
+                }
+            }
+        }
+        if let Some(raw_affs) = a.get("raw_affiliation_strings").and_then(Value::as_array) {
+            for ra in raw_affs {
+                if let Some(s) = ra.as_str() {
+                    if !s.trim().is_empty() {
+                        au_affs.push(s.trim());
+                    }
+                }
+            }
+        }
+
+        let combined_au_aff = au_affs.join("; ");
+        let au_aff_tokens = distinctive_institution_tokens(&combined_au_aff);
+        let comparable_affs = !target_aff_tokens.is_empty() && !au_aff_tokens.is_empty();
+
+        let aff_overlap = if comparable_affs {
+            let t_aff = target_aff.unwrap_or_default();
+            au_affs
+                .iter()
+                .map(|aff| affiliation_overlap_score(t_aff, aff))
+                .fold(affiliation_overlap_score(t_aff, &combined_au_aff), f64::max)
+        } else {
+            0.0
+        };
+
+        // Pure CJK scholar name (e.g. "陈新" without embedded Latin name): OpenAlex English works
+        // list Latin author names and often omit per-work ORCID. Accept the authorship matching the
+        // verified `author.id` (or exact CJK name), while still rejecting conflicting ORCID/affiliations.
+        if pure_cjk_name {
+            let cjk_name_hit = match_author_names(target_name, au_raw) == AuthorNameMatch::Exact
+                || match_author_names(target_name, au_disp) == AuthorNameMatch::Exact;
+            let oa_id_hit = target_oa
+                .as_deref()
+                .is_some_and(|tid| !au_oa.is_empty() && au_oa.eq_ignore_ascii_case(tid));
+            if !cjk_name_hit && !oa_id_hit {
+                continue;
+            }
+            if let Some(ref t_orcid) = target_orcid {
+                if !au_orcid.is_empty() && !au_orcid.eq_ignore_ascii_case(t_orcid) {
+                    if comparable_affs && aff_overlap >= 0.5 {
+                        matched_any = true;
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if comparable_affs && aff_overlap < 0.45 {
+                continue;
+            }
+            matched_any = true;
+            break;
+        }
+
+        // Latin (or mixed CJK+Latin like "陈新 (Xin Chen)") name matching:
+        let latin_target = effective_latin_name.as_deref().unwrap_or(target_name);
+        let m_raw = if !au_raw.is_empty() {
+            match_author_names(latin_target, au_raw)
+                .max(match_author_names(target_name, au_raw))
+        } else {
+            AuthorNameMatch::None
+        };
+        let m_disp = if !au_disp.is_empty() {
+            match_author_names(latin_target, au_disp)
+                .max(match_author_names(target_name, au_disp))
+        } else {
+            AuthorNameMatch::None
+        };
+
+        if !latin_target.is_empty()
+            && !contains_cjk(latin_target)
+            && !au_raw.is_empty()
+            && is_full_latin_name(au_raw)
+            && m_raw == AuthorNameMatch::None
+        {
+            continue;
+        }
+        if !latin_target.is_empty()
+            && !contains_cjk(latin_target)
+            && au_raw.is_empty()
+            && is_full_latin_name(au_disp)
+            && m_disp == AuthorNameMatch::None
+        {
+            continue;
+        }
+
+        let best_name = m_raw.max(m_disp);
+        if best_name == AuthorNameMatch::None {
+            continue;
+        }
+
+        if let Some(ref t_orcid) = target_orcid {
+            if !au_orcid.is_empty() && !au_orcid.eq_ignore_ascii_case(t_orcid) {
+                if best_name >= AuthorNameMatch::Strong && comparable_affs && aff_overlap >= 0.5 {
+                    matched_any = true;
+                    break;
+                }
+                continue;
+            }
+        }
+
+        let only_initial_evidence = best_name == AuthorNameMatch::InitialOnly
+            || (!au_raw.is_empty() && m_raw == AuthorNameMatch::InitialOnly);
+
+        if comparable_affs {
+            if aff_overlap >= 0.45 {
+                matched_any = true;
+                break;
+            }
+            continue;
+        } else if !only_initial_evidence {
+            matched_any = true;
+            break;
+        } else if target_aff.is_none() {
+            matched_any = true;
+            break;
+        }
+    }
+
+    if matched_any {
+        return true;
+    }
+
+    // OpenAlex hard-caps `authorships` at 100 entries for mega-consortium papers.
+    if authorships.len() >= 100 && ctx.openalex_id.map(short_openalex_id).is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
+
+    false
+}
+
+/// Verifies whether an OpenAlex author profile genuinely corresponds to a tracked scholar.
+/// - When `allow_orcid_conflict == false` (new auto-binding / search merge): requires positive
+///   affiliation confirmation when the scholar has an affiliation, rejects conflicting ORCIDs,
+///   and rejects unverified cross-script CJK->Latin bindings.
+/// - When `allow_orcid_conflict == true` (sanity-checking an already-stored `openalex_id`):
+///   only rejects on positive evidence of mismatch (contradicting Latin/CJK name, conflicting
+///   comparable institution, conflicting ORCID without strong affiliation confirmation, or
+///   explicit non-biomedical topics for a clinical scholar). Never unbinds a valid scholar
+///   merely because OpenAlex lacks affiliation/topic metadata or because the user saved a CJK
+///   display name while OpenAlex stores the Romanized name.
+pub fn verify_openalex_profile_for_scholar(
+    profile: &OpenAlexAuthorEnriched,
+    ctx: &ScholarMatchContext<'_>,
+    allow_orcid_conflict: bool,
+) -> bool {
+    let verifying_existing = allow_orcid_conflict;
+    let target_orcid = ctx.orcid.map(short_orcid).filter(|s| !s.is_empty());
+    let profile_orcid = short_orcid(&profile.candidate.orcid);
+
+    // 1. ORCID check
+    if let Some(ref t_orcid) = target_orcid {
+        if !profile_orcid.is_empty() {
+            if profile_orcid.eq_ignore_ascii_case(t_orcid) {
+                return true;
+            }
+            if !allow_orcid_conflict {
+                return false;
+            }
+        }
+    }
+
+    // 2. Strict name check (handles pure Latin, pure CJK, and mixed "陈新 (Xin Chen)")
+    let target_name = ctx.name.trim();
+    if !target_name.is_empty() {
+        if let Some(latin_name) = extract_latin_name_from_scholar(target_name) {
+            let name_match = match_scholar_to_openalex_author(
+                &latin_name,
+                &profile.candidate.display_name,
+                &profile.name_alternatives,
+            );
+            if name_match < AuthorNameMatch::MiddleNameExpanded {
+                return false;
+            }
+        } else {
+            let profile_has_cjk = contains_cjk(&profile.candidate.display_name);
+            let cjk_exact = match_scholar_to_openalex_author(
+                target_name,
+                &profile.candidate.display_name,
+                &profile.name_alternatives,
+            ) >= AuthorNameMatch::Exact
+                || profile.name_alternatives.iter().any(|alt| {
+                    contains_cjk(alt) && normalize_cjk_exact(alt) == normalize_cjk_exact(target_name)
+                });
+            if profile_has_cjk && !cjk_exact {
+                return false;
+            }
+            if !verifying_existing && !cjk_exact {
+                return false;
+            }
+        }
+    }
+
+    // 3. Affiliation check: distinguish explicit institution conflict vs sparse OpenAlex metadata
+    let target_aff = ctx.affiliation.map(str::trim).filter(|s| !s.is_empty());
+    let target_aff_tokens = target_aff
+        .map(distinctive_institution_tokens)
+        .unwrap_or_default();
+    let profile_has_comparable_aff = profile
+        .all_affiliations
+        .iter()
+        .any(|a| !distinctive_institution_tokens(a).is_empty());
+    let best_aff_overlap = if let Some(t_aff) = target_aff {
+        profile
+            .all_affiliations
+            .iter()
+            .map(|a| affiliation_overlap_score(t_aff, a))
+            .fold(0.0f64, f64::max)
+    } else {
+        0.0
+    };
+
+    if !target_aff_tokens.is_empty() {
+        if profile_has_comparable_aff {
+            if best_aff_overlap < 0.5 {
+                return false;
+            }
+        } else if !verifying_existing {
+            return false;
+        }
+    }
+
+    // 4. Biomedical domain sanity check for clinical/medical scholars
+    let mut ctx_domain_text = String::new();
+    if let Some(a) = target_aff {
+        ctx_domain_text.push_str(a);
+        ctx_domain_text.push(' ');
+    }
+    if let Some(f) = ctx.research_focus {
+        ctx_domain_text.push_str(f);
+    }
+    if text_suggests_biomedical(&ctx_domain_text)
+        && !profile.is_biomedical
+        && (!profile.candidate.topics.is_empty() || !verifying_existing)
+    {
+        let focus_hit = ctx.research_focus.is_some_and(|rf| {
+            let rf_lc = fold_latin_ascii(rf);
+            profile.candidate.topics.iter().any(|t| {
+                let t_lc = fold_latin_ascii(t);
+                t_lc.split_whitespace()
+                    .any(|w| w.len() >= 5 && rf_lc.contains(w))
+            })
+        });
+        if !focus_hit {
+            return false;
+        }
+    }
+
+    // 5. Conflicting ORCID on existing binding requires strong affiliation confirmation
+    if let Some(ref t_orcid) = target_orcid {
+        if !profile_orcid.is_empty() && !profile_orcid.eq_ignore_ascii_case(t_orcid) {
+            return !target_aff_tokens.is_empty()
+                && profile_has_comparable_aff
+                && best_aff_overlap >= 0.6;
+        }
+    }
+
+    true
 }
 
 /// Reconstructs plaintext abstract from OpenAlex's `abstract_inverted_index` JSON object.
@@ -446,15 +1826,24 @@ fn parse_author_enriched(
         }
     }
 
-    // Prefer an affiliation matching the user's affiliation hint (fixes OpenAlex showing visiting/secondary inst)
+    // Prefer an affiliation matching the user's affiliation hint (handles verbose hospital/dept strings)
     let affiliation = affiliation_hint
-        .map(|h| h.trim().to_ascii_lowercase())
+        .map(str::trim)
         .filter(|h| !h.is_empty())
-        .and_then(|hint_lc| {
+        .and_then(|hint| {
+            let hint_lc = hint.to_ascii_lowercase();
             all_affiliations
                 .iter()
                 .find(|a| a.to_ascii_lowercase().contains(&hint_lc))
                 .cloned()
+                .or_else(|| {
+                    all_affiliations
+                        .iter()
+                        .map(|a| (affiliation_overlap_score(hint, a), a))
+                        .filter(|(score, _)| *score >= 0.45)
+                        .max_by(|x, y| x.0.total_cmp(&y.0))
+                        .map(|(_, a)| a.clone())
+                })
         })
         .or_else(|| all_affiliations.first().cloned())
         .unwrap_or_default();
@@ -581,66 +1970,86 @@ async fn lookup_institution_ids(
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let base = format!(
-        "https://api.openalex.org/institutions?search={}&per-page=3",
-        urlencoding::encode(trimmed)
-    );
-    let url = append_mailto(&base, mailto);
-    let Ok(body) = fetch_openalex_json(client, &url).await else {
-        return Vec::new();
-    };
-    body.get("results")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|i| i.get("id").and_then(Value::as_str))
-                .map(short_openalex_id)
-                .filter(|id| id.starts_with('I'))
-                .collect()
-        })
-        .unwrap_or_default()
+
+    // Verbose affiliation strings return 0 results if passed verbatim to `/institutions?search=`.
+    // Extract concise institution anchors first and query up to 2 anchors cleanly.
+    let mut queries = extract_institution_search_queries(trimmed);
+    if queries.is_empty() {
+        queries.push(trimmed.to_string());
+    }
+
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for q in queries.into_iter().take(2) {
+        let base = format!(
+            "https://api.openalex.org/institutions?search={}&per-page=3",
+            urlencoding::encode(&q)
+        );
+        let url = append_mailto(&base, mailto);
+        if let Ok(body) = fetch_openalex_json(client, &url).await {
+            if let Some(arr) = body.get("results").and_then(Value::as_array) {
+                for inst in arr {
+                    if let Some(raw_id) = inst.get("id").and_then(Value::as_str) {
+                        let short = short_openalex_id(raw_id);
+                        if short.starts_with('I') && seen.insert(short.clone()) {
+                            ids.push(short);
+                            if ids.len() >= 5 {
+                                return ids;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
 }
 
-/// Discovers author IDs via `/works?search=...` when `/authors?search=` returns 0 results
+/// Discovers author IDs via `/works?search=...` when `/authors?search=` returns too few results
 /// (e.g. `"Jane Smith genomics"` or `"Wei Chen robotics"`).
+/// Uses strict author name matching (never substring `.contains`) and ignores non-paper items.
 async fn discover_authors_via_works(
     client: &Client,
     full_query: &str,
     name_hint: &str,
     mailto: Option<&str>,
 ) -> Vec<OpenAlexAuthorEnriched> {
+    let clean_hint = name_hint.trim();
+    if clean_hint.is_empty() {
+        return Vec::new();
+    }
     let base = format!(
-        "https://api.openalex.org/works?search={}&sort=cited_by_count:desc&per-page=10",
+        "https://api.openalex.org/works?search={}&filter=is_paratext:false&sort=cited_by_count:desc&per-page=12",
         urlencoding::encode(full_query)
     );
     let url = append_mailto(&base, mailto);
     let Ok(body) = fetch_openalex_json(client, &url).await else {
         return Vec::new();
     };
-    let name_tokens: Vec<String> = name_hint
-        .split_whitespace()
-        .map(|s| s.to_ascii_lowercase())
-        .filter(|s| s.len() >= 2)
-        .collect();
-    if name_tokens.is_empty() {
-        return Vec::new();
-    }
 
     let mut author_ids: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     if let Some(works) = body.get("results").and_then(Value::as_array) {
         for w in works {
+            if is_excluded_non_paper_work(w) {
+                continue;
+            }
             if let Some(authorships) = w.get("authorships").and_then(Value::as_array) {
                 for a in authorships {
-                    let aname = a
+                    let disp = a
                         .pointer("/author/display_name")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    let matches = name_tokens.iter().any(|t| aname.contains(t))
-                        && (name_tokens.len() == 1
-                            || name_tokens.iter().filter(|t| aname.contains(t.as_str())).count() >= 1);
-                    if matches {
+                        .trim();
+                    let raw = a
+                        .get("raw_author_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    let m_disp = match_author_names(clean_hint, disp);
+                    let m_raw = match_author_names(clean_hint, raw);
+                    let best = m_disp.max(m_raw);
+                    if best >= AuthorNameMatch::MiddleNameExpanded {
                         if let Some(raw_id) = a.pointer("/author/id").and_then(Value::as_str) {
                             let short = short_openalex_id(raw_id);
                             if short.starts_with('A') && seen.insert(short.clone()) {
@@ -694,11 +2103,32 @@ fn insert_enriched_authors(
     }
 }
 
+fn count_strict_name_matches(
+    collected: &HashMap<String, OpenAlexAuthorEnriched>,
+    name_part: &str,
+) -> usize {
+    if contains_cjk(name_part) {
+        return collected.len();
+    }
+    collected
+        .values()
+        .filter(|e| {
+            match_scholar_to_openalex_author(
+                name_part,
+                &e.candidate.display_name,
+                &e.name_alternatives,
+            ) >= AuthorNameMatch::MiddleNameExpanded
+        })
+        .count()
+}
+
 /// Enhanced OpenAlex author search supporting cross-disciplinary scholar disambiguation:
-/// 1. Direct ORCID lookup (`0000-0002-...`).
+/// 1. Direct ORCID lookup (`0000-0002-...`, returning primary highest-works profile first).
 /// 2. Explicit or inline `Name + Institution / Specialty` queries (`"Jane Smith Stanford"`,
-///    `"Wei Chen robotics"`) via OpenAlex institution ID resolution and `/works` author discovery.
-/// 3. Expanded `per-page=15`, multi-affiliation matching, and CJK institutional-noise filtering + Romanized alternative lookup.
+///    `"Wei Chen robotics"`) via extracted institution anchor resolution and strict `/works` discovery.
+/// 3. Strict person-name disambiguation rejecting prefix/substring collisions (`Xinyi Chen`,
+///    `Yuxin Chen`, `Shuchang Chen` are NEVER matched to `Xin Chen`).
+/// 4. Multi-affiliation overlap scoring, biomedical-domain prioritization, and CJK bridge.
 pub async fn search_authors_enhanced(
     query: &str,
     affiliation: Option<&str>,
@@ -720,7 +2150,7 @@ pub async fn search_authors_enhanced(
             mailto,
         );
         let body = fetch_openalex_json(&client, &url).await?;
-        let out = body
+        let mut out: Vec<OpenAlexAuthorEnriched> = body
             .get("results")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -729,6 +2159,12 @@ pub async fn search_authors_enhanced(
                     .collect()
             })
             .unwrap_or_default();
+        out.sort_by(|a, b| {
+            b.candidate
+                .works_count
+                .cmp(&a.candidate.works_count)
+                .then_with(|| b.candidate.citations_count.cmp(&a.candidate.citations_count))
+        });
         return Ok(out);
     }
 
@@ -738,20 +2174,18 @@ pub async fn search_authors_enhanced(
     } else {
         split_name_and_context(trimmed)
     };
-    let effective_context = explicit_aff
-        .map(String::from)
-        .or(inline_context);
+    let effective_context = explicit_aff.map(String::from).or(inline_context);
 
     let mut collected: HashMap<String, OpenAlexAuthorEnriched> = HashMap::new();
 
-    // 2. If we have an institution/context hint (explicit OR inline like "David Hunter Sydney"),
-    // resolve institution IDs first and query `search=name&filter=affiliations.institution.id:...`
+    // 2. If we have an institution/context hint (explicit OR inline like "Alice Smith Stanford"),
+    // resolve clean institution anchors first and query `search=name&filter=affiliations.institution.id:...`
     if let Some(ref ctx) = effective_context {
         let inst_ids = lookup_institution_ids(&client, ctx, mailto).await;
         if !inst_ids.is_empty() {
             let filter_inst = inst_ids.join("|");
             let base = format!(
-                "https://api.openalex.org/authors?search={}&filter=affiliations.institution.id:{}&sort=cited_by_count:desc&per-page=12",
+                "https://api.openalex.org/authors?search={}&filter=affiliations.institution.id:{}&sort=cited_by_count:desc&per-page=25",
                 urlencoding::encode(&name_part),
                 urlencoding::encode(&filter_inst)
             );
@@ -770,11 +2204,14 @@ pub async fn search_authors_enhanced(
             }
         }
 
-        // Also run works-based author discovery for specialty/institution queries (e.g. "Wei Chen robotics")
-        if collected.len() < 4 {
+        if count_strict_name_matches(&collected, &name_part) < 4 {
+            let anchor_ctx = extract_institution_search_queries(ctx)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| ctx.clone());
             let via_works = discover_authors_via_works(
                 &client,
-                &format!("{name_part} {ctx}"),
+                &format!("{name_part} {anchor_ctx}"),
                 &name_part,
                 mailto,
             )
@@ -784,9 +2221,9 @@ pub async fn search_authors_enhanced(
     }
 
     // 3. Standard author name search (using `name_part` instead of raw `Name + Institution`!)
-    if collected.len() < 6 {
+    if count_strict_name_matches(&collected, &name_part) < 6 {
         let base = format!(
-            "https://api.openalex.org/authors?search={}&per-page=15",
+            "https://api.openalex.org/authors?search={}&per-page=25",
             urlencoding::encode(&name_part)
         );
         let url = append_mailto(&base, mailto);
@@ -809,7 +2246,7 @@ pub async fn search_authors_enhanced(
     }
 
     // 4. Chinese scholar bridge: if query contains CJK and OpenAlex returned Chinese profiles with
-    // Latin `display_name_alternatives` or ORCIDs, look up the Latin profile so SCI papers & citations appear!
+    // Latin `display_name_alternatives`, look up the Latin profile so SCI papers & citations appear!
     if contains_cjk(&name_part) {
         let latin_alts: Vec<String> = collected
             .values()
@@ -845,64 +2282,87 @@ pub async fn search_authors_enhanced(
         }
     }
 
-    // Filter out completely unrelated fuzzy name hits when the query is a Latin person name
-    // (e.g. OpenAlex returning "Jie Yang" when searching "Wei Wang" + "Peking Union").
-    let name_tokens_lc: Vec<String> = if !contains_cjk(&name_part) {
-        name_part
-            .split_whitespace()
-            .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase())
-            .filter(|t| t.len() >= 2)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Strict name filtering & context-aware ranking
+    let is_cjk_query = contains_cjk(&name_part);
+    let query_is_full_latin = !is_cjk_query && is_full_latin_name(&name_part);
+    let ctx_ref = effective_context.as_deref();
+    let ctx_lc = ctx_ref.map(fold_latin_ascii);
+    let ctx_biomedical = ctx_ref.is_some_and(text_suggests_biomedical);
 
-    // Rank candidates: affiliation/topic context match > biomedical relevance > citations & works
-    let ctx_lc = effective_context.as_deref().map(|s| s.to_ascii_lowercase());
     let mut ranked: Vec<(i64, OpenAlexAuthorEnriched)> = collected
         .into_values()
-        .filter(|entry| {
-            if name_tokens_lc.is_empty() {
-                return true;
+        .filter_map(|entry| {
+            let name_match = if is_cjk_query {
+                AuthorNameMatch::Exact
+            } else {
+                match_scholar_to_openalex_author(
+                    &name_part,
+                    &entry.candidate.display_name,
+                    &entry.name_alternatives,
+                )
+            };
+
+            if !is_cjk_query {
+                if query_is_full_latin {
+                    if name_match < AuthorNameMatch::MiddleNameExpanded {
+                        return None;
+                    }
+                } else if name_match == AuthorNameMatch::None {
+                    return None;
+                }
             }
-            let hay = format!(
-                "{} {}",
-                entry.candidate.display_name,
-                entry.name_alternatives.join(" ")
-            )
-            .to_ascii_lowercase();
-            // Require at least the surname (last token) or first token (Chinese order) to match
-            name_tokens_lc.iter().any(|tok| hay.contains(tok))
-        })
-        .map(|entry| {
+
             let mut score = (entry.candidate.citations_count.min(200_000) / 100)
                 + (entry.candidate.works_count.min(2_000) * 2)
                 + (entry.candidate.h_index * 5);
 
-            if let Some(ref ctx) = ctx_lc {
-                let aff_hit = entry
+            score += match name_match {
+                AuthorNameMatch::Exact => 3_000,
+                AuthorNameMatch::Strong => 2_200,
+                AuthorNameMatch::MiddleNameExpanded => 1_200,
+                AuthorNameMatch::InitialOnly => 0,
+                AuthorNameMatch::None => 0,
+            };
+
+            if let (Some(ctx), Some(ref c_lc)) = (ctx_ref, &ctx_lc) {
+                let best_aff = entry
                     .all_affiliations
                     .iter()
-                    .any(|a| a.to_ascii_lowercase().contains(ctx));
-                let topic_hit = entry
-                    .candidate
-                    .topics
-                    .iter()
-                    .any(|t| t.to_ascii_lowercase().contains(ctx));
-                if aff_hit {
-                    score += 10_000;
+                    .map(|a| {
+                        let a_lc = fold_latin_ascii(a);
+                        if a_lc.contains(c_lc.as_str())
+                            || (c_lc.contains(a_lc.as_str()) && a_lc.len() >= 8)
+                        {
+                            1.0
+                        } else {
+                            affiliation_overlap_score(ctx, a)
+                        }
+                    })
+                    .fold(0.0f64, f64::max);
+                if best_aff >= 0.8 {
+                    score += 12_000;
+                } else if best_aff >= 0.45 {
+                    score += 9_000;
                 }
+
+                let topic_hit = entry.candidate.topics.iter().any(|t| {
+                    let t_lc = fold_latin_ascii(t);
+                    t_lc.contains(c_lc.as_str())
+                        || c_lc
+                            .split_whitespace()
+                            .any(|w| w.len() >= 5 && t_lc.contains(w))
+                });
                 if topic_hit {
                     score += 6_000;
                 }
             }
             if entry.is_biomedical {
-                score += 200;
+                score += if ctx_biomedical { 1_500 } else { 200 };
             }
             if !entry.candidate.orcid.is_empty() {
                 score += 150;
             }
-            (score, entry)
+            Some((score, entry))
         })
         .collect();
 
@@ -930,31 +2390,117 @@ pub async fn search_authors_with_affiliation(
     Ok(enriched.into_iter().map(|e| e.candidate).collect())
 }
 
-/// Looks up a single OpenAlex author profile by ORCID (useful for enriching PubMed candidates
-/// with exact h-index and global citation metrics).
-pub async fn fetch_author_by_orcid(
+/// Looks up all OpenAlex author profiles associated with an ORCID (sorted by works_count desc).
+pub async fn fetch_authors_by_orcid(
     orcid: &str,
+    affiliation_hint: Option<&str>,
     mailto: Option<&str>,
-) -> Result<Option<OpenAlexAuthorCandidate>> {
+) -> Result<Vec<OpenAlexAuthorEnriched>> {
     let clean = short_orcid(orcid);
     if clean.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let client = build_client(15, mailto)?;
     let url = append_mailto(
         &format!(
-            "https://api.openalex.org/authors?filter=orcid:{}&per-page=1",
+            "https://api.openalex.org/authors?filter=orcid:{}&per-page=5",
             urlencoding::encode(&clean)
         ),
         mailto,
     );
     let body = fetch_openalex_json(&client, &url).await?;
-    Ok(body
+    let mut list: Vec<OpenAlexAuthorEnriched> = body
         .get("results")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|item| parse_author_enriched(item, None))
-        .map(|e| e.candidate))
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| parse_author_enriched(item, affiliation_hint))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    list.sort_by(|a, b| {
+        let aff_score = |e: &OpenAlexAuthorEnriched| -> i64 {
+            affiliation_hint
+                .map(|h| {
+                    let ov = e
+                        .all_affiliations
+                        .iter()
+                        .map(|af| affiliation_overlap_score(h, af))
+                        .fold(0.0f64, f64::max);
+                    if ov >= 0.5 { 1 } else { 0 }
+                })
+                .unwrap_or(0)
+        };
+        aff_score(b)
+            .cmp(&aff_score(a))
+            .then_with(|| b.candidate.works_count.cmp(&a.candidate.works_count))
+            .then_with(|| b.candidate.citations_count.cmp(&a.candidate.citations_count))
+    });
+    Ok(list)
+}
+
+/// Looks up the primary OpenAlex author profile by ORCID (preferring highest works_count).
+pub async fn fetch_author_by_orcid(
+    orcid: &str,
+    mailto: Option<&str>,
+) -> Result<Option<OpenAlexAuthorCandidate>> {
+    let list = fetch_authors_by_orcid(orcid, None, mailto).await?;
+    Ok(list.into_iter().next().map(|e| e.candidate))
+}
+
+/// Fetches a single enriched OpenAlex author profile by ID for identity verification.
+pub async fn fetch_author_enriched_by_id(
+    openalex_id: &str,
+    affiliation_hint: Option<&str>,
+    mailto: Option<&str>,
+) -> Result<Option<OpenAlexAuthorEnriched>> {
+    let short_id = short_openalex_id(openalex_id);
+    if short_id.is_empty() {
+        return Ok(None);
+    }
+    let client = build_client(20, mailto)?;
+    let url = append_mailto(
+        &format!(
+            "https://api.openalex.org/authors/{}",
+            urlencoding::encode(&short_id)
+        ),
+        mailto,
+    );
+    let body = fetch_openalex_json(&client, &url).await?;
+    Ok(parse_author_enriched(&body, affiliation_hint))
+}
+
+/// Strictly resolves a verified OpenAlex author profile for a tracked scholar:
+/// 1. ORCID-first lookup (selects primary highest-works profile for that exact ORCID).
+/// 2. If no ORCID (or ORCID absent in OpenAlex), requires an affiliation hint and runs
+///    `search_authors_enhanced` + `verify_openalex_profile_for_scholar(..., allow_orcid_conflict=false)`.
+/// 3. Returns `Ok(None)` when no high-confidence match exists (preserving PubMed-only scholars).
+pub async fn resolve_verified_openalex_author(
+    ctx: &ScholarMatchContext<'_>,
+    mailto: Option<&str>,
+) -> Result<Option<OpenAlexAuthorEnriched>> {
+    let clean_orcid = ctx.orcid.map(short_orcid).filter(|s| !s.is_empty());
+    if let Some(ref orcid) = clean_orcid {
+        if let Ok(by_orcid) = fetch_authors_by_orcid(orcid, ctx.affiliation, mailto).await {
+            if let Some(best) = by_orcid.into_iter().next() {
+                return Ok(Some(best));
+            }
+        }
+    }
+
+    let clean_name = ctx.name.trim();
+    let clean_aff = ctx.affiliation.map(str::trim).filter(|s| !s.is_empty());
+    if clean_name.is_empty() || clean_aff.is_none() {
+        return Ok(None);
+    }
+
+    let search_name = extract_latin_name_from_scholar(clean_name)
+        .unwrap_or_else(|| clean_name.to_string());
+    let candidates = search_authors_enhanced(&search_name, clean_aff, mailto).await?;
+    Ok(candidates
+        .into_iter()
+        .find(|cand| verify_openalex_profile_for_scholar(cand, ctx, false)))
 }
 
 pub async fn fetch_author_metrics(
@@ -994,6 +2540,10 @@ pub async fn fetch_author_metrics(
     })
 }
 
+const SCHOLAR_WORK_TYPE_FILTER: &str = "article|review|preprint|book-chapter|book|letter";
+
+/// Fetches recent scholarly works for an OpenAlex author ID, filtering out datasets,
+/// software/code repositories (Figshare/Zenodo/Dryad/etc.), paratext, and retracted items.
 pub async fn fetch_author_works(
     openalex_id: &str,
     from_date: &str,
@@ -1002,9 +2552,10 @@ pub async fn fetch_author_works(
     let short_id = short_openalex_id(openalex_id);
     let client = build_client(22, mailto)?;
     let base = format!(
-        "https://api.openalex.org/works?filter=author.id:{},from_publication_date:{}&sort=publication_date:desc&per-page=15",
+        "https://api.openalex.org/works?filter=author.id:{},from_publication_date:{},is_paratext:false,type:{}&sort=publication_date:desc&per-page=25",
         urlencoding::encode(&short_id),
-        urlencoding::encode(from_date)
+        urlencoding::encode(from_date),
+        SCHOLAR_WORK_TYPE_FILTER
     );
     let url = append_mailto(&base, mailto);
 
@@ -1015,7 +2566,50 @@ pub async fn fetch_author_works(
         .cloned()
         .unwrap_or_default();
 
-    Ok(results.iter().filter_map(parse_work_value).collect())
+    Ok(results
+        .iter()
+        .filter(|w| !is_excluded_non_paper_work(w))
+        .filter_map(parse_work_value)
+        .take(15)
+        .collect())
+}
+
+/// Fetches recent scholarly works for an OpenAlex author ID AND strictly validates every work
+/// against the tracked scholar's name, ORCID, and affiliation on the FULL `authorships` list.
+pub async fn fetch_author_works_for_scholar(
+    openalex_id: &str,
+    ctx: &ScholarMatchContext<'_>,
+    from_date: &str,
+    mailto: Option<&str>,
+) -> Result<Vec<OpenAlexWorkRecord>> {
+    let short_id = short_openalex_id(openalex_id);
+    let client = build_client(22, mailto)?;
+    let base = format!(
+        "https://api.openalex.org/works?filter=author.id:{},from_publication_date:{},is_paratext:false,type:{}&sort=publication_date:desc&per-page=25",
+        urlencoding::encode(&short_id),
+        urlencoding::encode(from_date),
+        SCHOLAR_WORK_TYPE_FILTER
+    );
+    let url = append_mailto(&base, mailto);
+
+    let body = fetch_openalex_json(&client, &url).await?;
+    let results = body
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let effective_ctx = ScholarMatchContext {
+        openalex_id: Some(&short_id),
+        ..*ctx
+    };
+
+    Ok(results
+        .iter()
+        .filter(|w| work_matches_tracked_scholar(w, &effective_ctx))
+        .filter_map(parse_work_value)
+        .take(15)
+        .collect())
 }
 
 /// Detects a DOI in arbitrary text/URL (e.g. `10.1038/s41586-024-00001-x`).
@@ -1315,5 +2909,455 @@ mod tests {
         assert!(score >= 80, "expected high score, got {score}");
         assert_eq!(matched.len(), 2);
         assert_eq!(best_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn test_strict_author_name_matching_rejects_prefix_and_sibling_collisions() {
+        assert_eq!(match_author_names("Xin Chen", "Xin Chen"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Xin Chen", "XIN CHEN"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Xin Chen", "xin chen"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Xin Chen", "Chen Xin"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Xin Chen", "Chen, Xin"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Xin Chen", "X. Chen"), AuthorNameMatch::InitialOnly);
+        assert_eq!(match_author_names("Xin Chen", "Chen, X."), AuthorNameMatch::InitialOnly);
+
+        // Must NEVER match different given names sharing prefix/substring
+        assert_eq!(match_author_names("Xin Chen", "Xinyi Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Xin-Yi Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Xin Yi Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Xin De Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Shuchang Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Yuxin Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Ming-Xin Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Lixin Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "X. Y. Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "XY Chen"), AuthorNameMatch::None);
+        assert_eq!(match_author_names("Xin Chen", "Chen XY"), AuthorNameMatch::None);
+
+        // Hyphenation, middle initials, order, and abbreviations
+        assert_eq!(match_author_names("Wei-Ming Lin", "Weiming Lin"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Wei-Ming Lin", "Wei Ming Lin"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Wei-Ming Lin", "Lin Weiming"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Wei-Ming Lin", "Lin, Wei-Ming"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Wei-Ming Lin", "W.-M. Lin"), AuthorNameMatch::InitialOnly);
+        assert_eq!(match_author_names("Wei-Ming Lin", "WM Lin"), AuthorNameMatch::InitialOnly);
+        assert_eq!(match_author_names("David J Miller", "David J. Miller"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("David J Miller", "David John Miller"), AuthorNameMatch::Strong);
+        assert_eq!(match_author_names("David J Miller", "David Miller"), AuthorNameMatch::Strong);
+        assert_eq!(match_author_names("David Miller", "David John Miller"), AuthorNameMatch::MiddleNameExpanded);
+        assert_eq!(match_author_names("David J Miller", "Miller DJ"), AuthorNameMatch::InitialOnly);
+        assert_eq!(match_author_names("Martin K Weber", "Martin Weber"), AuthorNameMatch::Strong);
+        assert_eq!(match_author_names("Martin K Weber", "Weber, Martin K."), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Wei Lin", "LIN, Wei"), AuthorNameMatch::Exact);
+        assert_eq!(match_author_names("Wei Lin", "Wei-Ping Lin"), AuthorNameMatch::None);
+
+        // Anti-pollution guard: OpenAlex profile "Xinyi Chen" with abbreviated alias "X. Chen"
+        // MUST NOT match query "Xin Chen"
+        let xinyi_alts = vec![
+            "Chen, X.".to_string(),
+            "X Chen".to_string(),
+            "X Y Chen".to_string(),
+            "X. Chen".to_string(),
+            "Xin-Yi Chen".to_string(),
+            "Xinyi Chen".to_string(),
+        ];
+        assert_eq!(
+            match_scholar_to_openalex_author("Xin Chen", "Xinyi Chen", &xinyi_alts),
+            AuthorNameMatch::None
+        );
+    }
+
+    #[test]
+    fn test_institution_extraction_and_affiliation_overlap() {
+        let full_aff = "Department of Oncology, Pacific General Hospital, Stanford University, Palo Alto, USA";
+        let queries = extract_institution_search_queries(full_aff);
+        assert!(queries.iter().any(|q| q.contains("Pacific General Hospital")));
+        assert!(queries.iter().any(|q| q.contains("Stanford University")));
+
+        assert!(affiliation_overlap_score(full_aff, "Pacific General Hospital of Stanford University") >= 0.9);
+        assert!(affiliation_overlap_score(full_aff, "Stanford University") >= 0.9);
+        assert_eq!(affiliation_overlap_score(full_aff, "Northern Polytechnic Institute"), 0.0);
+        assert_eq!(affiliation_overlap_score(full_aff, "Mayo Clinic"), 0.0);
+
+        let med_univ = "Department of Cardiology, The First Affiliated Hospital of Harbor Medical University, Harbor City";
+        assert!(affiliation_overlap_score(med_univ, "Harbor Medical University") >= 0.9);
+        assert!(affiliation_overlap_score(med_univ, "Harbor University") < 0.45);
+        assert_eq!(affiliation_overlap_score(med_univ, "Eastern Tech University"), 0.0);
+        // Same-university hospital must still match its parent comprehensive university via Step 1 anchor
+        assert!(
+            affiliation_overlap_score(
+                "Department of Cardiology, Stanford University Hospital, Palo Alto",
+                "Stanford University"
+            ) >= 0.9
+        );
+    }
+
+    #[test]
+    fn test_extract_institution_search_queries_utf8_diacritics_and_dashes() {
+        let paris = "Hôpital Saint-Antoine of Sorbonne University, Paris, France";
+        let q_paris = extract_institution_search_queries(paris);
+        assert!(q_paris.iter().any(|q| q.contains("Hôpital Saint-Antoine")));
+        assert!(q_paris.iter().any(|q| q.eq_ignore_ascii_case("sorbonne university")));
+
+        let berlin = "Charité – Universitätsmedizin Berlin, Clinic of Rheumatology and Clinical Immunology of Freie Universität Berlin";
+        let q_berlin = extract_institution_search_queries(berlin);
+        assert!(!q_berlin.is_empty());
+
+        let saclay = "Université Paris-Saclay, Faculté de Médecine, Hôpital Bicêtre of Assistance Publique Hôpitaux de Paris";
+        let q_saclay = extract_institution_search_queries(saclay);
+        assert!(q_saclay.iter().any(|q| q.contains("Université Paris-Saclay")));
+
+        assert!(
+            affiliation_overlap_score(
+                "Hôpital Saint-Antoine, Sorbonne Université, Paris",
+                "Hopital Saint-Antoine, Sorbonne University"
+            ) >= 0.8
+        );
+    }
+
+    #[test]
+    fn test_non_paper_filtering_and_work_scholar_verification() {
+        let xin_chen = ScholarMatchContext {
+            openalex_id: Some("A5100001001"),
+            name: "Xin Chen",
+            orcid: Some("0000-0002-5000-1189"),
+            affiliation: Some("Department of Oncology, Pacific General Hospital, Stanford University, USA"),
+            research_focus: Some("Immunotherapy / Tumor Microenvironment"),
+        };
+
+        let figshare_code = json!({
+            "id": "https://openalex.org/W7200000001",
+            "display_name": "Codes of PV-Refined framework",
+            "type": "software",
+            "is_paratext": false,
+            "doi": "https://doi.org/10.6084/m9.figshare.32681988",
+            "primary_location": {
+                "source": { "display_name": "Figshare", "type": "repository" }
+            },
+            "authorships": [
+                { "raw_author_name": "Xinyi Chen", "author": { "id": "https://openalex.org/A5060000001", "display_name": "Xinyi Chen" } },
+                { "raw_author_name": "Shuchang Chen", "author": { "id": "https://openalex.org/A5000000002", "display_name": "Shuchang Chen" } }
+            ]
+        });
+        assert!(is_excluded_non_paper_work(&figshare_code));
+        assert!(!work_matches_tracked_scholar(&figshare_code, &xin_chen));
+
+        let zenodo_dataset = json!({
+            "id": "https://openalex.org/W9999999",
+            "display_name": "Summary statistics archive",
+            "type": "article",
+            "doi": "https://doi.org/10.5281/zenodo.1234567",
+            "primary_location": { "source": { "display_name": "Zenodo", "type": "repository" } }
+        });
+        assert!(is_excluded_non_paper_work(&zenodo_dataset));
+
+        let conf_abstract = json!({
+            "id": "https://openalex.org/W7169840471",
+            "display_name": "Abstract B049: Preliminary study",
+            "type": "conference-abstract",
+            "primary_location": { "source": { "display_name": "Clinical Cancer Research" } }
+        });
+        assert!(is_excluded_non_paper_work(&conf_abstract));
+
+        let paratext = json!({
+            "id": "https://openalex.org/W888888",
+            "display_name": "Front Cover",
+            "type": "article",
+            "is_paratext": true
+        });
+        assert!(is_excluded_non_paper_work(&paratext));
+
+        let valid_paper = json!({
+            "id": "https://openalex.org/W7000001",
+            "display_name": "Checkpoint blockade remodeling in solid tumors",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "Nature Medicine" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xin Chen",
+                    "author": { "id": "https://openalex.org/A5100001001", "display_name": "Xin Chen" },
+                    "institutions": [{ "display_name": "Pacific General Hospital" }],
+                    "raw_affiliation_strings": ["Department of Oncology, Pacific General Hospital, Stanford University"]
+                }
+            ]
+        });
+        assert!(!is_excluded_non_paper_work(&valid_paper));
+        assert!(work_matches_tracked_scholar(&valid_paper, &xin_chen));
+
+        let biorxiv_preprint = json!({
+            "id": "https://openalex.org/W7000002",
+            "display_name": "Single-cell atlas of myeloid reprogramming",
+            "type": "preprint",
+            "type_crossref": "posted-content",
+            "primary_location": { "source": { "display_name": "bioRxiv (Cold Spring Harbor Laboratory)", "type": "repository" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xin Chen",
+                    "author": { "id": "https://openalex.org/A5100001001", "display_name": "Xin Chen" },
+                    "institutions": [{ "display_name": "Stanford University" }]
+                }
+            ]
+        });
+        assert!(!is_excluded_non_paper_work(&biorxiv_preprint));
+        assert!(work_matches_tracked_scholar(&biorxiv_preprint, &xin_chen));
+
+        // Homonym pollution from unrelated institution -> rejected
+        let polluted_homonym = json!({
+            "id": "https://openalex.org/W7000003",
+            "display_name": "Unrelated industrial chemistry study",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "Journal of Applied Chemistry" } },
+            "authorships": [
+                {
+                    "raw_author_name": "X Chen",
+                    "author": { "id": "https://openalex.org/A5100001001", "display_name": "Xin Chen" },
+                    "institutions": [{ "display_name": "Northern Polytechnic Institute" }]
+                }
+            ]
+        });
+        assert!(!work_matches_tracked_scholar(&polluted_homonym, &xin_chen));
+
+        // Wrong-author journal paper (Xinyi Chen) -> rejected by strict name check
+        let xinyi_journal = json!({
+            "id": "https://openalex.org/W7204591545",
+            "display_name": "Cohort study of maternal nutrition",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "BMC Medicine" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xinyi Chen",
+                    "author": { "id": "https://openalex.org/A5060000001", "display_name": "Xinyi Chen" },
+                    "institutions": [{ "display_name": "Stanford University" }]
+                }
+            ]
+        });
+        assert!(!work_matches_tracked_scholar(&xinyi_journal, &xin_chen));
+    }
+
+    #[test]
+    fn test_cjk_and_mixed_scholar_name_openalex_matching() {
+        assert_eq!(extract_latin_name_from_scholar("陈新"), None);
+        assert_eq!(extract_latin_name_from_scholar("陈新 MD"), None);
+        assert_eq!(
+            extract_latin_name_from_scholar("陈新 (Xin Chen)").as_deref(),
+            Some("Xin Chen")
+        );
+        assert_eq!(
+            extract_latin_name_from_scholar("林伟明 · Wei-Ming Lin").as_deref(),
+            Some("Wei-Ming Lin")
+        );
+        assert_eq!(
+            extract_latin_name_from_scholar("陈新 / Xin Chen").as_deref(),
+            Some("Xin Chen")
+        );
+
+        let cjk_xin = ScholarMatchContext {
+            openalex_id: Some("A5100001001"),
+            name: "陈新",
+            orcid: Some("0000-0002-5000-1189"),
+            affiliation: Some("Pacific General Hospital, Stanford University"),
+            research_focus: Some("Oncology"),
+        };
+        let english_work_no_orcid = json!({
+            "id": "https://openalex.org/W7100001",
+            "display_name": "Clinical outcomes of targeted immunotherapy",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "Lancet Oncology" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xin Chen",
+                    "author": { "id": "https://openalex.org/A5100001001", "display_name": "Xin Chen" },
+                    "institutions": [{ "display_name": "Pacific General Hospital" }]
+                }
+            ]
+        });
+        assert!(work_matches_tracked_scholar(&english_work_no_orcid, &cjk_xin));
+
+        let english_no_inst = json!({
+            "id": "https://openalex.org/W7100002",
+            "display_name": "Biomarker validation study",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "Nature Cancer" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xin Chen",
+                    "author": { "id": "https://openalex.org/A5100001001", "display_name": "Xin Chen" }
+                }
+            ]
+        });
+        assert!(work_matches_tracked_scholar(&english_no_inst, &cjk_xin));
+
+        let polluted = json!({
+            "id": "https://openalex.org/W7100003",
+            "display_name": "Unrelated industrial process",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "Industrial Engineering" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xin Chen",
+                    "author": { "id": "https://openalex.org/A5100001001", "display_name": "Xin Chen" },
+                    "institutions": [{ "display_name": "Northern Polytechnic Institute" }]
+                }
+            ]
+        });
+        assert!(!work_matches_tracked_scholar(&polluted, &cjk_xin));
+
+        let mixed_xin = ScholarMatchContext {
+            openalex_id: None,
+            name: "陈新 (Xin Chen)",
+            orcid: Some("0000-0002-5000-1189"),
+            affiliation: Some("Pacific General Hospital, Stanford University"),
+            research_focus: Some("Oncology"),
+        };
+        assert!(work_matches_tracked_scholar(&english_work_no_orcid, &mixed_xin));
+
+        let xinyi_work = json!({
+            "id": "https://openalex.org/W7100004",
+            "display_name": "Unrelated cohort study",
+            "type": "article",
+            "primary_location": { "source": { "display_name": "BMC Medicine" } },
+            "authorships": [
+                {
+                    "raw_author_name": "Xinyi Chen",
+                    "author": { "id": "https://openalex.org/A5060000001", "display_name": "Xinyi Chen" },
+                    "institutions": [{ "display_name": "Pacific General Hospital" }]
+                }
+            ]
+        });
+        assert!(!work_matches_tracked_scholar(&xinyi_work, &mixed_xin));
+    }
+
+    #[test]
+    fn test_verify_openalex_profile_rejects_homonyms_and_preserves_sparse_existing_bindings() {
+        let xin_ctx = ScholarMatchContext {
+            openalex_id: Some("A5100001001"),
+            name: "Xin Chen",
+            orcid: Some("0000-0002-5000-1189"),
+            affiliation: Some("Department of Oncology, Pacific General Hospital, Stanford University"),
+            research_focus: Some("Immunotherapy"),
+        };
+        let wrong_xinyi = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                openalex_id: "A5060000001".into(),
+                display_name: "Xinyi Chen".into(),
+                affiliation: "Mayo Clinic".into(),
+                orcid: "0000-0002-1800-4562".into(),
+                h_index: 34,
+                works_count: 175,
+                citations_count: 3457,
+                topics: vec!["Lymphoma Diagnosis and Treatment".into()],
+            },
+            all_affiliations: vec!["Mayo Clinic".into()],
+            name_alternatives: vec!["X. Chen".into(), "Chen, X.".into(), "Xinyi Chen".into()],
+            is_biomedical: true,
+        };
+        let real_xin = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                openalex_id: "A5100001001".into(),
+                display_name: "Xin Chen".into(),
+                affiliation: "Pacific General Hospital".into(),
+                orcid: "0000-0002-5000-1189".into(),
+                h_index: 25,
+                works_count: 135,
+                citations_count: 1748,
+                topics: vec!["Cancer Immunotherapy".into()],
+            },
+            all_affiliations: vec!["Stanford University".into(), "Pacific General Hospital".into()],
+            name_alternatives: vec!["Xin Chen".into()],
+            is_biomedical: true,
+        };
+        assert!(!verify_openalex_profile_for_scholar(&wrong_xinyi, &xin_ctx, false));
+        assert!(!verify_openalex_profile_for_scholar(&wrong_xinyi, &xin_ctx, true));
+        assert!(verify_openalex_profile_for_scholar(&real_xin, &xin_ctx, false));
+
+        // Non-biomedical homonym (Organic Electronics) must be rejected for medical scholar
+        let wei_ctx = ScholarMatchContext {
+            openalex_id: None,
+            name: "Wei Lin",
+            orcid: Some("0000-0001-9100-2985"),
+            affiliation: Some("Department of Cardiology, Harbor Medical University"),
+            research_focus: Some("Heart Failure"),
+        };
+        let wrong_oled = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                openalex_id: "A5100009999".into(),
+                display_name: "Wei Lin".into(),
+                affiliation: "Eastern Tech University".into(),
+                orcid: "0000-0001-7000-6408".into(),
+                h_index: 120,
+                works_count: 1500,
+                citations_count: 90000,
+                topics: vec!["Organic Light-Emitting Diodes Research".into()],
+            },
+            all_affiliations: vec!["Eastern Tech University".into()],
+            name_alternatives: vec!["Wei Lin".into()],
+            is_biomedical: false,
+        };
+        assert!(!verify_openalex_profile_for_scholar(&wrong_oled, &wei_ctx, false));
+        assert!(!verify_openalex_profile_for_scholar(&wrong_oled, &wei_ctx, true));
+
+        // Sparse OpenAlex profile (empty affiliations & empty topics) with matching name:
+        // preserved when verifying existing binding, rejected for brand-new auto-binding
+        let xin_no_orcid = ScholarMatchContext {
+            orcid: None,
+            ..xin_ctx
+        };
+        let sparse_profile = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                openalex_id: "A5100001001".into(),
+                display_name: "Xin Chen".into(),
+                affiliation: String::new(),
+                orcid: String::new(),
+                h_index: 5,
+                works_count: 12,
+                citations_count: 90,
+                topics: Vec::new(),
+            },
+            all_affiliations: Vec::new(),
+            name_alternatives: vec!["Xin Chen".into()],
+            is_biomedical: false,
+        };
+        assert!(verify_openalex_profile_for_scholar(&sparse_profile, &xin_no_orcid, true));
+        assert!(!verify_openalex_profile_for_scholar(&sparse_profile, &xin_no_orcid, false));
+
+        // Existing binding with conflicting ORCID & empty affiliations must still be rejected
+        let sparse_wrong_orcid = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                orcid: "0000-0009-9999-9999".into(),
+                ..sparse_profile.candidate.clone()
+            },
+            ..sparse_profile.clone()
+        };
+        assert!(!verify_openalex_profile_for_scholar(&sparse_wrong_orcid, &xin_ctx, true));
+
+        // Pure CJK scholar with existing Latin OpenAlex binding: preserved when matching/sparse,
+        // rejected on explicit institution conflict or contradicting CJK name
+        let cjk_ctx = ScholarMatchContext {
+            openalex_id: Some("A5100001001"),
+            name: "陈新",
+            orcid: None,
+            affiliation: Some("Pacific General Hospital, Stanford University"),
+            research_focus: Some("Oncology"),
+        };
+        let valid_latin_no_orcid = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                orcid: String::new(),
+                ..real_xin.candidate.clone()
+            },
+            ..real_xin
+        };
+        assert!(verify_openalex_profile_for_scholar(&valid_latin_no_orcid, &cjk_ctx, true));
+        assert!(verify_openalex_profile_for_scholar(&sparse_profile, &cjk_ctx, true));
+        assert!(!verify_openalex_profile_for_scholar(&valid_latin_no_orcid, &cjk_ctx, false));
+        assert!(!verify_openalex_profile_for_scholar(&wrong_xinyi, &cjk_ctx, true));
+
+        let wrong_cjk = OpenAlexAuthorEnriched {
+            candidate: OpenAlexAuthorCandidate {
+                display_name: "陈新怡".into(),
+                ..valid_latin_no_orcid.candidate.clone()
+            },
+            ..valid_latin_no_orcid
+        };
+        assert!(!verify_openalex_profile_for_scholar(&wrong_cjk, &cjk_ctx, true));
     }
 }

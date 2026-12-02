@@ -117,6 +117,63 @@ function candidateKey(cand: ScholarSearchCandidate, idx: number): string {
   );
 }
 
+function formatAvatarSourceLabel(
+  source: string,
+  tr: (zh: string, en: string) => string,
+): string {
+  switch (source) {
+    case "institution_website_ai":
+      return tr("学校/单位官网 (AI)", "Institution Site (AI)");
+    case "institution_website":
+      return tr("学校/单位官网", "Institution Site");
+    case "orcid_homepage":
+      return tr("学术主页 / ORCID", "Homepage / ORCID");
+    case "wikipedia":
+      return tr("维基百科", "Wikipedia");
+    case "wikidata":
+      return "Wikidata";
+    case "baidu_baike":
+      return tr("百度百科", "Baidu Baike");
+    case "bing_verified":
+      return tr("Bing 机构核验", "Bing Verified");
+    case "bing_ai_verified":
+      return tr("Bing AI 核验", "Bing AI Verified");
+    case "bing":
+      return tr("Bing 候选", "Bing Candidate");
+    case "cache":
+      return tr("本地缓存", "Local Cache");
+    default:
+      return source || tr("未知来源", "Unknown");
+  }
+}
+
+function formatAvatarShortBadge(
+  source: string,
+  tr: (zh: string, en: string) => string,
+): string {
+  switch (source) {
+    case "institution_website_ai":
+      return tr("AI官网", "AI Site");
+    case "institution_website":
+      return tr("官网", "Site");
+    case "orcid_homepage":
+      return tr("主页", "Home");
+    case "wikipedia":
+      return "Wiki";
+    case "wikidata":
+      return "WD";
+    case "baidu_baike":
+      return tr("百科", "Baike");
+    case "bing_ai_verified":
+      return "AI";
+    case "bing_verified":
+    case "bing":
+      return "Bing";
+    default:
+      return "";
+  }
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   let timerId: number | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -202,9 +259,11 @@ export function ScholarManageModal({
     };
     syncModel();
     window.addEventListener("orion:ai-updated", syncModel);
+    window.addEventListener("orion:settings-updated", syncModel);
     return () => {
       active = false;
       window.removeEventListener("orion:ai-updated", syncModel);
+      window.removeEventListener("orion:settings-updated", syncModel);
     };
   }, [open, initialSearchMode]);
 
@@ -491,7 +550,12 @@ export function ScholarManageModal({
     }
     if (!isTauriRuntime()) return;
     setResolvingFormAvatar(true);
-    setAvatarNote(null);
+    setAvatarNote(
+      tr(
+        "正在检索学术主页、百科与 AI 学校/单位官网...",
+        "Searching homepages, encyclopedias & AI institution websites...",
+      ),
+    );
     try {
       const res = await withTimeout(
         scholarResolveAvatar({
@@ -506,20 +570,21 @@ export function ScholarManageModal({
           useAiVerify: true,
           forceRefresh: true,
         }),
-        38_000,
+        40_000,
         tr("头像匹配超时，已恢复字母头像", "Avatar lookup timed out; reverted to initials"),
       );
       setAvatarCandidates(res.candidates.slice(0, 4));
       if (res.resolved && res.avatarPath) {
+        const sourceLabel = formatAvatarSourceLabel(res.source, tr);
         setForm((prev) => ({ ...prev, avatarUrl: res.avatarPath! }));
         setFormAvatarBust((v) => v + 1);
         setAvatarNote(
           res.candidates.length > 1
-            ? tr("已匹配 ({source}) · 共 {count} 个候选", "Matched ({source}) · {count} candidates", {
-                source: res.source,
+            ? tr("已匹配 · {source} · 共 {count} 个候选", "Matched · {source} · {count} candidates", {
+                source: sourceLabel,
                 count: Math.min(4, res.candidates.length),
               })
-            : tr("已匹配 ({source})", "Matched ({source})", { source: res.source }),
+            : tr("已匹配 · {source}", "Matched · {source}", { source: sourceLabel }),
         );
         if (form.id) {
           onAvatarUpdated?.(form.id);
@@ -1195,6 +1260,10 @@ export function ScholarManageModal({
                         type="button"
                         disabled={resolvingFormAvatar || !form.name.trim()}
                         onClick={() => void handleResolveFormAvatar()}
+                        title={tr(
+                          "检索 ORCID/学术主页、百科、Bing 及 AI 搜索学校/医院/研究所官网专家页",
+                          "Search ORCID/homepages, encyclopedias, Bing & AI-assisted institution websites",
+                        )}
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-45"
                       >
                         {resolvingFormAvatar ? (
@@ -1271,23 +1340,52 @@ export function ScholarManageModal({
                       {tr("候选照片", "Candidates")}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
-                      {avatarCandidates.map((cand, idx) => (
-                        <button
-                          key={`${cand.imageUrl}-${idx}`}
-                          type="button"
-                          title={cand.title || cand.source}
-                          disabled={resolvingFormAvatar}
-                          onClick={() => void applyAvatarSourceToForm(cand.imageUrl)}
-                          className="group relative h-9 w-9 overflow-hidden rounded-full border border-[var(--border-subtle)] transition-all hover:scale-105 hover:border-[var(--accent)]"
-                        >
-                          <img
-                            src={cand.thumbnailUrl || cand.imageUrl}
-                            alt={cand.title || tr("候选 {n}", "Candidate {n}", { n: idx + 1 })}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover object-top"
-                          />
-                        </button>
-                      ))}
+                      {avatarCandidates.map((cand, idx) => {
+                        const sourceLabel = formatAvatarSourceLabel(cand.source, tr);
+                        const shortBadge = formatAvatarShortBadge(cand.source, tr);
+                        const isWebsiteSource =
+                          cand.source === "institution_website_ai" ||
+                          cand.source === "institution_website";
+                        const tooltipText = [cand.title, sourceLabel, cand.pageUrl]
+                          .filter(Boolean)
+                          .join(" · ");
+                        return (
+                          <button
+                            key={`${cand.imageUrl}-${idx}`}
+                            type="button"
+                            title={tooltipText}
+                            disabled={resolvingFormAvatar}
+                            onClick={() => void applyAvatarSourceToForm(cand.imageUrl)}
+                            className="group flex flex-col items-center gap-0.5 rounded-lg p-0.5 transition-transform hover:scale-105 disabled:opacity-45"
+                          >
+                            <span
+                              className={`relative h-9 w-9 overflow-hidden rounded-full border transition-colors group-hover:border-[var(--accent)] ${
+                                isWebsiteSource
+                                  ? "border-[var(--accent)]/60 ring-1 ring-[var(--accent)]/25"
+                                  : "border-[var(--border-subtle)]"
+                              }`}
+                            >
+                              <img
+                                src={cand.thumbnailUrl || cand.imageUrl}
+                                alt={cand.title || tr("候选 {n}", "Candidate {n}", { n: idx + 1 })}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover object-top"
+                              />
+                            </span>
+                            {shortBadge && (
+                              <span
+                                className={`max-w-[52px] truncate rounded px-1 text-[9px] leading-tight font-medium ${
+                                  isWebsiteSource
+                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {shortBadge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                       <button
                         type="button"
                         disabled={resolvingFormAvatar}

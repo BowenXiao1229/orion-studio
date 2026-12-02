@@ -30,7 +30,12 @@ fn normalize_setting_key(raw: &str) -> &str {
         "ncbiApiKey" => "ncbi_api_key",
         "semanticScholarApiKey" => "semantic_scholar_api_key",
         "openalexApiKey" => "openalex_api_key",
-        "aiProviderMode" => "ai_provider_mode",
+        "aiProviderMode" | "ai_provider_mode" => "ai_provider_mode",
+        "agyPath" | "agy_path" => "agy_path",
+        "agyModel" | "agy_model" => "agy_model",
+        "agySavedModels" | "agySavedModelsJson" | "agy_saved_models" | "agy_saved_models_json" => {
+            "agy_saved_models_json"
+        }
         "customApiBaseUrl" => "custom_api_base_url",
         "customApiKey" => "custom_api_key",
         "customApiModel" => "custom_api_model",
@@ -74,6 +79,7 @@ fn is_string_list_setting_key(key: &str) -> bool {
         key,
         "research_topics_keywords"
             | "codex_saved_models_json"
+            | "agy_saved_models_json"
             | "custom_api_saved_models_json"
             | "nav_order"
     )
@@ -180,10 +186,7 @@ pub fn settings_update_with_backend(
             continue;
         }
         if key == "ai_provider_mode" {
-            let mode = match value.trim().to_ascii_lowercase().as_str() {
-                "custom_api" => "custom_api",
-                _ => "codex_cli",
-            };
+            let mode = db::normalize_ai_provider_mode(&value);
             db::set_setting(conn, key, mode)?;
             continue;
         }
@@ -571,5 +574,42 @@ mod tests {
         assert!(!autostart_set_enabled_with_backend(&conn, false, &backend).unwrap());
         assert!(!autostart_set_enabled_with_backend(&conn, false, &backend).unwrap());
         assert!(!autostart_get_status_with_backend(&conn, &backend).unwrap());
+    }
+
+    #[test]
+    fn test_tri_provider_mode_and_agy_settings_roundtrip() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let initial = db::load_app_settings(&conn).unwrap();
+        assert_eq!(initial.ai_provider_mode, "codex_cli");
+        assert_eq!(initial.agy_model, crate::agy_service::DEFAULT_AGY_MODEL);
+
+        let mut updates = HashMap::new();
+        updates.insert("aiProviderMode".into(), "antigravity_cli".into());
+        updates.insert("agyPath".into(), r"C:\Tools\agy.exe".into());
+        updates.insert("agyModel".into(), "gemini-4-neon-high".into());
+        updates.insert(
+            "agySavedModels".into(),
+            r#"["gemini-4-neon-high","gemini-4-carbon-high","gemini-4-neon-high"]"#.into(),
+        );
+        let updated = settings_update_inner(&conn, updates).unwrap();
+        assert_eq!(updated.ai_provider_mode, "antigravity_cli");
+        assert_eq!(updated.agy_path, r"C:\Tools\agy.exe");
+        assert_eq!(updated.agy_model, "gemini-4-neon-high");
+        assert_eq!(
+            updated.agy_saved_models,
+            vec!["gemini-4-neon-high", "gemini-4-carbon-high"]
+        );
+
+        let mut custom_updates = HashMap::new();
+        custom_updates.insert("ai_provider_mode".into(), "custom_api".into());
+        let custom_mode = settings_update_inner(&conn, custom_updates).unwrap();
+        assert_eq!(custom_mode.ai_provider_mode, "custom_api");
+
+        let mut invalid_updates = HashMap::new();
+        invalid_updates.insert("ai_provider_mode".into(), "unknown".into());
+        let reverted = settings_update_inner(&conn, invalid_updates).unwrap();
+        assert_eq!(reverted.ai_provider_mode, "codex_cli");
     }
 }

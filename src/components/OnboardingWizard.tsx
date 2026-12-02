@@ -8,9 +8,12 @@ import {
   CheckCircle2,
   Compass,
   Globe,
+  KeyRound,
   Loader2,
   Moon,
   Plus,
+  RefreshCw,
+  Sparkles,
   Sun,
   Terminal,
   Trash2,
@@ -18,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgyStatus,
   AiProviderMode,
   AppSettings,
   CodexStatus,
@@ -25,6 +29,8 @@ import type {
   ResearchTopic,
 } from "../types/orion";
 import {
+  agyGetStatus,
+  agyLaunchLogin,
   codexGetStatus,
   isTauriRuntime,
   settingsUpdate,
@@ -69,6 +75,15 @@ const COLOR_SWATCHES = [
   "#64748b",
 ] as const;
 
+function normalizeAiProviderMode(raw?: string | null): AiProviderMode {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "custom_api") return "custom_api";
+  if (v === "antigravity_cli" || v === "agy" || v === "gemini_cli") {
+    return "antigravity_cli";
+  }
+  return "codex_cli";
+}
+
 export function OnboardingWizard({
   open,
   initialSettings,
@@ -82,7 +97,7 @@ export function OnboardingWizard({
   const [step, setStep] = useState<WizardStep>(0);
   const [stepDir, setStepDir] = useState<1 | -1>(1);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.7");
+  const [appVersion, setAppVersion] = useState("1.5.8");
   const wasOpenRef = useRef(false);
   const hydratedSettingsRef = useRef(false);
 
@@ -119,11 +134,16 @@ export function OnboardingWizard({
   const [addingTopic, setAddingTopic] = useState(false);
   const [deletingTopicId, setDeletingTopicId] = useState<string | null>(null);
 
-  // Step 3: Dual AI Provider & Desktop Preferences
+  // Step 3: Multi AI Provider & Desktop Preferences
   const [aiProviderMode, setAiProviderMode] = useState<AiProviderMode>("codex_cli");
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
   const [codexModel, setCodexModel] = useState("");
   const [codexEffort, setCodexEffort] = useState<ReasoningEffort>("medium");
+
+  const [agyStatus, setAgyStatus] = useState<AgyStatus | null>(null);
+  const [agyModel, setAgyModel] = useState("");
+  const [checkingAgy, setCheckingAgy] = useState(false);
+  const [launchingAgyLogin, setLaunchingAgyLogin] = useState(false);
 
   const [customApiBaseUrl, setCustomApiBaseUrl] = useState("");
   const [customApiKeyInput, setCustomApiKeyInput] = useState("");
@@ -163,6 +183,16 @@ export function OnboardingWizard({
           })
           .catch(() => {});
 
+        agyGetStatus(false)
+          .then((st) => {
+            if (disposed) return;
+            setAgyStatus(st);
+            if (st.configuredModel) {
+              setAgyModel((prev) => prev || st.configuredModel);
+            }
+          })
+          .catch(() => {});
+
         setTopicsLoading(true);
         topicList()
           .then((list) => {
@@ -186,11 +216,10 @@ export function OnboardingWizard({
       hydratedSettingsRef.current = true;
       setUserName(initialSettings.userName || "");
       setUserAffiliation(initialSettings.userAffiliation || "");
-      setAiProviderMode(
-        initialSettings.aiProviderMode === "custom_api" ? "custom_api" : "codex_cli",
-      );
+      setAiProviderMode(normalizeAiProviderMode(initialSettings.aiProviderMode));
       setCodexModel(initialSettings.codexModel || "");
       setCodexEffort(initialSettings.codexEffort || "medium");
+      setAgyModel(initialSettings.agyModel || "");
       setCustomApiBaseUrl(initialSettings.customApiBaseUrl || "");
       setCustomApiKeyInput("");
       setCustomApiKeySet(Boolean(initialSettings.customApiKeySet));
@@ -316,6 +345,7 @@ export function OnboardingWizard({
         updates.ai_provider_mode = aiProviderMode;
         if (codexModel.trim()) updates.codex_model = codexModel.trim();
         updates.codex_effort = codexEffort;
+        if (agyModel.trim()) updates.agy_model = agyModel.trim();
         if (customApiBaseUrl.trim()) updates.custom_api_base_url = customApiBaseUrl.trim();
         if (customApiKeyInput.trim()) updates.custom_api_key = customApiKeyInput.trim();
         if (customApiModel.trim()) updates.custom_api_model = customApiModel.trim();
@@ -352,6 +382,50 @@ export function OnboardingWizard({
       toast.success(tr("已清除自定义 API Key", "Custom API key cleared"));
     } catch (err) {
       toast.error(getErrorMessage(err), tr("清除密钥失败", "Failed to clear key"));
+    }
+  };
+
+  const handleRefreshAgyStatus = async () => {
+    if (!isTauriRuntime()) return;
+    setCheckingAgy(true);
+    try {
+      const st = await agyGetStatus(true);
+      setAgyStatus(st);
+      if (st.configuredModel) {
+        setAgyModel((prev) => prev || st.configuredModel);
+      }
+      if (st.authenticated) {
+        toast.success(
+          tr("Antigravity CLI 已就绪（{count} 个模型）", "Antigravity CLI ready ({count} models)", {
+            count: st.modelsCount,
+          }),
+        );
+      } else {
+        toast.warning(st.authSummary || tr("尚未完成 Google 登录", "Google sign-in not complete yet"));
+      }
+    } catch (err) {
+      toast.error(getErrorMessage(err), tr("检测失败", "Check failed"));
+    } finally {
+      setCheckingAgy(false);
+    }
+  };
+
+  const handleLaunchAgyLogin = async () => {
+    if (!isTauriRuntime()) return;
+    setLaunchingAgyLogin(true);
+    try {
+      const msg = await agyLaunchLogin();
+      toast.info(
+        msg ||
+          tr(
+            "已在外部终端启动 Google 登录（agy acp --login），完成后点击刷新。",
+            "Launched Google login in terminal (agy acp --login). Click Refresh when done.",
+          ),
+      );
+    } catch (err) {
+      toast.error(getErrorMessage(err), tr("无法启动 Google 登录", "Failed to launch Google login"));
+    } finally {
+      setLaunchingAgyLogin(false);
     }
   };
 
@@ -939,9 +1013,9 @@ export function OnboardingWizard({
               transition={{ duration: 0.18, ease: ORION_EASE_OUT_EXPO }}
               className="space-y-4"
             >
-              {/* Dual Provider Segmented Switcher */}
+              {/* Multi Provider Segmented Switcher */}
               <div
-                className="grid grid-cols-1 gap-1.5 rounded-xl border p-1 sm:grid-cols-2"
+                className="grid grid-cols-1 gap-1.5 rounded-xl border p-1 sm:grid-cols-3"
                 style={{
                   backgroundColor: "var(--bg-canvas)",
                   borderColor: "var(--border-subtle)",
@@ -951,7 +1025,7 @@ export function OnboardingWizard({
                   type="button"
                   data-ripple="true"
                   onClick={() => setAiProviderMode("codex_cli")}
-                  className="relative flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-colors"
+                  className="relative flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-[12px] font-medium transition-colors"
                   style={{
                     color:
                       aiProviderMode === "codex_cli" ? "var(--accent)" : "var(--text-secondary)",
@@ -968,9 +1042,38 @@ export function OnboardingWizard({
                       }}
                     />
                   )}
-                  <Terminal className="relative z-10 h-3.5 w-3.5" />
-                  <span className="relative z-10">
-                    {tr("GPT (ChatGPT / Codex 登录)", "GPT (ChatGPT / Codex)")}
+                  <Terminal className="relative z-10 h-3.5 w-3.5 shrink-0" />
+                  <span className="relative z-10 truncate">
+                    {tr("GPT (Codex)", "GPT (Codex)")}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-ripple="true"
+                  onClick={() => setAiProviderMode("antigravity_cli")}
+                  className="relative flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-[12px] font-medium transition-colors"
+                  style={{
+                    color:
+                      aiProviderMode === "antigravity_cli"
+                        ? "var(--emerald)"
+                        : "var(--text-secondary)",
+                  }}
+                >
+                  {aiProviderMode === "antigravity_cli" && (
+                    <motion.span
+                      layoutId="onboarding-ai-provider"
+                      transition={ORION_SPRING_PILL}
+                      className="pointer-events-none absolute inset-0 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--emerald-soft)",
+                        borderColor: "var(--emerald-border)",
+                      }}
+                    />
+                  )}
+                  <Sparkles className="relative z-10 h-3.5 w-3.5 shrink-0" />
+                  <span className="relative z-10 truncate">
+                    {tr("Gemini (Google)", "Gemini (Google)")}
                   </span>
                 </button>
 
@@ -978,7 +1081,7 @@ export function OnboardingWizard({
                   type="button"
                   data-ripple="true"
                   onClick={() => setAiProviderMode("custom_api")}
-                  className="relative flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium transition-colors"
+                  className="relative flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-[12px] font-medium transition-colors"
                   style={{
                     color:
                       aiProviderMode === "custom_api" ? "var(--purple)" : "var(--text-secondary)",
@@ -995,9 +1098,9 @@ export function OnboardingWizard({
                       }}
                     />
                   )}
-                  <Globe className="relative z-10 h-3.5 w-3.5" />
-                  <span className="relative z-10">
-                    {tr("自定义 API (OpenAI 兼容)", "Custom API (OpenAI-Compatible)")}
+                  <Globe className="relative z-10 h-3.5 w-3.5 shrink-0" />
+                  <span className="relative z-10 truncate">
+                    {tr("自定义 API", "Custom API")}
                   </span>
                 </button>
               </div>
@@ -1059,6 +1162,124 @@ export function OnboardingWizard({
                                 backgroundColor: active ? "var(--accent-soft)" : "var(--bg-surface)",
                                 borderColor: active ? "var(--accent)" : "var(--border-subtle)",
                                 color: active ? "var(--accent)" : "var(--text-secondary)",
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : aiProviderMode === "antigravity_cli" ? (
+                <div className="space-y-3">
+                  <div
+                    className="rounded-xl border p-3.5"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      borderColor: agyStatus?.authenticated
+                        ? "var(--emerald-border)"
+                        : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="text-[12.5px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          Antigravity CLI (agy)
+                        </span>
+                        <Badge
+                          variant={agyStatus?.authenticated ? "emerald" : "amber"}
+                          size="xs"
+                          dot
+                        >
+                          {agyStatus?.authenticated
+                            ? tr("已登录 Google", "Google Signed In")
+                            : agyStatus?.binaryExists
+                              ? tr("未登录", "Not Signed In")
+                              : tr("未安装 agy", "agy Not Found")}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={launchingAgyLogin}
+                          onClick={() => void handleLaunchAgyLogin()}
+                          className="orion-btn-primary px-2.5 py-1 text-[11.5px]"
+                        >
+                          {launchingAgyLogin ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <KeyRound className="h-3 w-3" />
+                          )}
+                          {tr("终端登录 Google", "Sign In with Google")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={checkingAgy}
+                          onClick={() => void handleRefreshAgyStatus()}
+                          className="orion-btn-secondary px-2 py-1 text-[11.5px]"
+                          title={tr("刷新登录态与模型列表", "Refresh status & models")}
+                        >
+                          <RefreshCw className={cn("h-3 w-3", checkingAgy && "animate-spin")} />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {agyStatus?.authSummary ||
+                        tr(
+                          "使用官方 Antigravity CLI 登录个人 Google 账号，无需手填 API Key 即可使用 Gemini 模型；也可切换到「自定义 API」使用 Google Gemini API Key。",
+                          "Sign in via official Antigravity CLI to use Gemini models with your Google account, or switch to Custom API for a Gemini API key.",
+                        )}
+                    </p>
+                  </div>
+
+                  <div
+                    className="grid grid-cols-1 gap-3 rounded-xl border p-3.5 sm:grid-cols-2"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[12px] font-medium"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {tr("默认 Gemini 模型", "Default Gemini Model")}
+                      </label>
+                      <AiModelSelector
+                        variant="field"
+                        provider="antigravity_cli"
+                        allowProviderSwitch={false}
+                        value={agyModel}
+                        onChange={(m) => setAgyModel(m)}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[12px] font-medium"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {tr("默认推理深度 (Reasoning Effort)", "Default Reasoning Effort")}
+                      </label>
+                      <div className="grid grid-cols-4 gap-1">
+                        {EFFORT_ITEMS.map((opt) => {
+                          const active = codexEffort === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setCodexEffort(opt.value)}
+                              className="rounded-lg border py-1.5 text-center text-[11.5px] font-medium transition-colors"
+                              style={{
+                                backgroundColor: active ? "var(--emerald-soft)" : "var(--bg-surface)",
+                                borderColor: active ? "var(--emerald)" : "var(--border-subtle)",
+                                color: active ? "var(--emerald)" : "var(--text-secondary)",
                               }}
                             >
                               {opt.label}

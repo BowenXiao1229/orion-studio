@@ -5,6 +5,7 @@ use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use crate::academic_search::{self, SearchApiCredentials};
+use crate::agy_service::{self, AgyStatus};
 use crate::ai_provider;
 use crate::citation_export;
 use crate::codex_service::{self, CodexExecRequest, CodexRunError};
@@ -394,6 +395,53 @@ pub async fn codex_logout(state: State<'_, AppState>) -> Result<CodexStatus, Str
 }
 
 #[tauri::command]
+pub async fn agy_get_status(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<AgyStatus, String> {
+    agy_service::get_agy_status(&state, force_refresh.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn agy_refresh_models(state: State<'_, AppState>) -> Result<AiModelsResponse, String> {
+    let (status, models) = agy_service::get_agy_status_with_models(&state, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let settings = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        db::load_app_settings(&conn).map_err(|e| e.to_string())?
+    };
+    let mut resp = agy_service::build_agy_model_list(
+        if status.authenticated { &models } else { &[] },
+        &settings.agy_model,
+        &settings.agy_saved_models,
+    );
+    if !status.authenticated {
+        resp.error = Some(status.auth_summary);
+    }
+    Ok(resp)
+}
+
+#[tauri::command]
+pub fn agy_launch_login(
+    state: State<'_, AppState>,
+    binary_path: Option<String>,
+) -> Result<String, String> {
+    let path = match binary_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            db::load_app_settings(&conn)
+                .map(|s| s.agy_path)
+                .unwrap_or_default()
+        }
+    };
+    agy_service::launch_agy_login(Some(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn ai_get_status(state: State<'_, AppState>) -> Result<AiProviderStatus, String> {
     ai_provider::get_unified_ai_status(&state)
         .await
@@ -635,11 +683,14 @@ pub fn codex_get_paper_session(
         messages.push(r.map_err(|e| e.to_string())?);
     }
 
+    let effective_session_model =
+        ai_provider::resolve_effective_model(&settings, Some(model.as_str()));
+
     Ok(ZoteroSessionDetail {
         session_id: Some(session_id),
         zotero_item_key,
         codex_thread_id,
-        model,
+        model: effective_session_model,
         reasoning_effort,
         use_mcp: use_mcp != 0,
         messages,
@@ -947,9 +998,11 @@ pub async fn codex_send_paper_message(
                 timeout_secs: 300,
             };
 
-            let mut res = codex_service::execute_codex_streaming_with_images(
+            let mut res = ai_provider::execute_ai_streaming_with_images(
                 &app_clone,
                 active_runs.clone(),
+                &settings,
+                Some(&effective_provider),
                 req,
                 image_paths.clone(),
             )
@@ -1019,9 +1072,11 @@ pub async fn codex_send_paper_message(
                     output_schema_path: None,
                     timeout_secs: 300,
                 };
-                res = codex_service::execute_codex_streaming_with_images(
+                res = ai_provider::execute_ai_streaming_with_images(
                     &app_clone,
                     active_runs,
+                    &settings,
+                    Some(&effective_provider),
                     retry_req,
                     image_paths,
                 )
@@ -1255,10 +1310,10 @@ pub async fn idea_ai_organize(
                 run_id: run_id_clone.clone(),
                 session_key: session_key_clone.clone(),
                 prompt,
-                binary_path: settings.codex_path,
+                binary_path: settings.codex_path.clone(),
                 work_dir,
                 model: effective_model,
-                reasoning_effort: settings.codex_effort,
+                reasoning_effort: settings.codex_effort.clone(),
                 use_mcp: false,
                 enable_search: false,
                 ephemeral: true,
@@ -1266,7 +1321,14 @@ pub async fn idea_ai_organize(
                 output_schema_path: None,
                 timeout_secs: 300,
             };
-            codex_service::execute_codex_streaming(&app_clone, active_runs, req).await
+            ai_provider::execute_ai_streaming(
+                &app_clone,
+                active_runs,
+                &settings,
+                Some(&effective_provider),
+                req,
+            )
+            .await
         };
 
         match res {
@@ -1345,7 +1407,7 @@ pub async fn codex_quick_prompt(
         .reasoning_effort
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(settings.codex_effort);
+        .unwrap_or_else(|| settings.codex_effort.clone());
     let use_mcp = payload.use_mcp.unwrap_or(false);
     let work_dir = resolve_work_dir(&state);
     let active_runs = state.active_codex_runs.clone();
@@ -1376,7 +1438,7 @@ pub async fn codex_quick_prompt(
                 run_id: run_id_clone.clone(),
                 session_key: session_key_clone.clone(),
                 prompt: payload.prompt,
-                binary_path: settings.codex_path,
+                binary_path: settings.codex_path.clone(),
                 work_dir,
                 model: effective_model,
                 reasoning_effort: effort,
@@ -1387,7 +1449,14 @@ pub async fn codex_quick_prompt(
                 output_schema_path: None,
                 timeout_secs: 300,
             };
-            codex_service::execute_codex_streaming(&app_clone, active_runs, req).await
+            ai_provider::execute_ai_streaming(
+                &app_clone,
+                active_runs,
+                &settings,
+                Some(&effective_provider),
+                req,
+            )
+            .await
         };
 
         match res {
@@ -1489,7 +1558,7 @@ pub async fn scholar_translate_abstract(
             run_id: run_id.clone(),
             session_key: session_key.clone(),
             prompt,
-            binary_path: settings.codex_path,
+            binary_path: settings.codex_path.clone(),
             work_dir: resolve_work_dir(&state),
             model: effective_model.clone(),
             reasoning_effort: "low".to_string(),
@@ -1500,9 +1569,15 @@ pub async fn scholar_translate_abstract(
             output_schema_path: None,
             timeout_secs: 90,
         };
-        codex_service::execute_codex_streaming(&app, state.active_codex_runs.clone(), req)
-            .await
-            .map_err(|err| err.to_error_payload(&run_id, &session_key).message)?
+        ai_provider::execute_ai_once(
+            &app,
+            state.active_codex_runs.clone(),
+            &settings,
+            Some(&effective_provider),
+            req,
+        )
+        .await
+        .map_err(|err| err.to_error_payload(&run_id, &session_key).message)?
     };
 
     let abstract_zh = clean_translated_abstract(&outcome.final_text);

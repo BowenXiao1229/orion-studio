@@ -289,11 +289,29 @@ function detectRetractedPaper(paper: ScholarPaper, extra?: PreviewPaperMeta | nu
   return title.includes("retracted:") || title.includes("[retracted]") || venue.includes("retracted");
 }
 
-export function ScholarsPage({ onNavigate }: PageProps) {
+function getTodayUtcStartMs(): number {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+}
+
+async function fetchPapersWithAllUnread(): Promise<ScholarPaper[]> {
+  const [recentList, unreadList] = await Promise.all([
+    scholarListPapers({ limit: 500 }),
+    scholarListPapers({ unreadOnly: true, limit: 500 }),
+  ]);
+  if (unreadList.length === 0) return recentList;
+  const seen = new Set(recentList.map((p) => p.id));
+  const extraUnread = unreadList.filter((p) => !seen.has(p.id));
+  return extraUnread.length > 0 ? [...recentList, ...extraUnread] : recentList;
+}
+
+export function ScholarsPage({ onNavigate, navContext }: PageProps) {
   const theme = useOrionTheme();
   const toast = useToast();
   const { isEn, tr, fmtDate, fmtDateTime, fmtRelative } = useI18n();
-  const [subTab, setSubTab] = useState<ScholarSubTab>("overview");
+  const [subTab, setSubTab] = useState<ScholarSubTab>(
+    navContext?.scholarsUnreadOnly ? "papers" : "overview",
+  );
 
   // Core data state
   const [scholars, setScholars] = useState<Scholar[]>([]);
@@ -312,13 +330,13 @@ export function ScholarsPage({ onNavigate }: PageProps) {
   // Sync OpenAlex state
   const [syncingOpenAlex, setSyncingOpenAlex] = useState(false);
 
-  // Filters
-  const [timeWindow, setTimeWindow] = useState<TimeWindowKey>("1y");
+  // Filters (default to "all" so older unread papers never silently vanish from list / select-all)
+  const [timeWindow, setTimeWindow] = useState<TimeWindowKey>("all");
   const [selectedScholarId, setSelectedScholarId] = useState<string | null>(null);
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
   const [relevantOnly, setRelevantOnly] = useState(false);
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(Boolean(navContext?.scholarsUnreadOnly));
   const [starredOnly, setStarredOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -405,7 +423,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     try {
       const [sList, pList, tList, rList] = await Promise.all([
         scholarList(),
-        scholarListPapers({ limit: 500 }),
+        fetchPapersWithAllUnread(),
         topicList(),
         patrolListRuns(30),
       ]);
@@ -420,16 +438,32 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     }
   }, []);
 
+  useEffect(() => {
+    if (!navContext?.scholarsUnreadOnly) return;
+    setSubTab("papers");
+    setTimeWindow("all");
+    setSelectedScholarId(null);
+    setSelectedTopic(null);
+    setSelectedMonthKey(null);
+    setRelevantOnly(false);
+    setStarredOnly(false);
+    setSearchQuery("");
+    setUnreadOnly(true);
+  }, [navContext]);
+
   const loadDefaultModel = useCallback(async () => {
     if (!isTauriRuntime()) return;
     const [aiRes, setRes] = await Promise.allSettled([aiGetStatus(), settingsGetAll()]);
-    if (aiRes.status === "fulfilled") {
-      setTranslateModel(aiRes.value.activeModel?.trim() || "");
+    if (aiRes.status === "fulfilled" && aiRes.value.activeModel?.trim()) {
+      setTranslateModel(aiRes.value.activeModel.trim());
     } else if (setRes.status === "fulfilled") {
+      const mode = setRes.value.aiProviderMode;
       const m =
-        setRes.value.aiProviderMode === "custom_api"
+        mode === "custom_api"
           ? setRes.value.customApiModel
-          : setRes.value.codexModel;
+          : mode === "antigravity_cli"
+            ? setRes.value.agyModel
+            : setRes.value.codexModel;
       setTranslateModel(m?.trim() || "");
     }
   }, []);
@@ -514,7 +548,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     void scholarEnrichJournalMetrics({ paperIds: uncachedIds })
       .then((report) => {
         if (!cancelled && report.matchedRemote > 0) {
-          return scholarListPapers({ limit: 500 }).then((refreshed) => {
+          return fetchPapersWithAllUnread().then((refreshed) => {
             if (!cancelled) setPapers(refreshed);
           });
         }
@@ -530,10 +564,10 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
   // KPI Metrics (Ref 1)
   const kpi = useMemo(() => {
-    const now = Date.now();
-    const day30 = now - 30 * 86_400_000;
-    const day90 = now - 90 * 86_400_000;
-    const day365 = now - 365 * 86_400_000;
+    const todayStart = getTodayUtcStartMs();
+    const day30 = todayStart - 30 * 86_400_000;
+    const day90 = todayStart - 90 * 86_400_000;
+    const day365 = todayStart - 365 * 86_400_000;
 
     let count30 = 0;
     let count90 = 0;
@@ -644,14 +678,14 @@ export function ScholarsPage({ onNavigate }: PageProps) {
 
   // Filtered papers (shared across Analytics & Paper Cards Grid)
   const filteredPapers = useMemo(() => {
-    const now = Date.now();
+    const todayStart = getTodayUtcStartMs();
     const cutoff =
       timeWindow === "30d"
-        ? now - 30 * 86_400_000
+        ? todayStart - 30 * 86_400_000
         : timeWindow === "90d"
-          ? now - 90 * 86_400_000
+          ? todayStart - 90 * 86_400_000
           : timeWindow === "1y"
-            ? now - 365 * 86_400_000
+            ? todayStart - 365 * 86_400_000
             : 0;
     const q = searchQuery.trim().toLowerCase();
 
@@ -773,6 +807,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     () => filteredPapers.filter((p) => !p.isRead).map((p) => p.id),
     [filteredPapers],
   );
+  const hiddenUnreadCount = Math.max(0, kpi.unreadTotal - unreadFilteredIds.length);
+  const selectedScholarName = useMemo(
+    () => (selectedScholarId ? scholars.find((s) => s.id === selectedScholarId)?.name ?? null : null),
+    [scholars, selectedScholarId],
+  );
 
   function handleSelectAllFiltered() {
     if (allFilteredSelected) {
@@ -796,6 +835,102 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     lastSelectedPaperIdRef.current = null;
   }
 
+  function handleShowAllUnread() {
+    setTimeWindow("all");
+    setSelectedScholarId(null);
+    setSelectedTopic(null);
+    setSelectedMonthKey(null);
+    setRelevantOnly(false);
+    setStarredOnly(false);
+    setSearchQuery("");
+    setUnreadOnly(true);
+  }
+
+  function handleResetAllFilters() {
+    setTimeWindow("all");
+    setSelectedScholarId(null);
+    setSelectedTopic(null);
+    setSelectedMonthKey(null);
+    setRelevantOnly(false);
+    setUnreadOnly(false);
+    setStarredOnly(false);
+    setSearchQuery("");
+  }
+
+  function handleToggleUnreadOnly(next: boolean) {
+    setUnreadOnly(next);
+    if (
+      next &&
+      unreadFilteredIds.length === 0 &&
+      kpi.unreadTotal > 0 &&
+      timeWindow !== "all" &&
+      !selectedScholarId &&
+      !selectedTopic &&
+      !selectedMonthKey &&
+      !relevantOnly &&
+      !starredOnly &&
+      !searchQuery.trim()
+    ) {
+      setTimeWindow("all");
+      toast.info(
+        tr(
+          "已切换为「全部时间」以显示所有未读论文",
+          "Switched time window to All to show all unread papers",
+        ),
+      );
+    }
+  }
+
+  async function handleMarkAllUnreadRead() {
+    if (batchUpdating) return;
+    setBatchUpdating(true);
+    try {
+      let totalUpdated = 0;
+      const markedIds = new Set<string>();
+      // Query SQLite directly for unread rows in batches so every unread paper is cleared
+      // regardless of active UI filters, time window, or the 500-paper list fetch cap.
+      for (let round = 0; round < 20; round += 1) {
+        const unreadBatch = await scholarListPapers({ unreadOnly: true, limit: 500 });
+        if (unreadBatch.length === 0) break;
+        const batchIds = unreadBatch.map((p) => p.id);
+        const updated = await scholarBatchUpdatePaperFlags({
+          ids: batchIds,
+          isRead: true,
+        });
+        totalUpdated += updated;
+        for (const id of batchIds) markedIds.add(id);
+        if (unreadBatch.length < 500 || updated === 0) break;
+      }
+
+      if (markedIds.size > 0 || kpi.unreadTotal > 0) {
+        setPapers((prev) =>
+          prev.map((p) => (markedIds.has(p.id) || !p.isRead ? { ...p, isRead: true } : p)),
+        );
+        setPreviewPaper((curr) =>
+          curr && (markedIds.has(curr.id) || !curr.isRead) ? { ...curr, isRead: true } : curr,
+        );
+        window.dispatchEvent(new Event("orion:papers-updated"));
+      }
+      handleClearSelection();
+      if (totalUpdated > 0) {
+        toast.success(
+          tr("已将全部 {n} 篇未读论文标为已读", "Marked all {n} unread papers as read", {
+            n: totalUpdated,
+          }),
+        );
+      } else {
+        toast.info(tr("当前已无未读论文", "No unread papers remaining"));
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : String(err),
+        tr("全部标为已读失败", "Failed to mark all as read"),
+      );
+    } finally {
+      setBatchUpdating(false);
+    }
+  }
+
   async function handleBatchUpdateFlags(opts: { isRead?: boolean; isStarred?: boolean }) {
     const ids = Array.from(selectedPaperIds);
     if (ids.length === 0) return;
@@ -807,6 +942,10 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         isStarred: opts.isStarred,
       });
       const idSet = new Set(ids);
+      const remainingUnread =
+        opts.isRead === true
+          ? papers.filter((p) => !idSet.has(p.id) && !p.isRead).length
+          : 0;
       setPapers((prev) =>
         prev.map((p) => {
           if (!idSet.has(p.id)) return p;
@@ -825,9 +964,22 @@ export function ScholarsPage({ onNavigate }: PageProps) {
           isStarred: opts.isStarred !== undefined ? opts.isStarred : curr.isStarred,
         };
       });
+      if (opts.isRead !== undefined) {
+        window.dispatchEvent(new Event("orion:papers-updated"));
+      }
       handleClearSelection();
       if (opts.isRead === true) {
-        toast.success(tr("已标为已读 ({n} 篇)", "Marked {n} as read", { n: updated }));
+        if (remainingUnread > 0) {
+          toast.info(
+            tr(
+              "已标为已读 ({n} 篇)；另有 {rem} 篇未读在当前筛选范围外",
+              "Marked {n} as read; {rem} more unread outside current filters",
+              { n: updated, rem: remainingUnread },
+            ),
+          );
+        } else {
+          toast.success(tr("已标为已读 ({n} 篇)", "Marked {n} as read", { n: updated }));
+        }
       } else if (opts.isRead === false) {
         toast.success(tr("已标为未读 ({n} 篇)", "Marked {n} as unread", { n: updated }));
       } else if (opts.isStarred === true) {
@@ -994,6 +1146,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         whyRead: captureWhy.trim() || undefined,
       });
       setPapers((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      window.dispatchEvent(new Event("orion:papers-updated"));
       setCaptureInput("");
       setCaptureWhy("");
       showToast(
@@ -1014,6 +1167,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
     try {
       const run = await scholarSyncOpenAlex({ daysBack: 365 });
       await loadAll();
+      window.dispatchEvent(new Event("orion:papers-updated"));
       showToast(
         tr(
           "同步完成（PubMed + OpenAlex）：检查 {scholars} 位学者，新增 {papers} 篇论文",
@@ -1049,6 +1203,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
       });
       setPapers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       setPreviewPaper((curr) => (curr?.id === updated.id ? updated : curr));
+      window.dispatchEvent(new Event("orion:papers-updated"));
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -1236,6 +1391,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
         }),
       });
       setPapers((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      window.dispatchEvent(new Event("orion:papers-updated"));
       toast.success(
         tr("已收录到论文清单：「{title}」", "Captured to paper list: \"{title}\"", {
           title: created.title.slice(0, 28),
@@ -1562,7 +1718,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   type="button"
                   data-ripple="true"
                   onClick={() => {
-                    setTimeWindow("30d");
+                    setTimeWindow((prev) => (prev === "30d" && !relevantOnly ? "all" : "30d"));
                     setRelevantOnly(false);
                   }}
                   className={`orion-card-hover flex h-full w-full flex-col rounded-xl border p-4 text-left ${
@@ -1580,11 +1736,11 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   <span className="mt-1.5 text-[11px] text-[var(--text-muted)]">
                     {isEn ? (
                       <>
-                        <AnimatedNumber value={kpi.unreadTotal} /> unread
+                        <AnimatedNumber value={kpi.unreadTotal} /> unread total
                       </>
                     ) : (
                       <>
-                        未读 <AnimatedNumber value={kpi.unreadTotal} /> 篇
+                        全库未读 <AnimatedNumber value={kpi.unreadTotal} /> 篇
                       </>
                     )}
                   </span>
@@ -1597,7 +1753,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   type="button"
                   data-ripple="true"
                   onClick={() => {
-                    setTimeWindow("90d");
+                    setTimeWindow((prev) => (prev === "90d" && !relevantOnly ? "all" : "90d"));
                     setRelevantOnly(false);
                   }}
                   className={`orion-card-hover flex h-full w-full flex-col rounded-xl border p-4 text-left ${
@@ -1625,7 +1781,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                   type="button"
                   data-ripple="true"
                   onClick={() => {
-                    setTimeWindow("1y");
+                    setTimeWindow((prev) => (prev === "1y" && !relevantOnly ? "all" : "1y"));
                     setRelevantOnly(false);
                   }}
                   className={`orion-card-hover flex h-full w-full flex-col rounded-xl border p-4 text-left ${
@@ -1979,7 +2135,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 searchQuery={searchQuery}
                 onSearchQueryChange={setSearchQuery}
                 unreadOnly={unreadOnly}
-                onUnreadOnlyChange={setUnreadOnly}
+                onUnreadOnlyChange={handleToggleUnreadOnly}
                 starredOnly={starredOnly}
                 onStarredOnlyChange={setStarredOnly}
                 onPreview={openTrackedPreview}
@@ -2002,6 +2158,19 @@ export function ScholarsPage({ onNavigate }: PageProps) {
                 onSelectUnread={handleSelectUnreadFiltered}
                 allSelected={allFilteredSelected}
                 unreadFilteredCount={unreadFilteredIds.length}
+                totalUnreadCount={kpi.unreadTotal}
+                hiddenUnreadCount={hiddenUnreadCount}
+                batchUpdating={batchUpdating}
+                onMarkAllUnreadRead={() => void handleMarkAllUnreadRead()}
+                onShowAllUnread={handleShowAllUnread}
+                timeWindow={timeWindow}
+                onTimeWindowChange={setTimeWindow}
+                showTimeWindowControl={false}
+                selectedScholarName={selectedScholarName}
+                selectedTopic={selectedTopic}
+                selectedMonthKey={selectedMonthKey}
+                relevantOnly={relevantOnly}
+                onResetFilters={handleResetAllFilters}
                 scholarAvatarById={scholarAvatarLookup.byId}
                 scholarAvatarByName={scholarAvatarLookup.byName}
                 avatarBustMap={avatarBustMap}
@@ -2038,7 +2207,7 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               searchQuery={searchQuery}
               onSearchQueryChange={setSearchQuery}
               unreadOnly={unreadOnly}
-              onUnreadOnlyChange={setUnreadOnly}
+              onUnreadOnlyChange={handleToggleUnreadOnly}
               starredOnly={starredOnly}
               onStarredOnlyChange={setStarredOnly}
               onPreview={openTrackedPreview}
@@ -2061,6 +2230,19 @@ export function ScholarsPage({ onNavigate }: PageProps) {
               onSelectUnread={handleSelectUnreadFiltered}
               allSelected={allFilteredSelected}
               unreadFilteredCount={unreadFilteredIds.length}
+              totalUnreadCount={kpi.unreadTotal}
+              hiddenUnreadCount={hiddenUnreadCount}
+              batchUpdating={batchUpdating}
+              onMarkAllUnreadRead={() => void handleMarkAllUnreadRead()}
+              onShowAllUnread={handleShowAllUnread}
+              timeWindow={timeWindow}
+              onTimeWindowChange={setTimeWindow}
+              showTimeWindowControl
+              selectedScholarName={selectedScholarName}
+              selectedTopic={selectedTopic}
+              selectedMonthKey={selectedMonthKey}
+              relevantOnly={relevantOnly}
+              onResetFilters={handleResetAllFilters}
               scholarAvatarById={scholarAvatarLookup.byId}
               scholarAvatarByName={scholarAvatarLookup.byName}
               avatarBustMap={avatarBustMap}
@@ -3226,6 +3408,19 @@ interface PaperListSectionProps {
   onSelectUnread: () => void;
   allSelected: boolean;
   unreadFilteredCount: number;
+  totalUnreadCount: number;
+  hiddenUnreadCount: number;
+  batchUpdating: boolean;
+  onMarkAllUnreadRead: () => void;
+  onShowAllUnread: () => void;
+  timeWindow: TimeWindowKey;
+  onTimeWindowChange: (w: TimeWindowKey) => void;
+  showTimeWindowControl: boolean;
+  selectedScholarName: string | null;
+  selectedTopic: string | null;
+  selectedMonthKey: string | null;
+  relevantOnly: boolean;
+  onResetFilters: () => void;
   scholarAvatarById: Map<string, string>;
   scholarAvatarByName: Map<string, string>;
   avatarBustMap: Record<string, number>;
@@ -3253,6 +3448,19 @@ function PaperListSection({
   onSelectUnread,
   allSelected,
   unreadFilteredCount,
+  totalUnreadCount,
+  hiddenUnreadCount,
+  batchUpdating,
+  onMarkAllUnreadRead,
+  onShowAllUnread,
+  timeWindow,
+  onTimeWindowChange,
+  showTimeWindowControl,
+  selectedScholarName,
+  selectedTopic,
+  selectedMonthKey,
+  relevantOnly,
+  onResetFilters,
   scholarAvatarById,
   scholarAvatarByName,
   avatarBustMap,
@@ -3260,14 +3468,23 @@ function PaperListSection({
   const { isEn, tr } = useI18n();
   const [visibleLimit, setVisibleLimit] = useState(24);
   const visiblePapers = papers.slice(0, visibleLimit);
-  const unreadCount = useMemo(() => papers.filter((p) => !p.isRead).length, [papers]);
   const starredCount = useMemo(() => papers.filter((p) => p.isStarred).length, [papers]);
   const activeSelectUi = selectionMode || selectedIds.size > 0;
+  const hasSecondaryFilters = Boolean(
+    timeWindow !== "all" ||
+      selectedScholarName ||
+      selectedTopic ||
+      selectedMonthKey ||
+      relevantOnly ||
+      unreadOnly ||
+      starredOnly ||
+      searchQuery.trim(),
+  );
 
   return (
     <section className="space-y-3.5 pb-12">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
             {tr("论文卡片", "Papers")}
           </h2>
@@ -3275,6 +3492,66 @@ function PaperListSection({
             <AnimatedNumber value={papers.length} />
             {!isEn && " 篇"}
           </span>
+          {showTimeWindowControl && (
+            <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11.5px]">
+              {(
+                [
+                  { key: "30d", label: tr("30 天", "30d") },
+                  { key: "90d", label: tr("90 天", "90d") },
+                  { key: "1y", label: tr("1 年", "1y") },
+                  { key: "all", label: tr("全部", "All") },
+                ] as const
+              ).map((item) => {
+                const active = timeWindow === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => onTimeWindowChange(item.key)}
+                    className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {showTimeWindowControl &&
+            (selectedScholarName || selectedTopic || selectedMonthKey || relevantOnly) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {selectedScholarName && (
+                  <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]">
+                    {selectedScholarName}
+                  </span>
+                )}
+                {selectedTopic && (
+                  <span className="rounded-md border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2 py-0.5 text-[var(--accent)]">
+                    {selectedTopic}
+                  </span>
+                )}
+                {selectedMonthKey && (
+                  <span className="rounded-md border border-orange-500/35 bg-orange-500/10 px-2 py-0.5 text-[var(--amber,#f97316)]">
+                    {selectedMonthKey}
+                  </span>
+                )}
+                {relevantOnly && (
+                  <span className="rounded-md border border-orange-500/35 bg-orange-500/10 px-2 py-0.5 text-[var(--amber,#f97316)]">
+                    {tr("触及我的课题", "Topic Hits")}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={onResetFilters}
+                  className="text-[var(--accent)] hover:underline"
+                >
+                  {tr("清除筛选", "Reset")}
+                </button>
+              </div>
+            )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -3300,9 +3577,30 @@ function PaperListSection({
           >
             {tr("仅未读", "Unread")}
             <span className="tabular-nums opacity-75">
-              (<AnimatedNumber value={unreadCount} />)
+              (<AnimatedNumber value={totalUnreadCount} />)
             </span>
           </button>
+          {totalUnreadCount > 0 && (
+            <button
+              type="button"
+              data-ripple="true"
+              disabled={batchUpdating}
+              onClick={onMarkAllUnreadRead}
+              title={tr(
+                "将全部 {n} 篇未读论文（含当前筛选范围外）一键标为已读",
+                "Mark all {n} unread papers (including outside current filters) as read",
+                { n: totalUnreadCount },
+              )}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-medium text-[var(--emerald,#10b981)] tabular-nums transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              {batchUpdating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              {tr("全部已读 ({n})", "Mark All Read ({n})", { n: totalUnreadCount })}
+            </button>
+          )}
           <button
             type="button"
             data-ripple="true"
@@ -3361,9 +3659,50 @@ function PaperListSection({
         </div>
       </div>
 
+      {hiddenUnreadCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-[var(--amber,#f59e0b)]">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {tr(
+                "另有 {hidden} 篇未读论文被当前筛选条件隐藏（全库共 {total} 篇未读）",
+                "{hidden} more unread paper(s) hidden by current filters ({total} unread total)",
+                { hidden: hiddenUnreadCount, total: totalUnreadCount },
+              )}
+            </span>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onShowAllUnread}
+              className="rounded-md border border-amber-500/40 bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+            >
+              {tr("查看全部未读", "Show All Unread")}
+            </button>
+            <button
+              type="button"
+              disabled={batchUpdating}
+              onClick={onMarkAllUnreadRead}
+              className="rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {tr("全部标为已读", "Mark All Read")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {papers.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
-          {tr("当前筛选条件下暂无论文", "No papers match the current filters")}
+        <div className="space-y-2.5 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
+          <div>{tr("当前筛选条件下暂无论文", "No papers match the current filters")}</div>
+          {hasSecondaryFilters && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+            >
+              {tr("重置全部筛选", "Reset All Filters")}
+            </button>
+          )}
         </div>
       ) : (
         <>

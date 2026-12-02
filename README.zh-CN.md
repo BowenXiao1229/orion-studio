@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.7-2f75c3.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
+[![Release](https://img.shields.io/badge/release-v1.5.8-2f75c3.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.8)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.8)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -23,7 +23,7 @@
 ![学者追踪与论文清单](docs/screenshots/scholars.png)
 
 - **期刊分区与影响因子**：内置离线期刊指标字典（覆盖 22,462 本期刊的中科院 2025 分区 / Top 标识与 JCR 2024 影响因子、NLM/PubMed 期刊缩写映射），并结合 SQLite 缓存与 OpenAlex 兜底，预印本不展示虚假指标。
-- **学者头像与批量整理**：支持自然语言描述检索学者（自动拆解机构、方向与中英文姓名查询 PubMed / Europe PMC / OpenAlex），头像解析内置严格身份校验与首字母兜底；论文卡片支持多选、`Shift` 范围选择及批量已读/星标。
+- **严格学者核验、官网 AI 头像与精准未读管理**：支持自然语言描述检索学者（自动拆解机构、方向与中英文姓名查询 PubMed / Europe PMC / OpenAlex），内置严格作者姓名、ORCID 与机构核验以拦截同名误归入，并自动过滤 Figshare / Zenodo 等非论文数据集与代码条目；头像补全支持学校/医院官网双路径检索（直搜 + AI 辅助定位）与安全尺寸校验；论文清单支持全库准确未读计数、`Shift` 范围选择、筛选外未读提醒与一键「全部已读」。
 - **免登录多源检索与 OA PDF**：内置 PubMed、Europe PMC、OpenAlex、CrossRef、arXiv、bioRxiv、medRxiv、Semantic Scholar 8 个公开数据源并发检索与去重，支持 OA PDF 解析校验下载及 BibTeX / RIS / EndNote / APA / Nature / IEEE / Vancouver 引用导出。
 
 ### 实验中心：今日实验与 SOP
@@ -56,9 +56,9 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.5.7)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7) 下载最新 Windows 安装包：
+前往 [GitHub Releases (v1.5.8)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.8) 下载最新 Windows 安装包：
 
-- `Orion Studio_1.5.7_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
+- `Orion Studio_1.5.8_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ## 配置说明
@@ -66,9 +66,10 @@
 - **单实例保护与 GitHub 更新检测**：重复启动 Orion Studio 会直接唤起已有窗口，不再产生重复进程或系统托盘图标；开源版内置 GitHub Releases 自动更新检测（也可在顶栏菜单手动触发「检查更新」），检测到新版本后会在顶栏状态栏显示更新按钮与发行说明。
 - **界面语言**：首次启动自动根据操作系统语言选择简体中文或 English，支持在「设置」与系统托盘菜单中即时无刷新切换（跟随系统 / 简体中文 / English）。
 - **Zotero 数据目录**：首次启动会自动解析 Zotero 配置目录中的 `prefs.js` 定位本地库；如需自定义目录或启用 Web API v3，可在「设置」页面修改。
-- **AI 引擎（可选，双模式）**：
-  - **自定义 OpenAI 兼容 API**：支持 OpenAI、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。
+- **AI 引擎（可选，三模式）**：
+  - **自定义 OpenAI 兼容 API**：支持 OpenAI、Google Gemini（AI Studio）、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。
   - **Codex CLI**：如本机已安装 `@openai/codex`，可在应用内通过浏览器 OAuth、设备码或 API Key 登录使用。
+  - **Antigravity CLI（Google 登录 · Gemini）**：如本机已安装官方 `agy` CLI，可通过 `agy acp --login` 使用 Google 账号登录并直接调用 Gemini 模型，无需手动配置 API Key。
 
 不配置 AI 也可正常使用 Zotero 阅读/高亮回写、学者列表管理、8 源公开文献检索、期刊分区/IF 展示、实验中心、实验记账与灵感库。
 

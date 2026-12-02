@@ -1,4 +1,5 @@
 pub mod academic_search;
+pub mod agy_service;
 pub mod ai_provider;
 pub mod autostart;
 pub mod citation_export;
@@ -132,12 +133,15 @@ pub fn run() {
             zotero_commands::zotero_create_note,
             zotero_commands::zotero_list_pending_writes,
             zotero_commands::zotero_flush_pending_writes,
-            // Dual AI Provider, In-App Codex Login/Logout & Model Discovery (9)
+            // Multi AI Provider, In-App Codex Login/Logout, Antigravity (Gemini) CLI & Model Discovery (12)
             codex_commands::codex_get_status,
             codex_commands::codex_login_start,
             codex_commands::codex_login_cancel,
             codex_commands::codex_login_with_api_key,
             codex_commands::codex_logout,
+            codex_commands::agy_get_status,
+            codex_commands::agy_refresh_models,
+            codex_commands::agy_launch_login,
             codex_commands::ai_get_status,
             codex_commands::ai_list_models,
             codex_commands::codex_list_models,

@@ -844,6 +844,18 @@ fn parse_openalex_work_hit(w: &Value) -> Option<AcademicPaperHit> {
     })
 }
 
+pub fn parse_openalex_json(body: &Value) -> Vec<AcademicPaperHit> {
+    body.get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|w| !openalex::is_excluded_non_paper_work(w))
+                .filter_map(parse_openalex_work_hit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 async fn search_openalex(
     query: &str,
     limit: u32,
@@ -852,17 +864,19 @@ async fn search_openalex(
 ) -> Result<Vec<AcademicPaperHit>> {
     check_and_pace_source("openalex", Duration::from_millis(120)).await?;
     let client = build_search_client(12, creds.mailto.as_deref())?;
-    let mut url = format!(
-        "https://api.openalex.org/works?search={}&per-page={}&sort=relevance_score:desc",
-        urlencoding::encode(query.trim()),
-        limit.clamp(1, 25)
-    );
+    let mut filters = vec![
+        "is_paratext:false".to_string(),
+        "type:article|review|preprint|book-chapter|book|letter".to_string(),
+    ];
     if let Some(fd) = from_date.map(str::trim).filter(|s| s.len() >= 4) {
-        url.push_str(&format!(
-            "&filter=from_publication_date:{}",
-            urlencoding::encode(fd)
-        ));
+        filters.push(format!("from_publication_date:{}", urlencoding::encode(fd)));
     }
+    let mut url = format!(
+        "https://api.openalex.org/works?search={}&per-page={}&sort=relevance_score:desc&filter={}",
+        urlencoding::encode(query.trim()),
+        limit.clamp(1, 25),
+        filters.join(",")
+    );
     if let Some(ref email) = creds.mailto {
         url.push_str(&format!("&mailto={}", urlencoding::encode(email)));
     }
@@ -889,13 +903,7 @@ async fn search_openalex(
         return Err(anyhow!("OpenAlex HTTP {}", resp.status().as_u16()));
     }
     let body: Value = resp.json().await?;
-    let results = body
-        .get("results")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    Ok(results.iter().filter_map(parse_openalex_work_hit).collect())
+    Ok(parse_openalex_json(&body))
 }
 
 // ============================================================
@@ -1056,7 +1064,23 @@ pub fn parse_crossref_json(val: &Value) -> Vec<AcademicPaperHit> {
         .cloned()
         .unwrap_or_default();
 
-    items.iter().filter_map(parse_crossref_item).collect()
+    items
+        .iter()
+        .filter(|item| {
+            let cr_type = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            !matches!(
+                cr_type.as_str(),
+                "dataset" | "software" | "component" | "peer-review" | "grant" | "standard" | "other"
+            )
+        })
+        .filter_map(parse_crossref_item)
+        .filter(|hit| !openalex::is_excluded_data_or_code_repository(&hit.venue, &hit.doi, &hit.url))
+        .collect()
 }
 
 async fn search_crossref(
@@ -2709,5 +2733,62 @@ mod tests {
             Some("citations"),
         );
         assert_eq!(ranked[0].external_id, "doi:10.1/rel");
+    }
+
+    #[test]
+    fn test_parse_openalex_and_crossref_filter_figshare_and_datasets() {
+        let oa_body = json!({
+            "results": [
+                {
+                    "id": "https://openalex.org/W7200000001",
+                    "display_name": "Codes of PV-Refined framework",
+                    "type": "software",
+                    "doi": "https://doi.org/10.6084/m9.figshare.32681988",
+                    "primary_location": { "source": { "display_name": "Figshare", "type": "repository" } },
+                    "authorships": [{ "author": { "display_name": "Xinyi Chen" } }]
+                },
+                {
+                    "id": "https://openalex.org/W7000001",
+                    "display_name": "Foundation models for single-cell biology",
+                    "type": "article",
+                    "publication_year": 2026,
+                    "doi": "https://doi.org/10.1038/s41592-026-00001-1",
+                    "primary_location": { "source": { "display_name": "Nature Methods" } },
+                    "authorships": [{ "author": { "display_name": "Xin Chen" } }]
+                }
+            ]
+        });
+        let oa_hits = parse_openalex_json(&oa_body);
+        assert_eq!(oa_hits.len(), 1);
+        assert_eq!(oa_hits[0].external_id, "W7000001");
+
+        let cr_body = json!({
+            "message": {
+                "items": [
+                    {
+                        "type": "dataset",
+                        "DOI": "10.5281/zenodo.999999",
+                        "title": ["Raw sequencing count matrix"],
+                        "container-title": ["Zenodo"]
+                    },
+                    {
+                        "type": "journal-article",
+                        "DOI": "10.6084/m9.figshare.123456",
+                        "title": ["Supplementary code package"],
+                        "container-title": ["Figshare"]
+                    },
+                    {
+                        "type": "journal-article",
+                        "DOI": "10.1038/s41586-026-00002-2",
+                        "title": ["Spatial proteomics across human tissues"],
+                        "container-title": ["Nature"],
+                        "author": [{ "given": "Xin", "family": "Chen" }]
+                    }
+                ]
+            }
+        });
+        let cr_hits = parse_crossref_json(&cr_body);
+        assert_eq!(cr_hits.len(), 1);
+        assert_eq!(cr_hits[0].doi, "10.1038/s41586-026-00002-2");
     }
 }

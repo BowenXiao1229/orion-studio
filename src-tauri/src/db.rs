@@ -34,6 +34,26 @@ pub fn normalize_contrast_pref(raw: &str) -> &'static str {
     }
 }
 
+fn default_ai_provider_mode() -> String {
+    "codex_cli".to_string()
+}
+
+pub fn normalize_ai_provider_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "custom_api" => "custom_api",
+        "antigravity_cli" | "agy" | "gemini" | "gemini_agy" => "antigravity_cli",
+        _ => "codex_cli",
+    }
+}
+
+fn default_agy_path() -> String {
+    crate::agy_service::detect_default_agy_path()
+}
+
+fn default_agy_model() -> String {
+    crate::agy_service::DEFAULT_AGY_MODEL.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -60,8 +80,15 @@ pub struct AppSettings {
     pub ncbi_api_key_set: bool,
     pub semantic_scholar_api_key_set: bool,
     pub openalex_api_key_set: bool,
-    // Dual AI Provider (Codex CLI vs Custom OpenAI-Compatible API)
-    pub ai_provider_mode: String, // "codex_cli" | "custom_api"
+    // Tri-Engine AI Provider (Codex CLI vs Antigravity CLI vs Custom OpenAI-Compatible API)
+    #[serde(default = "default_ai_provider_mode")]
+    pub ai_provider_mode: String, // "codex_cli" | "antigravity_cli" | "custom_api"
+    #[serde(default = "default_agy_path")]
+    pub agy_path: String,
+    #[serde(default = "default_agy_model")]
+    pub agy_model: String,
+    #[serde(default)]
+    pub agy_saved_models: Vec<String>,
     pub custom_api_base_url: String,
     pub custom_api_key_set: bool,
     pub custom_api_model: String,
@@ -391,17 +418,12 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     let keywords_raw = get("research_topics_keywords", DEFAULT_RESEARCH_KEYWORDS_JSON);
     let research_topics_keywords = parse_string_list_setting(&keywords_raw);
     let codex_saved_models = parse_string_list_setting(&get("codex_saved_models_json", "[]"));
+    let agy_saved_models = parse_string_list_setting(&get("agy_saved_models_json", "[]"));
     let custom_api_saved_models =
         parse_string_list_setting(&get("custom_api_saved_models_json", "[]"));
     let nav_order = parse_string_list_setting(&get("nav_order", "[]"));
-    let ai_provider_mode = match get("ai_provider_mode", "codex_cli")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "custom_api" => "custom_api".to_string(),
-        _ => "codex_cli".to_string(),
-    };
+    let ai_provider_mode =
+        normalize_ai_provider_mode(&get("ai_provider_mode", "codex_cli")).to_string();
 
     Ok(AppSettings {
         theme: get("theme", "dark"),
@@ -425,6 +447,16 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
         semantic_scholar_api_key_set: is_secret_set("semantic_scholar_api_key"),
         openalex_api_key_set: is_secret_set("openalex_api_key"),
         ai_provider_mode,
+        agy_path: get("agy_path", &default_agy_path()),
+        agy_model: {
+            let m = get("agy_model", crate::agy_service::DEFAULT_AGY_MODEL);
+            if m.trim().is_empty() {
+                crate::agy_service::DEFAULT_AGY_MODEL.to_string()
+            } else {
+                m
+            }
+        },
+        agy_saved_models,
         custom_api_base_url: get("custom_api_base_url", ""),
         custom_api_key_set: is_secret_set("custom_api_key"),
         custom_api_model: get("custom_api_model", ""),
@@ -442,8 +474,9 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
     let zotero_dir = detect_default_zotero_dir();
     let codex_path = detect_default_codex_path();
     let codex_model = detect_default_codex_model();
+    let agy_path = default_agy_path();
 
-    let defaults: [(&str, &str); 28] = [
+    let defaults: [(&str, &str); 32] = [
         ("theme", "dark"),
         ("zotero_dir", &zotero_dir),
         ("codex_path", &codex_path),
@@ -465,6 +498,10 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         ("semantic_scholar_api_key", ""),
         ("openalex_api_key", ""),
         ("ai_provider_mode", "codex_cli"),
+        ("agy_path", &agy_path),
+        ("agy_model", crate::agy_service::DEFAULT_AGY_MODEL),
+        ("agy_saved_models_json", "[]"),
+        ("agy_cached_models_json", "[]"),
         ("custom_api_base_url", ""),
         ("custom_api_key", ""),
         ("custom_api_model", ""),
@@ -819,6 +856,8 @@ mod tests {
         assert!(!settings.semantic_scholar_api_key_set);
         assert!(!settings.openalex_api_key_set);
         assert_eq!(settings.ai_provider_mode, "codex_cli");
+        assert_eq!(settings.agy_model, crate::agy_service::DEFAULT_AGY_MODEL);
+        assert!(settings.agy_saved_models.is_empty());
         assert!(settings.custom_api_base_url.is_empty());
         assert!(!settings.custom_api_key_set);
         assert!(settings.custom_api_model.is_empty());

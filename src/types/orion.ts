@@ -1,6 +1,6 @@
 // ============================================================
 // Orion Studio v1.5 — Authoritative Frontend TypeScript Contract
-// Open-Source Edition: Dual AI Provider (Codex CLI + Custom OpenAI-Compatible API)
+// Open-Source Edition: Multi AI Provider (Codex CLI + Antigravity CLI Gemini + Custom OpenAI-Compatible API)
 // + Built-in Zero-Login Multi-Source Academic Search, OA PDF & Citation Engine
 // ============================================================
 
@@ -15,7 +15,7 @@ export type NavTab =
   | "settings";
 
 export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
-export type AiProviderMode = "codex_cli" | "custom_api";
+export type AiProviderMode = "codex_cli" | "antigravity_cli" | "custom_api";
 export type CodexAuthMode = "chatgpt" | "api_key" | "none";
 export type CodexLoginMode = "browser" | "device";
 
@@ -138,12 +138,24 @@ export interface CustomApiStatus {
   summary: string;
 }
 
+export interface AgyStatus {
+  binaryPath: string;
+  binaryExists: boolean;
+  version: string | null;
+  authenticated: boolean;
+  authSummary: string;
+  configuredModel: string;
+  modelsCount: number;
+  modelsCached: boolean;
+}
+
 export interface AiProviderStatus {
   activeProvider: AiProviderMode | string;
   ready: boolean;
   summary: string;
   activeModel: string;
   codex: CodexStatus;
+  agy?: AgyStatus | null;
   customApi: CustomApiStatus;
 }
 
@@ -358,6 +370,9 @@ export interface AppSettings {
   semanticScholarApiKeySet?: boolean;
   openalexApiKeySet?: boolean;
   aiProviderMode: AiProviderMode | string;
+  agyPath?: string;
+  agyModel?: string;
+  agySavedModels?: string[];
   customApiBaseUrl: string;
   customApiKeySet: boolean;
   customApiModel: string;

@@ -19,6 +19,7 @@ export interface PageNavContext {
   labTab?: "daily" | "library";
   labDate?: string;
   logId?: string;
+  scholarsUnreadOnly?: boolean;
 }
 
 export interface PageProps {

@@ -11,11 +11,13 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Terminal,
   X,
 } from "lucide-react";
 import type { AiModelOption, AiProviderMode } from "../types/orion";
 import {
+  agyRefreshModels,
   aiGetStatus,
   aiListModels,
   codexGetStatus,
@@ -97,6 +99,67 @@ const FALLBACK_GPT_MODELS: AiModelOption[] = [
   },
 ];
 
+const FALLBACK_AGY_MODELS: AiModelOption[] = [
+  {
+    id: "gemini-4-hydrogen-medium",
+    label: "Gemini 4 Hydrogen (Medium)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-hydrogen-high",
+    label: "Gemini 4 Hydrogen (High)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-hydrogen-low",
+    label: "Gemini 4 Hydrogen (Low)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-carbon-medium",
+    label: "Gemini 4 Carbon (Medium)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-carbon-high",
+    label: "Gemini 4 Carbon (High)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-neon-medium",
+    label: "Gemini 4 Neon (Medium)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-neon-high",
+    label: "Gemini 4 Neon (High)",
+    provider: "antigravity_cli",
+    source: "preset",
+    supportedEfforts: ["low", "medium", "high"],
+  },
+];
+
+function normalizeProvider(raw?: string | null): AiProviderMode {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "custom_api") return "custom_api";
+  if (v === "antigravity_cli" || v === "agy" || v === "gemini_cli") {
+    return "antigravity_cli";
+  }
+  return "codex_cli";
+}
+
 export function AiModelSelector({
   value,
   onChange,
@@ -124,7 +187,11 @@ export function AiModelSelector({
   const canSwitchProvider = allowProviderSwitch ?? !lockedProvider;
 
   const [fetchedModels, setFetchedModels] = useState<AiModelOption[]>(() =>
-    isTauriRuntime() ? [] : FALLBACK_GPT_MODELS,
+    isTauriRuntime()
+      ? []
+      : lockedProvider === "antigravity_cli"
+        ? FALLBACK_AGY_MODELS
+        : FALLBACK_GPT_MODELS,
   );
   const [loadingModels, setLoadingModels] = useState(false);
   const [switchingProvider, setSwitchingProvider] = useState(false);
@@ -137,9 +204,10 @@ export function AiModelSelector({
   const [savingManual, setSavingManual] = useState(false);
 
   const fetchModelsFor = useCallback(
-    async (overrideProvider?: AiProviderMode) => {
+    async (overrideProvider?: AiProviderMode, forceRefresh = false) => {
       if (!isTauriRuntime()) {
-        setFetchedModels(FALLBACK_GPT_MODELS);
+        const target = overrideProvider ?? lockedProvider ?? "codex_cli";
+        setFetchedModels(target === "antigravity_cli" ? FALLBACK_AGY_MODELS : FALLBACK_GPT_MODELS);
         setDiscoveryFailed(false);
         return;
       }
@@ -151,13 +219,13 @@ export function AiModelSelector({
         if (!overrideProvider && !lockedProvider) {
           try {
             const st = await aiGetStatus();
-            targetProvider = st.activeProvider === "custom_api" ? "custom_api" : "codex_cli";
+            targetProvider = normalizeProvider(st.activeProvider);
             setDetectedProvider(targetProvider);
           } catch {
             // fallback to settings
             try {
               const s = await settingsGetAll();
-              targetProvider = s.aiProviderMode === "custom_api" ? "custom_api" : "codex_cli";
+              targetProvider = normalizeProvider(s.aiProviderMode);
               setDetectedProvider(targetProvider);
             } catch {
               targetProvider = "codex_cli";
@@ -165,7 +233,10 @@ export function AiModelSelector({
           }
         }
 
-        const res = await aiListModels({ provider: targetProvider });
+        const res =
+          targetProvider === "antigravity_cli" && forceRefresh
+            ? await agyRefreshModels()
+            : await aiListModels({ provider: targetProvider });
         const list = res?.models ?? [];
 
         if (targetProvider === "custom_api") {
@@ -176,6 +247,10 @@ export function AiModelSelector({
           if (failed) {
             setManualOpen(true);
           }
+        } else if (targetProvider === "antigravity_cli") {
+          setDiscoveryFailed(false);
+          setDiscoveryError(res?.error || null);
+          setFetchedModels(list.length > 0 ? list : FALLBACK_AGY_MODELS);
         } else {
           setDiscoveryFailed(false);
           if (list.length > 0) {
@@ -185,11 +260,15 @@ export function AiModelSelector({
           }
         }
       } catch (err) {
-        if ((overrideProvider ?? lockedProvider ?? detectedProvider) === "custom_api") {
+        const target = overrideProvider ?? lockedProvider ?? detectedProvider;
+        if (target === "custom_api") {
           setFetchedModels([]);
           setDiscoveryFailed(true);
           setDiscoveryError(err instanceof Error ? err.message : String(err));
           setManualOpen(true);
+        } else if (target === "antigravity_cli") {
+          setDiscoveryFailed(false);
+          setFetchedModels(FALLBACK_AGY_MODELS);
         } else {
           try {
             const st = await codexGetStatus();
@@ -297,7 +376,9 @@ export function AiModelSelector({
         const nextModel =
           nextProvider === "custom_api"
             ? updated.customApiModel || updated.customApiSavedModels?.[0] || ""
-            : updated.codexModel || "gpt-5.4";
+            : nextProvider === "antigravity_cli"
+              ? updated.agyModel || updated.agySavedModels?.[0] || "gemini-4-hydrogen-medium"
+              : updated.codexModel || "gpt-5.4";
         onChange(nextModel);
         window.dispatchEvent(new Event("orion:ai-updated"));
       }
@@ -318,7 +399,12 @@ export function AiModelSelector({
 
     if (persistSelection && isTauriRuntime()) {
       try {
-        const key = activeProvider === "custom_api" ? "custom_api_model" : "codex_model";
+        const key =
+          activeProvider === "custom_api"
+            ? "custom_api_model"
+            : activeProvider === "antigravity_cli"
+              ? "agy_model"
+              : "codex_model";
         await settingsUpdate({ [key]: clean });
         window.dispatchEvent(new Event("orion:ai-updated"));
       } catch {
@@ -344,6 +430,16 @@ export function AiModelSelector({
           };
           if (persistSelection) {
             updates.custom_api_model = trimmed;
+          }
+          await settingsUpdate(updates);
+        } else if (activeProvider === "antigravity_cli") {
+          const existingList = currentSettings.agySavedModels ?? [];
+          const nextList = Array.from(new Set([trimmed, ...existingList]));
+          const updates: Record<string, string> = {
+            agy_saved_models_json: JSON.stringify(nextList),
+          };
+          if (persistSelection) {
+            updates.agy_model = trimmed;
           }
           await settingsUpdate(updates);
         } else {
@@ -397,6 +493,11 @@ export function AiModelSelector({
           (item) => item !== modelId,
         );
         await settingsUpdate({ custom_api_saved_models_json: JSON.stringify(nextList) });
+      } else if (activeProvider === "antigravity_cli") {
+        const nextList = (currentSettings.agySavedModels ?? []).filter(
+          (item) => item !== modelId,
+        );
+        await settingsUpdate({ agy_saved_models_json: JSON.stringify(nextList) });
       } else {
         const nextList = (currentSettings.codexSavedModels ?? []).filter(
           (item) => item !== modelId,
@@ -410,9 +511,26 @@ export function AiModelSelector({
   };
 
   const isCustomApi = activeProvider === "custom_api";
+  const isAgy = activeProvider === "antigravity_cli";
   const resolvedPlaceholder = placeholder ?? tr("选择 AI 模型...", "Select AI model...");
   const displayValue = value.trim() || resolvedPlaceholder;
   const isField = variant === "field";
+
+  const providerBadgeColor = isCustomApi
+    ? "var(--purple)"
+    : isAgy
+      ? "var(--emerald)"
+      : "var(--accent)";
+  const providerBadgeBg = isCustomApi
+    ? "var(--purple-soft)"
+    : isAgy
+      ? "var(--emerald-soft)"
+      : "var(--accent-soft)";
+  const providerTitle = isCustomApi
+    ? tr("自定义 API", "Custom API")
+    : isAgy
+      ? "Gemini (Antigravity)"
+      : "Codex GPT";
 
   const formatSourceLabel = (source: string) => {
     const pair = SOURCE_LABELS[source];
@@ -430,7 +548,7 @@ export function AiModelSelector({
           "当前{provider}模型：{model}（点击快速切换）",
           "Active {provider} model: {model} (click to switch)",
           {
-            provider: isCustomApi ? tr("自定义 API", "Custom API") : "Codex GPT",
+            provider: providerTitle,
             model: value || tr("默认", "Default"),
           },
         )}
@@ -453,12 +571,18 @@ export function AiModelSelector({
               isField ? "text-[10.5px]" : "text-[9.5px]",
             )}
             style={{
-              backgroundColor: isCustomApi ? "var(--purple-soft)" : "var(--accent-soft)",
-              color: isCustomApi ? "var(--purple)" : "var(--accent)",
+              backgroundColor: providerBadgeBg,
+              color: providerBadgeColor,
             }}
           >
-            {isCustomApi ? <Globe className="h-2.5 w-2.5" /> : <Terminal className="h-2.5 w-2.5" />}
-            {isCustomApi ? "API" : "GPT"}
+            {isCustomApi ? (
+              <Globe className="h-2.5 w-2.5" />
+            ) : isAgy ? (
+              <Sparkles className="h-2.5 w-2.5" />
+            ) : (
+              <Terminal className="h-2.5 w-2.5" />
+            )}
+            {isCustomApi ? "API" : isAgy ? "Gemini" : "GPT"}
           </span>
           <span className={cn("truncate font-mono", !value.trim() && "font-sans opacity-60")}>
             {displayValue}
@@ -475,7 +599,7 @@ export function AiModelSelector({
         open={open}
         className={cn(
           "orion-glass-popover absolute z-50 mt-1.5 overflow-hidden rounded-xl",
-          isField ? "w-full min-w-[280px]" : "w-[292px]",
+          isField ? "w-full min-w-[292px]" : "w-[308px]",
           align === "right" ? "right-0" : "left-0",
         )}
       >
@@ -488,7 +612,10 @@ export function AiModelSelector({
               borderBottom: "1px solid var(--glass-inset-border)",
             }}
           >
-            <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg border p-0.5" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)" }}>
+            <div
+              className="grid flex-1 grid-cols-3 gap-1 rounded-lg border p-0.5"
+              style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)" }}
+            >
               <button
                 type="button"
                 data-ripple="true"
@@ -496,10 +623,10 @@ export function AiModelSelector({
                 onClick={() => void handleSwitchProvider("codex_cli")}
                 className="relative inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors"
                 style={{
-                  color: !isCustomApi ? "var(--accent)" : "var(--text-muted)",
+                  color: activeProvider === "codex_cli" ? "var(--accent)" : "var(--text-muted)",
                 }}
               >
-                {!isCustomApi && (
+                {activeProvider === "codex_cli" && (
                   <motion.span
                     layoutId={`ai-selector-provider-${selectorUid}`}
                     transition={ORION_SPRING_PILL}
@@ -508,7 +635,28 @@ export function AiModelSelector({
                   />
                 )}
                 <Terminal className="relative z-10 h-3 w-3" />
-                <span className="relative z-10">GPT / Codex</span>
+                <span className="relative z-10">GPT</span>
+              </button>
+              <button
+                type="button"
+                data-ripple="true"
+                disabled={switchingProvider}
+                onClick={() => void handleSwitchProvider("antigravity_cli")}
+                className="relative inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors"
+                style={{
+                  color: isAgy ? "var(--emerald)" : "var(--text-muted)",
+                }}
+              >
+                {isAgy && (
+                  <motion.span
+                    layoutId={`ai-selector-provider-${selectorUid}`}
+                    transition={ORION_SPRING_PILL}
+                    className="pointer-events-none absolute inset-0 rounded-md"
+                    style={{ backgroundColor: "var(--emerald-soft)" }}
+                  />
+                )}
+                <Sparkles className="relative z-10 h-3 w-3" />
+                <span className="relative z-10">Gemini</span>
               </button>
               <button
                 type="button"
@@ -529,7 +677,7 @@ export function AiModelSelector({
                   />
                 )}
                 <Globe className="relative z-10 h-3 w-3" />
-                <span className="relative z-10">{tr("自定义 API", "Custom API")}</span>
+                <span className="relative z-10">API</span>
               </button>
             </div>
           </div>
@@ -553,7 +701,9 @@ export function AiModelSelector({
                   placeholder={
                     isCustomApi
                       ? tr("筛选 API 模型...", "Filter API models...")
-                      : tr("筛选 GPT 模型...", "Filter GPT models...")
+                      : isAgy
+                        ? tr("筛选 Gemini 模型...", "Filter Gemini models...")
+                        : tr("筛选 GPT 模型...", "Filter GPT models...")
                   }
                   className="h-6 w-full rounded-md border bg-transparent pr-2 pl-6 text-[11.5px] outline-none"
                   style={{
@@ -567,24 +717,25 @@ export function AiModelSelector({
                 className="flex items-center gap-1.5 text-[11px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                <Cpu
-                  className="h-3 w-3"
-                  style={{ color: isCustomApi ? "var(--purple)" : "var(--accent)" }}
-                />
+                <Cpu className="h-3 w-3" style={{ color: providerBadgeColor }} />
                 {isCustomApi
                   ? tr("切换自定义 API 模型", "Switch Custom API Model")
-                  : tr("切换 Codex GPT 模型", "Switch Codex GPT Model")}
+                  : isAgy
+                    ? tr("切换 Gemini 模型", "Switch Gemini Model")
+                    : tr("切换 Codex GPT 模型", "Switch Codex GPT Model")}
               </span>
             )}
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => void fetchModelsFor(activeProvider)}
+                onClick={() => void fetchModelsFor(activeProvider, true)}
                 disabled={loadingModels}
                 title={
                   isCustomApi
                     ? tr("重新自动识别 API 模型列表", "Re-discover models from API")
-                    : tr("从本机 Codex 缓存刷新模型列表", "Refresh models from local Codex cache")
+                    : isAgy
+                      ? tr("实时刷新 Antigravity 可用 Gemini 模型", "Refresh available Gemini models via agy")
+                      : tr("从本机 Codex 缓存刷新模型列表", "Refresh models from local Codex cache")
                 }
                 className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
                 style={{ color: "var(--text-muted)" }}
@@ -639,7 +790,9 @@ export function AiModelSelector({
                 <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
                 {isCustomApi
                   ? tr("正在自动识别模型列表...", "Discovering available models...")
-                  : tr("正在读取本机 Codex 模型...", "Loading local Codex models...")}
+                  : isAgy
+                    ? tr("正在读取 Antigravity Gemini 模型...", "Loading Antigravity Gemini models...")
+                    : tr("正在读取本机 Codex 模型...", "Loading local Codex models...")}
               </div>
             ) : filteredModels.length === 0 ? (
               <div
@@ -728,7 +881,9 @@ export function AiModelSelector({
                   <span style={{ color: "var(--text-secondary)" }}>
                     {isCustomApi
                       ? tr("手动填写模型名称", "Enter model ID manually")
-                      : tr("输入自定义 GPT 模型 ID", "Enter custom GPT model ID")}
+                      : isAgy
+                        ? tr("输入自定义 Gemini 模型 ID", "Enter custom Gemini model ID")
+                        : tr("输入自定义 GPT 模型 ID", "Enter custom GPT model ID")}
                   </span>
                   {!isCustomApi && (
                     <button
@@ -755,8 +910,10 @@ export function AiModelSelector({
                     }}
                     placeholder={
                       isCustomApi
-                        ? tr("如 gpt-4o / deepseek-chat", "e.g., gpt-4o / deepseek-chat")
-                        : tr("例如 gpt-5.4 / o3", "e.g., gpt-5.4 / o3")
+                        ? tr("如 gpt-4o / gemini-2.5-flash / deepseek-chat", "e.g., gpt-4o / gemini-2.5-flash")
+                        : isAgy
+                          ? tr("例如 gemini-4-hydrogen-medium", "e.g., gemini-4-hydrogen-medium")
+                          : tr("例如 gpt-5.4 / o3", "e.g., gpt-5.4 / o3")
                     }
                     className="orion-input h-7 flex-1 px-2 font-mono text-[11.5px]"
                   />

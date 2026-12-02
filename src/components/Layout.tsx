@@ -164,7 +164,7 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.7");
+  const [appVersion, setAppVersion] = useState("1.5.8");
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -401,7 +401,11 @@ export function Layout({
   const resolvedModel = activeModel?.trim() || aiStatus?.activeModel || "";
   const aiReady = Boolean(aiStatus?.ready);
   const aiProviderLabel =
-    aiStatus?.activeProvider === "custom_api" ? tr("自定义 API", "Custom API") : "Codex";
+    aiStatus?.activeProvider === "custom_api"
+      ? tr("自定义 API", "Custom API")
+      : aiStatus?.activeProvider === "antigravity_cli"
+        ? "Gemini"
+        : "Codex";
 
   return (
     <div

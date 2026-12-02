@@ -6,6 +6,7 @@ export interface PageNavContext {
   zoteroItemKey?: string;
   ideaId?: string;
   sopId?: string;
+  scholarsUnreadOnly?: boolean;
 }
 
 export interface PageProps {

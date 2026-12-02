@@ -195,7 +195,9 @@ export default function DashboardPage({ onNavigate }: PageProps) {
         const fallbackModel =
           setRes.value.aiProviderMode === "custom_api"
             ? setRes.value.customApiModel
-            : setRes.value.codexModel;
+            : setRes.value.aiProviderMode === "antigravity_cli"
+              ? setRes.value.agyModel
+              : setRes.value.codexModel;
         setActiveModel(fallbackModel || "");
       }
     }
@@ -212,11 +214,13 @@ export default function DashboardPage({ onNavigate }: PageProps) {
     window.addEventListener("orion:settings-updated", onRefresh);
     window.addEventListener("orion:ai-updated", onRefresh);
     window.addEventListener("orion:research-lines-updated", onRefresh);
+    window.addEventListener("orion:papers-updated", onRefresh);
     return () => {
       window.removeEventListener("orion:idea-created", onRefresh);
       window.removeEventListener("orion:settings-updated", onRefresh);
       window.removeEventListener("orion:ai-updated", onRefresh);
       window.removeEventListener("orion:research-lines-updated", onRefresh);
+      window.removeEventListener("orion:papers-updated", onRefresh);
     };
   }, [loadAll]);
 
@@ -732,6 +736,27 @@ ${logsSummary}`;
                       })
                     : tr("自定义 API 待配置 · 点击设置", "Custom API not set · Configure")}
                 </Badge>
+              ) : aiStatus.activeProvider === "antigravity_cli" ? (
+                <Badge
+                  variant={aiStatus.ready ? "emerald" : "amber"}
+                  size="sm"
+                  dot
+                  onClick={() => onNavigate("settings")}
+                  title={
+                    aiStatus.summary ||
+                    tr(
+                      "点击前往设置中心管理 Antigravity CLI (Google 登录)",
+                      "Open Settings to manage Antigravity CLI (Google Sign-In)",
+                    )
+                  }
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {aiStatus.ready
+                    ? tr("Gemini 已就绪 (Google)", "Gemini Ready (Google)")
+                    : aiStatus.agy?.binaryExists
+                      ? tr("Gemini 未登录 · 点击设置", "Gemini not signed in · Setup")
+                      : tr("未安装 agy · 点击配置", "agy not installed · Setup")}
+                </Badge>
               ) : (
                 <Badge
                   variant={aiStatus.ready ? "emerald" : "danger"}
@@ -896,7 +921,12 @@ ${logsSummary}`;
           <button
             type="button"
             data-ripple="true"
-            onClick={() => onNavigate("scholars")}
+            onClick={() =>
+              onNavigate(
+                "scholars",
+                (overview?.unreadPaperCount ?? 0) > 0 ? { scholarsUnreadOnly: true } : undefined,
+              )
+            }
             className="orion-card orion-card-hover flex h-full w-full flex-col items-start p-4 text-left"
           >
             <div className="flex w-full items-center justify-between">

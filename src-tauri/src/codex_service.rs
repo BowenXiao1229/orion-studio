@@ -495,17 +495,83 @@ pub fn parse_codex_jsonl_line(
 }
 
 // ============================================================
-// Subprocess Tree Kill & Health Check
+// Subprocess Tree Kill, RAII Run Guard & Health Check
 // ============================================================
+
+struct ActiveRunGuard {
+    active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
+    run_id: String,
+    child_pid: Option<u32>,
+    disarmed: bool,
+}
+
+impl ActiveRunGuard {
+    fn new(
+        active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
+        run_id: String,
+        child_pid: Option<u32>,
+    ) -> Self {
+        Self {
+            active_runs,
+            run_id,
+            child_pid,
+            disarmed: false,
+        }
+    }
+
+    async fn cleanup_now(&mut self) {
+        if !self.disarmed {
+            self.disarmed = true;
+            self.active_runs.lock().await.remove(&self.run_id);
+        }
+    }
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let run_id = std::mem::take(&mut self.run_id);
+        let removed_sync = match self.active_runs.try_lock() {
+            Ok(mut map) => {
+                map.remove(&run_id);
+                true
+            }
+            Err(_) => false,
+        };
+        if !removed_sync {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let active_runs = Arc::clone(&self.active_runs);
+                handle.spawn(async move {
+                    active_runs.lock().await.remove(&run_id);
+                });
+            }
+        }
+        #[cfg(windows)]
+        if let Some(p) = self.child_pid {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new("taskkill");
+            cmd.args(["/PID", &p.to_string(), "/T", "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.spawn();
+        }
+        #[cfg(not(windows))]
+        let _ = self.child_pid;
+    }
+}
 
 async fn kill_process_tree(pid: Option<u32>) {
     #[cfg(windows)]
     if let Some(p) = pid {
         let mut cmd = Command::new("taskkill");
-        cmd.args(["/PID", &p.to_string(), "/T", "/F"]);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.stdout(Stdio::null());
-        cmd.stderr(Stdio::null());
+        cmd.args(["/PID", &p.to_string(), "/T", "/F"])
+            .kill_on_drop(true)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         let _ = cmd.status().await;
     }
     #[cfg(not(windows))]
@@ -517,11 +583,25 @@ async fn run_hidden_command_capture(bin: &str, args: &[&str], timeout_secs: u64)
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await??;
+    let child = cmd.spawn()?;
+    let child_pid = child.id();
+    let output = match tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(res) => res?,
+        Err(elapsed) => {
+            kill_process_tree(child_pid).await;
+            return Err(elapsed.into());
+        }
+    };
     let code = output.status.code().unwrap_or(-1);
     let combined = format!(
         "{}\n{}",
@@ -1176,7 +1256,8 @@ pub async fn execute_codex_streaming_with_images(
         .current_dir(&req.work_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -1189,12 +1270,13 @@ pub async fn execute_codex_streaming_with_images(
 
     let child_pid = child.id();
 
-    // Register cancellation channel
+    // Register cancellation channel with RAII Drop guard so outer timeouts cannot leak entries
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
     {
         let mut map = active_runs.lock().await;
         map.insert(req.run_id.clone(), cancel_tx);
     }
+    let mut run_guard = ActiveRunGuard::new(Arc::clone(&active_runs), req.run_id.clone(), child_pid);
 
     // Write UTF-8 (no BOM) prompt to stdin and immediately drop stdin to send EOF
     if let Some(mut stdin) = child.stdin.take() {
@@ -1208,7 +1290,7 @@ pub async fn execute_codex_streaming_with_images(
         if let Err(e) = write_res {
             let _ = child.kill().await;
             kill_process_tree(child_pid).await;
-            active_runs.lock().await.remove(&req.run_id);
+            run_guard.cleanup_now().await;
             return Err(CodexRunError::SpawnFailed(format!(
                 "向 Codex 写入 prompt 失败: {e}"
             )));
@@ -1282,7 +1364,7 @@ pub async fn execute_codex_streaming_with_images(
         let _ = child.kill().await;
         kill_process_tree(child_pid).await;
         let _ = child.wait().await;
-        active_runs.lock().await.remove(&req.run_id);
+        run_guard.cleanup_now().await;
         return if was_cancelled {
             Err(CodexRunError::Cancelled)
         } else {
@@ -1294,7 +1376,7 @@ pub async fn execute_codex_streaming_with_images(
         .wait()
         .await
         .map_err(|e| CodexRunError::SpawnFailed(format!("等待 Codex 进程退出失败: {e}")))?;
-    active_runs.lock().await.remove(&req.run_id);
+    run_guard.cleanup_now().await;
 
     let stderr_text = match stderr_handle {
         Some(h) => h.await.unwrap_or_default(),
@@ -1478,5 +1560,19 @@ mod tests {
         let date_line = "Timestamp 2026-1127 waiting for callback...";
         let (_, code4) = parse_codex_auth_line(date_line);
         assert_eq!(code4, None);
+    }
+
+    #[tokio::test]
+    async fn test_codex_active_run_guard_removes_entry_on_drop() {
+        let active_runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>> =
+            Arc::new(AsyncMutex::new(HashMap::new()));
+
+        {
+            let (tx, _rx) = oneshot::channel();
+            active_runs.lock().await.insert("codex-drop".to_string(), tx);
+            let _guard = ActiveRunGuard::new(Arc::clone(&active_runs), "codex-drop".into(), None);
+            assert!(active_runs.lock().await.contains_key("codex-drop"));
+        }
+        assert!(!active_runs.lock().await.contains_key("codex-drop"));
     }
 }

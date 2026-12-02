@@ -9,12 +9,11 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::ai_provider;
-use crate::codex_service::{self, CodexExecRequest};
+use crate::codex_service::CodexExecRequest;
 use crate::core_models::{
     ScholarAiQueryPlan, ScholarAiSearchInput, ScholarAiSearchResponse, ScholarAvatarResolveInput,
     ScholarSearchCandidate,
 };
-use crate::custom_api::{self, ChatMessage, CustomApiChatRequest};
 use crate::db;
 use crate::openalex;
 use crate::pubmed::{self, PubMedOptions};
@@ -174,7 +173,6 @@ pub fn rank_and_annotate_candidates(
 
     for mut c in candidates.drain(..) {
         let aff_lc = c.affiliation.to_ascii_lowercase();
-        let name_lc = c.display_name.to_ascii_lowercase();
         let body_lc = format!(
             "{} {} {} {}",
             aff_lc,
@@ -182,6 +180,24 @@ pub fn rank_and_annotate_candidates(
             c.recent_journals.join(" ").to_ascii_lowercase(),
             c.sample_papers.join(" ").to_ascii_lowercase(),
         );
+
+        // Strict person name matching (rejects prefix/substring collisions such as "Xinyi Chen" / "Shuchang Chen" for "Xin Chen")
+        let mut best_name_tier = openalex::AuthorNameMatch::None;
+        for nv in &name_needles {
+            let m = openalex::match_author_names(nv, &c.display_name);
+            if m > best_name_tier {
+                best_name_tier = m;
+            }
+        }
+        let zh_name_hit = !plan.person_name_zh.trim().is_empty()
+            && openalex::match_author_names(plan.person_name_zh.trim(), &c.display_name)
+                >= openalex::AuthorNameMatch::Exact;
+        let name_hit =
+            best_name_tier >= openalex::AuthorNameMatch::MiddleNameExpanded || zh_name_hit;
+
+        if plan.intent == "specific_person" && !name_needles.is_empty() && !name_hit {
+            continue;
+        }
 
         let mut score: i64 = match c.source.as_str() {
             "merged" => 350,
@@ -192,7 +208,9 @@ pub fn rank_and_annotate_candidates(
 
         let mut inst_hit = false;
         for needle in &inst_needles {
-            if aff_lc.contains(needle) {
+            if aff_lc.contains(needle)
+                || openalex::affiliation_overlap_score(&c.affiliation, needle) >= 0.5
+            {
                 inst_hit = true;
                 break;
             }
@@ -239,12 +257,12 @@ pub fn rank_and_annotate_candidates(
             reasons.push(format!("方向命中 {field_label}"));
         }
 
-        let name_hit = name_needles.iter().any(|nv| {
-            let n_toks: Vec<&str> = nv.split_whitespace().collect();
-            !n_toks.is_empty() && n_toks.iter().all(|t| name_lc.contains(t))
-        });
         if name_hit {
-            score += 220;
+            score += match best_name_tier {
+                openalex::AuthorNameMatch::Exact => 260,
+                openalex::AuthorNameMatch::Strong => 230,
+                _ => 200,
+            };
         }
 
         if !c.orcid.is_empty() {
@@ -255,10 +273,7 @@ pub fn rank_and_annotate_candidates(
             reasons.push(format!("收录 {} 篇", c.works_count));
         }
 
-        if plan.intent == "specific_person"
-            && !plan.person_name_zh.trim().is_empty()
-            && (name_hit || inst_hit)
-        {
+        if plan.intent == "specific_person" && !plan.person_name_zh.trim().is_empty() && name_hit {
             c.chinese_name = plan.person_name_zh.trim().to_string();
         }
         c.match_reason = reasons.join(" · ");
@@ -297,7 +312,17 @@ fn dedupe_search_candidates(items: Vec<ScholarSearchCandidate>) -> Vec<ScholarSe
         let existing_idx = (!orcid_key.is_empty())
             .then(|| seen_orcid.get(&orcid_key).copied())
             .flatten()
-            .or_else(|| (!oa_key.is_empty()).then(|| seen_oa.get(&oa_key).copied()).flatten());
+            .or_else(|| {
+                (!oa_key.is_empty())
+                    .then(|| seen_oa.get(&oa_key).copied())
+                    .flatten()
+                    .filter(|&idx| {
+                        let existing_orcid = out[idx].orcid.trim();
+                        orcid_key.is_empty()
+                            || existing_orcid.is_empty()
+                            || existing_orcid.eq_ignore_ascii_case(&orcid_key)
+                    })
+            });
 
         if let Some(idx) = existing_idx {
             let cur = &mut out[idx];
@@ -354,16 +379,15 @@ pub async fn scholar_ai_search(
         return Err("请输入要检索的学者描述或关键词".to_string());
     }
 
-    let (settings, custom_api_key, email, ncbi_key) = {
+    let (settings, email, ncbi_key) = {
         let conn = state.lock_db().map_err(|e| e.to_string())?;
         let st = db::load_app_settings(&conn).map_err(|e| e.to_string())?;
-        let api_key = db::get_secret_setting(&conn, "custom_api_key").ok().flatten();
         let mail = db::get_setting(&conn, "openalex_email")
             .ok()
             .flatten()
             .filter(|s| !s.trim().is_empty());
         let ncbi = db::get_secret_setting(&conn, "ncbi_api_key").ok().flatten();
-        (st, api_key, mail, ncbi)
+        (st, mail, ncbi)
     };
 
     let effective_provider =
@@ -378,57 +402,42 @@ pub async fn scholar_ai_search(
     let session_key = format!("scholar_ai:{run_id}");
     let prompt = build_scholar_ai_plan_prompt(&original_query);
 
-    let outcome = if effective_provider == "custom_api" {
-        let req = CustomApiChatRequest {
-            run_id: run_id.clone(),
-            session_key: session_key.clone(),
-            base_url: settings.custom_api_base_url,
-            api_key: custom_api_key,
-            model: effective_model.clone(),
-            messages: vec![
-                ChatMessage {
-                    role: "system".to_string(),
-                    content: "你是精确的学术检索查询解析器，仅输出合法的 JSON 对象。".to_string(),
-                },
-                ChatMessage {
-                    role: "user".to_string(),
-                    content: prompt,
-                },
-            ],
-            temperature: Some(0.1),
-            json_mode: true,
-            timeout_secs: 60,
-        };
-        custom_api::execute_custom_api_streaming(&app, state.active_codex_runs.clone(), req)
-            .await
-            .map_err(|err| err.to_error_payload(&run_id, &session_key).message)?
-    } else {
-        let schema_path = state.cache_dir.join(format!("scholar_ai_schema_{run_id}.json"));
-        fs::write(&schema_path, SCHOLAR_AI_PLAN_SCHEMA_JSON).map_err(|e| e.to_string())?;
-        let req = CodexExecRequest {
-            run_id: run_id.clone(),
-            session_key: session_key.clone(),
-            prompt,
-            binary_path: settings.codex_path,
-            work_dir: resolve_work_dir(&state),
-            model: effective_model.clone(),
-            reasoning_effort: "low".to_string(),
-            use_mcp: false,
-            enable_search: false,
-            ephemeral: true,
-            resume_thread_id: None,
-            output_schema_path: Some(schema_path.clone()),
-            timeout_secs: 60,
-        };
-        let ai_res = codex_service::execute_codex_streaming(
-            &app,
-            state.active_codex_runs.clone(),
-            req,
-        )
-        .await;
-        let _ = fs::remove_file(&schema_path);
-        ai_res.map_err(|err| err.to_error_payload(&run_id, &session_key).message)?
+    struct TempSchemaGuard(PathBuf);
+    impl Drop for TempSchemaGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let schema_path = state.cache_dir.join(format!("scholar_ai_schema_{run_id}.json"));
+    fs::write(&schema_path, SCHOLAR_AI_PLAN_SCHEMA_JSON).map_err(|e| e.to_string())?;
+    let _schema_guard = TempSchemaGuard(schema_path.clone());
+
+    let req = CodexExecRequest {
+        run_id: run_id.clone(),
+        session_key: session_key.clone(),
+        prompt,
+        binary_path: settings.codex_path.clone(),
+        work_dir: resolve_work_dir(&state),
+        model: effective_model.clone(),
+        reasoning_effort: "low".to_string(),
+        use_mcp: false,
+        enable_search: false,
+        ephemeral: true,
+        resume_thread_id: None,
+        output_schema_path: Some(schema_path),
+        timeout_secs: 60,
     };
+
+    let outcome = ai_provider::execute_ai_once(
+        &app,
+        state.active_codex_runs.clone(),
+        &settings,
+        Some(&effective_provider),
+        req,
+    )
+    .await
+    .map_err(|err| err.to_error_payload(&run_id, &session_key).message)?;
 
     let plan = parse_ai_query_plan_json(&outcome.final_text).map_err(|e| e.to_string())?;
     let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
@@ -726,5 +735,87 @@ mod tests {
         assert_eq!(ranked[0].openalex_id, "A2");
         assert_eq!(ranked[0].chinese_name, "朱军");
         assert!(ranked[0].match_reason.contains("清华大学"));
+    }
+
+    #[test]
+    fn test_rank_and_annotate_drops_wrong_authors_and_keeps_pubmed_only() {
+        let plan = ScholarAiQueryPlan {
+            intent: "specific_person".into(),
+            person_name_zh: "陈新".into(),
+            person_name_en_variants: vec!["Xin Chen".into(), "Chen Xin".into()],
+            institution_zh: "太平洋综合医院".into(),
+            institution_en_variants: vec!["Pacific General Hospital".into(), "Stanford University".into()],
+            department_or_field_zh: "肿瘤免疫".into(),
+            department_or_field_en: vec!["Oncology".into(), "Immunotherapy".into()],
+            pubmed_queries: vec!["\"Xin Chen\"[Author] AND \"Pacific General Hospital\"[Affiliation]".into()],
+            openalex_name: "Xin Chen".into(),
+            openalex_institution: "Pacific General Hospital".into(),
+            portrait_queries: vec!["陈新 肿瘤免疫".into()],
+            explanation: "解析为太平洋综合医院肿瘤免疫学者陈新（Xin Chen）。".into(),
+        };
+
+        let wrong_xinyi = ScholarSearchCandidate {
+            source: "openalex".into(),
+            openalex_id: "A5060000001".into(),
+            pubmed_query: String::new(),
+            display_name: "Xinyi Chen".into(),
+            affiliation: "Mayo Clinic".into(),
+            orcid: "0000-0002-1800-4562".into(),
+            h_index: 34,
+            works_count: 175,
+            citations_count: 3457,
+            topics: vec!["Lymphoma".into()],
+            recent_journals: vec![],
+            sample_papers: vec![],
+            avatar_url: String::new(),
+            match_reason: String::new(),
+            chinese_name: String::new(),
+        };
+        let wrong_shuchang = ScholarSearchCandidate {
+            source: "openalex".into(),
+            openalex_id: "A5000000002".into(),
+            pubmed_query: String::new(),
+            display_name: "Shuchang Chen".into(),
+            affiliation: "Pacific General Hospital".into(),
+            orcid: String::new(),
+            h_index: 15,
+            works_count: 50,
+            citations_count: 900,
+            topics: vec!["Oncology".into()],
+            recent_journals: vec![],
+            sample_papers: vec![],
+            avatar_url: String::new(),
+            match_reason: String::new(),
+            chinese_name: String::new(),
+        };
+        let pubmed_only_xin = ScholarSearchCandidate {
+            source: "pubmed".into(),
+            openalex_id: String::new(),
+            pubmed_query: "\"Xin Chen\"[Author] AND \"Pacific General Hospital\"[Affiliation]".into(),
+            display_name: "Xin Chen".into(),
+            affiliation: "Department of Oncology, Pacific General Hospital, Stanford University".into(),
+            orcid: "0000-0002-5000-1189".into(),
+            h_index: 12,
+            works_count: 45,
+            citations_count: 800,
+            topics: vec!["Immunotherapy".into()],
+            recent_journals: vec!["Nature Medicine".into()],
+            sample_papers: vec!["Checkpoint blockade remodeling in solid tumors".into()],
+            avatar_url: String::new(),
+            match_reason: String::new(),
+            chinese_name: String::new(),
+        };
+
+        let ranked = rank_and_annotate_candidates(
+            vec![wrong_xinyi, wrong_shuchang, pubmed_only_xin],
+            &plan,
+            10,
+        );
+        assert_eq!(ranked.len(), 1, "mismatched authors must be dropped for specific_person");
+        assert_eq!(ranked[0].display_name, "Xin Chen");
+        assert_eq!(ranked[0].source, "pubmed");
+        assert_eq!(ranked[0].openalex_id, "");
+        assert_eq!(ranked[0].chinese_name, "陈新");
+        assert!(ranked[0].match_reason.contains("太平洋综合医院"));
     }
 }

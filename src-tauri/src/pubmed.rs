@@ -1794,8 +1794,10 @@ fn affiliation_similarity(a: &str, b: &str) -> f64 {
     }
 }
 
-/// Checks whether a paper author matches the queried scholar name (handling Western `First Last`,
-/// Chinese `Last First`, initials `Berenbaum F`, and hyphenation `Chuan-Ju` == `Chuanju`).
+/// Checks whether a paper author strictly matches the queried scholar name (handling Western
+/// `First Last`, Chinese `Last First`, initials `Weber F` / `Miller DJ`, and hyphenation
+/// `Wei-Ming` == `Weiming`) while rejecting prefix collisions such as `Xinyi Chen` or
+/// `Shuchang Chen` for `Xin Chen`.
 pub fn author_matches_query(au: &PubMedAuthorDetail, parsed: &ParsedScholarQuery) -> bool {
     if let Some(ref target_orcid) = parsed.orcid {
         if !au.orcid.is_empty() {
@@ -1804,70 +1806,44 @@ pub fn author_matches_query(au: &PubMedAuthorDetail, parsed: &ParsedScholarQuery
         return false;
     }
 
-    let q_tokens: Vec<String> = parsed
-        .author_name
-        .split_whitespace()
-        .map(normalize_alpha)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if q_tokens.is_empty() {
+    let q_name = parsed.author_name.trim();
+    if q_name.is_empty() {
         return true;
     }
 
-    let au_last = normalize_alpha(&au.last_name);
-    let au_fore = normalize_alpha(&au.fore_name);
-    let au_init = normalize_alpha(&au.initials);
-    let au_full = normalize_alpha(&au.full_name);
+    let fore_trimmed = au.fore_name.trim();
+    let last_trimmed = au.last_name.trim();
+    let full_trimmed = au.full_name.trim();
+    let init_trimmed = au.initials.trim();
 
-    let matches_pair = |surname: &str, given: &str| -> bool {
-        if au_last != surname {
-            return false;
-        }
-        if given.is_empty() {
-            return true;
-        }
-        if au_fore == given || au_init == given {
-            return true;
-        }
-        // Prefix / initial match: "chuanju" matches "c" or "cj", "f" matches "francis"
-        if given.len() <= 2 {
-            if au_init.starts_with(given) || au_fore.starts_with(given) {
-                return true;
-            }
-            // Two-char initials like "cj" matching "chuanju" (first char matches)
-            if let Some(first_ch) = given.chars().next() {
-                if au_fore.starts_with(first_ch) && au_init.starts_with(first_ch) {
-                    return true;
-                }
-            }
-        } else if au_fore.starts_with(given) || given.starts_with(&au_fore) && !au_fore.is_empty() {
-            return true;
-        } else if !au_init.is_empty()
-            && au_fore.len() <= 2
-            && given.starts_with(au_init.chars().next().unwrap_or_default())
-        {
-            return true;
-        }
-        false
-    };
+    let fore_alpha_len = fore_trimmed.chars().filter(|c| c.is_alphabetic()).count();
+    let has_full_fore =
+        fore_alpha_len >= 3 || (fore_alpha_len == 2 && fore_trimmed.chars().any(|c| c.is_lowercase()));
+    let query_is_full = openalex::is_full_latin_name(q_name);
 
-    match q_tokens.as_slice() {
-        [single] => au_last == *single || au_full.contains(single),
-        [a, b] => {
-            // Try Western (a=given, b=surname) AND Chinese/PubMed (a=surname, b=given)
-            matches_pair(b, a) || matches_pair(a, b)
+    let mut candidates: Vec<String> = Vec::with_capacity(3);
+    if !last_trimmed.is_empty() && !fore_trimmed.is_empty() {
+        candidates.push(format!("{last_trimmed}, {fore_trimmed}"));
+    }
+    if !full_trimmed.is_empty() {
+        candidates.push(full_trimmed.to_string());
+    }
+    if !last_trimmed.is_empty() && !init_trimmed.is_empty() && (!has_full_fore || !query_is_full) {
+        candidates.push(format!("{last_trimmed}, {init_trimmed}"));
+    }
+
+    let mut best = openalex::AuthorNameMatch::None;
+    for cand in &candidates {
+        let m = openalex::match_author_names(q_name, cand);
+        if m > best {
+            best = m;
         }
-        [first, mid, last] => {
-            let fm = format!("{first}{mid}");
-            matches_pair(last, first)
-                || matches_pair(last, &fm)
-                || matches_pair(first, last)
-        }
-        _ => {
-            let last = q_tokens.last().map(String::as_str).unwrap_or_default();
-            let first = q_tokens.first().map(String::as_str).unwrap_or_default();
-            matches_pair(last, first) || matches_pair(first, last)
-        }
+    }
+
+    if query_is_full && has_full_fore {
+        best >= openalex::AuthorNameMatch::MiddleNameExpanded
+    } else {
+        best >= openalex::AuthorNameMatch::InitialOnly
     }
 }
 
@@ -2357,10 +2333,7 @@ pub async fn fetch_scholar_works(
         .map(String::from);
     let clean_orcid = orcid
         .and_then(extract_orcid);
-    let clean_name = scholar_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !contains_cjk(s))
-        .map(String::from);
+    let clean_name = scholar_name.and_then(openalex::extract_latin_name_from_scholar);
     let clean_aff = affiliation
         .map(str::trim)
         .filter(|s| !s.is_empty() && !contains_cjk(s))
@@ -2434,43 +2407,162 @@ pub async fn fetch_scholar_works(
         }
     }
 
-    let mut deduped = dedupe_works(works);
-    deduped.truncate(limit);
-    Ok(deduped)
+    let deduped = dedupe_works(works);
+    let mut verified: Vec<PubMedWorkRecord> = deduped
+        .into_iter()
+        .filter(|w| {
+            work_matches_pubmed_scholar(
+                w,
+                clean_name.as_deref(),
+                clean_orcid.as_deref(),
+                affiliation,
+            )
+        })
+        .collect();
+    verified.truncate(limit);
+    Ok(verified)
 }
 
-fn names_likely_same_person(a: &str, b: &str) -> bool {
-    let ta: Vec<String> = a
-        .split_whitespace()
-        .map(normalize_alpha)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let tb: Vec<String> = b
-        .split_whitespace()
-        .map(normalize_alpha)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if ta.is_empty() || tb.is_empty() {
+/// Validates a PubMed / Europe PMC paper against a tracked scholar's name, ORCID, and affiliation.
+/// Prevents both author-name collisions (`Xinyi Chen` / `Shuchang Chen` vs `Xin Chen`) and
+/// multicenter affiliation cross-hits (where a homonym co-authored with someone at the tracked hospital).
+pub fn work_matches_pubmed_scholar(
+    work: &PubMedWorkRecord,
+    scholar_name: Option<&str>,
+    orcid: Option<&str>,
+    affiliation: Option<&str>,
+) -> bool {
+    if openalex::is_excluded_data_or_code_repository(&work.venue, &work.doi, &work.url) {
         return false;
     }
-    let set_a: HashSet<&str> = ta.iter().map(String::as_str).collect();
-    let set_b: HashSet<&str> = tb.iter().map(String::as_str).collect();
-    if set_a == set_b {
+
+    let target_orcid = orcid.and_then(extract_orcid);
+    let target_name = scholar_name.and_then(openalex::extract_latin_name_from_scholar);
+    let target_aff = affiliation.map(str::trim).filter(|s| !s.is_empty());
+
+    if target_orcid.is_none() && target_name.is_none() {
         return true;
     }
-    // Check matching surname (last token) + matching first initial (e.g. "Chuan-Ju Liu" vs "C.-J. Liu")
-    let (Some(la), Some(lb)) = (ta.last(), tb.last()) else {
-        return false;
-    };
-    if la == lb {
-        let fa = ta.first().map(String::as_str).unwrap_or_default();
-        let fb = tb.first().map(String::as_str).unwrap_or_default();
-        if fa.chars().next() == fb.chars().next() && fa.chars().next().is_some() {
+
+    let target_aff_tokens = target_aff
+        .map(openalex::distinctive_institution_tokens)
+        .unwrap_or_default();
+
+    if work.author_details.is_empty() {
+        if let Some(ref name) = target_name {
+            if work.authors.is_empty() {
+                return false;
+            }
+            return work.authors.iter().any(|au| {
+                let m = openalex::match_author_names(name, au);
+                if openalex::is_full_latin_name(name) && openalex::is_full_latin_name(au) {
+                    m >= openalex::AuthorNameMatch::MiddleNameExpanded
+                } else {
+                    m >= openalex::AuthorNameMatch::InitialOnly
+                }
+            });
+        }
+        return true;
+    }
+
+    // Pure CJK scholar name (or empty name) with ORCID: PubMed XML omits `<Identifier Source="ORCID">`
+    // on ~70-80% of articles even when retrieved via `orcid[auid]` / `AUTHORID:"orcid"`.
+    // Never drop such papers merely because XML ORCID tags are absent; only reject if EVERY author
+    // explicitly carries a conflicting ORCID and no author matches the scholar's affiliation.
+    if target_name.is_none() {
+        if let Some(ref t_orcid) = target_orcid {
+            if work
+                .author_details
+                .iter()
+                .any(|au| !au.orcid.is_empty() && au.orcid.eq_ignore_ascii_case(t_orcid))
+            {
+                return true;
+            }
+            if work.author_details.iter().any(|au| au.orcid.is_empty()) {
+                return true;
+            }
+            if !target_aff_tokens.is_empty() {
+                let t_aff = target_aff.unwrap_or_default();
+                let aff_hit = work.author_details.iter().any(|au| {
+                    let au_aff_clean = strip_affiliation_email(&au.affiliation);
+                    let au_aff_tokens = openalex::distinctive_institution_tokens(&au_aff_clean);
+                    !au_aff_tokens.is_empty()
+                        && openalex::affiliation_overlap_score(t_aff, &au_aff_clean)
+                            .max(affiliation_similarity(t_aff, &au_aff_clean))
+                            >= 0.5
+                });
+                if aff_hit {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+
+    let parsed_name = target_name.as_deref().map(|n| ParsedScholarQuery {
+        raw: n.to_string(),
+        orcid: None,
+        is_raw_pubmed_syntax: false,
+        author_name: n.to_string(),
+        affiliation_hint: target_aff.map(String::from),
+        topic_hint: None,
+    });
+
+    for au in &work.author_details {
+        if let Some(ref t_orcid) = target_orcid {
+            if !au.orcid.is_empty() && au.orcid.eq_ignore_ascii_case(t_orcid) {
+                return true;
+            }
+        }
+
+        let Some(ref parsed) = parsed_name else {
+            continue;
+        };
+        if !author_matches_query(au, parsed) {
+            continue;
+        }
+
+        let au_aff_clean = strip_affiliation_email(&au.affiliation);
+        let au_aff_tokens = openalex::distinctive_institution_tokens(&au_aff_clean);
+        let comparable_affs = !target_aff_tokens.is_empty() && !au_aff_tokens.is_empty();
+        let aff_overlap = if comparable_affs {
+            let t_aff = target_aff.unwrap_or_default();
+            openalex::affiliation_overlap_score(t_aff, &au_aff_clean)
+                .max(affiliation_similarity(t_aff, &au_aff_clean))
+        } else {
+            0.0
+        };
+
+        if let Some(ref t_orcid) = target_orcid {
+            if !au.orcid.is_empty() && !au.orcid.eq_ignore_ascii_case(t_orcid) {
+                if comparable_affs && aff_overlap >= 0.5 {
+                    return true;
+                }
+                continue;
+            }
+        }
+
+        if comparable_affs {
+            if aff_overlap >= 0.45 {
+                return true;
+            }
+            continue;
+        }
+
+        let fore_alpha_len = au.fore_name.chars().filter(|c| c.is_alphabetic()).count();
+        let has_full_fore = fore_alpha_len >= 3
+            || (fore_alpha_len == 2 && au.fore_name.chars().any(|c| c.is_lowercase()));
+        if has_full_fore || target_aff_tokens.is_empty() {
             return true;
         }
     }
-    // Also handle reversed Chinese order ("Zhang Changqing" vs "Changqing Zhang")
-    ta.len() == 2 && tb.len() == 2 && ta[0] == tb[1] && ta[1] == tb[0]
+
+    false
+}
+
+pub fn names_likely_same_person(a: &str, b: &str) -> bool {
+    openalex::match_author_names(a, b) >= openalex::AuthorNameMatch::MiddleNameExpanded
 }
 
 /// Executes a raw AI-constructed PubMed boolean term (plus optional Europe PMC query)
@@ -2557,22 +2649,57 @@ pub fn merge_pubmed_and_openalex(
     for oa in oa_candidates {
         let cand = oa.candidate;
         let match_idx = merged.iter().position(|pm| {
-            if !pm.orcid.is_empty()
-                && !cand.orcid.is_empty()
-                && pm.orcid.eq_ignore_ascii_case(&cand.orcid)
-            {
-                return true;
+            // 1. Authoritative ORCID comparison: matching ORCIDs ALWAYS merge;
+            //    CONFLICTING non-empty ORCIDs NEVER auto-merge!
+            if !pm.orcid.is_empty() && !cand.orcid.is_empty() {
+                return pm.orcid.eq_ignore_ascii_case(&cand.orcid);
             }
-            if !names_likely_same_person(&pm.display_name, &cand.display_name) {
+
+            // 2. Strict person name check (rejects "Xin Chen" <-> "Xinyi Chen" / "Shuchang Chen",
+            //    and rejects abbreviated "X. Chen" alias when OpenAlex display_name is "Xinyi Chen")
+            let name_match = openalex::match_scholar_to_openalex_author(
+                &pm.display_name,
+                &cand.display_name,
+                &oa.name_alternatives,
+            );
+            if name_match < openalex::AuthorNameMatch::MiddleNameExpanded {
                 return false;
             }
-            // Same name: require either matching affiliation or unique single candidate
+
+            // 3. Affiliation & biomedical domain check: never blindly merge PubMed-only scholars
+            //    onto unrelated OpenAlex profiles!
             if pm.affiliation.is_empty() || oa.all_affiliations.is_empty() {
-                return merged.len() == 1;
+                let topic_overlap = pm.topics.iter().any(|pt| {
+                    let pt_lc = openalex::fold_latin_ascii(pt);
+                    cand.topics.iter().any(|ot| {
+                        let ot_lc = openalex::fold_latin_ascii(ot);
+                        pt_lc.len() >= 4
+                            && (ot_lc.contains(&pt_lc) || pt_lc.contains(&ot_lc))
+                    })
+                });
+                return oa.is_biomedical
+                    && name_match >= openalex::AuthorNameMatch::Exact
+                    && topic_overlap;
             }
-            oa.all_affiliations
+
+            let best_aff = oa
+                .all_affiliations
                 .iter()
-                .any(|aff| affiliation_similarity(&pm.affiliation, aff) >= 0.4)
+                .map(|aff| {
+                    openalex::affiliation_overlap_score(&pm.affiliation, aff)
+                        .max(affiliation_similarity(&pm.affiliation, aff))
+                })
+                .fold(0.0f64, f64::max);
+
+            if best_aff < 0.45 {
+                return false;
+            }
+
+            if !oa.is_biomedical && best_aff < 0.75 {
+                return false;
+            }
+
+            true
         });
 
         if let Some(idx) = match_idx {
@@ -3057,5 +3184,340 @@ mod tests {
         assert!(!disp.contains("doctor@sjtu.edu.cn"));
         let anchor = extract_institution_anchor(raw);
         assert!(anchor.contains("Shanghai Sixth People's Hospital"));
+    }
+
+    #[test]
+    fn test_author_matches_query_rejects_prefix_and_sibling_collisions() {
+        let q = parse_scholar_query("Xin Chen", None);
+        let make_au = |fore: &str, last: &str, init: &str| PubMedAuthorDetail {
+            full_name: format!("{fore} {last}"),
+            last_name: last.into(),
+            fore_name: fore.into(),
+            initials: init.into(),
+            orcid: String::new(),
+            affiliation: String::new(),
+        };
+
+        assert!(author_matches_query(&make_au("Xin", "Chen", "X"), &q));
+        assert!(author_matches_query(&make_au("XIN", "CHEN", "X"), &q));
+        assert!(!author_matches_query(&make_au("Xinyi", "Chen", "X"), &q));
+        assert!(!author_matches_query(&make_au("Xin-Yi", "Chen", "XY"), &q));
+        assert!(!author_matches_query(&make_au("Shuchang", "Chen", "S"), &q));
+        assert!(!author_matches_query(&make_au("Yuxin", "Chen", "Y"), &q));
+        assert!(!author_matches_query(&make_au("Ming-Xin", "Chen", "MX"), &q));
+
+        let q_init = parse_scholar_query("Weber F", None);
+        assert!(author_matches_query(&make_au("Francis", "Weber", "F"), &q_init));
+        let q_dj = parse_scholar_query("Miller DJ", None);
+        assert!(author_matches_query(&make_au("David J", "Miller", "DJ"), &q_dj));
+        let q_hyp = parse_scholar_query("Wei-Ming Lin", None);
+        assert!(author_matches_query(&make_au("Weiming", "Lin", "W"), &q_hyp));
+
+        assert!(!names_likely_same_person("Xin Chen", "Xinyi Chen"));
+        assert!(!names_likely_same_person("Xin Chen", "Shuchang Chen"));
+        assert!(names_likely_same_person("Xin Chen", "Chen Xin"));
+        assert!(names_likely_same_person("Wei-Ming Lin", "Weiming Lin"));
+        assert!(names_likely_same_person("David J Miller", "David John Miller"));
+    }
+
+    #[test]
+    fn test_merge_pubmed_and_openalex_preserves_pubmed_only_and_rejects_orcid_or_name_conflicts() {
+        let pm_xin = PubMedScholarCandidate {
+            source: "pubmed".into(),
+            openalex_id: String::new(),
+            pubmed_query: "\"Xin Chen\"[Author] AND \"Pacific General Hospital\"[Affiliation]".into(),
+            display_name: "Xin Chen".into(),
+            affiliation: "Department of Oncology, Pacific General Hospital, Stanford University, USA".into(),
+            orcid: "0000-0002-5000-1189".into(),
+            h_index: 12,
+            works_count: 45,
+            citations_count: 800,
+            topics: vec!["Immunotherapy".into(), "Tumor Microenvironment".into()],
+            recent_journals: vec!["Nature Medicine".into()],
+            sample_papers: Vec::new(),
+        };
+
+        let oa_wrong_xinyi = OpenAlexAuthorEnriched {
+            candidate: crate::core_models::OpenAlexAuthorCandidate {
+                openalex_id: "A5060000001".into(),
+                display_name: "Xinyi Chen".into(),
+                affiliation: "Mayo Clinic".into(),
+                orcid: "0000-0002-1800-4562".into(),
+                h_index: 34,
+                works_count: 175,
+                citations_count: 3457,
+                topics: vec!["Lymphoma Diagnosis and Treatment".into()],
+            },
+            all_affiliations: vec!["Mayo Clinic".into()],
+            name_alternatives: vec!["X. Chen".into(), "Chen, X.".into(), "Xinyi Chen".into()],
+            is_biomedical: true,
+        };
+
+        // 1. PubMed Xin Chen + unrelated OpenAlex Xinyi Chen MUST NOT merge
+        let res1 = merge_pubmed_and_openalex(vec![pm_xin.clone()], vec![oa_wrong_xinyi]);
+        let pm_entry = res1
+            .iter()
+            .find(|c| c.display_name == "Xin Chen")
+            .expect("PubMed Xin Chen preserved");
+        assert_eq!(pm_entry.source, "pubmed");
+        assert_eq!(pm_entry.openalex_id, "");
+        assert_eq!(pm_entry.orcid, "0000-0002-5000-1189");
+
+        // 2. PubMed-only scholar without ORCID/affiliation MUST NOT blindly merge on `merged.len() == 1`
+        let pm_only_no_orcid = PubMedScholarCandidate {
+            orcid: String::new(),
+            affiliation: String::new(),
+            ..pm_xin.clone()
+        };
+        let oa_unrelated_xin = OpenAlexAuthorEnriched {
+            candidate: crate::core_models::OpenAlexAuthorCandidate {
+                openalex_id: "A5099999999".into(),
+                display_name: "Xin Chen".into(),
+                affiliation: String::new(),
+                orcid: String::new(),
+                h_index: 50,
+                works_count: 300,
+                citations_count: 12000,
+                topics: vec!["Photovoltaic Power Systems".into()],
+            },
+            all_affiliations: Vec::new(),
+            name_alternatives: vec!["Xin Chen".into()],
+            is_biomedical: false,
+        };
+        let res2 = merge_pubmed_and_openalex(vec![pm_only_no_orcid], vec![oa_unrelated_xin]);
+        assert_eq!(res2.len(), 2);
+        let pm_kept = res2.iter().find(|c| c.source == "pubmed").unwrap();
+        assert_eq!(pm_kept.openalex_id, "");
+
+        // 3. Matching ORCID merges cleanly into `source = "merged"`
+        let oa_real_xin = OpenAlexAuthorEnriched {
+            candidate: crate::core_models::OpenAlexAuthorCandidate {
+                openalex_id: "A5100001001".into(),
+                display_name: "Xin Chen".into(),
+                affiliation: "Pacific General Hospital".into(),
+                orcid: "0000-0002-5000-1189".into(),
+                h_index: 25,
+                works_count: 135,
+                citations_count: 1748,
+                topics: vec!["Cancer Immunotherapy".into()],
+            },
+            all_affiliations: vec![
+                "Stanford University".into(),
+                "Pacific General Hospital".into(),
+            ],
+            name_alternatives: vec!["Xin Chen".into()],
+            is_biomedical: true,
+        };
+        let res3 = merge_pubmed_and_openalex(vec![pm_xin], vec![oa_real_xin]);
+        assert_eq!(res3.len(), 1);
+        assert_eq!(res3[0].source, "merged");
+        assert_eq!(res3[0].openalex_id, "A5100001001");
+    }
+
+    #[test]
+    fn test_work_matches_pubmed_scholar_filters_wrong_authors_and_multicenter_homonyms() {
+        let make_work = |details: Vec<PubMedAuthorDetail>| PubMedWorkRecord {
+            external_id: "pmid:41900001".into(),
+            pmid: "41900001".into(),
+            pmcid: String::new(),
+            title: "Targeted Immunotherapy Outcomes".into(),
+            authors: details.iter().map(|d| d.full_name.clone()).collect(),
+            author_details: details,
+            venue: "Nature Medicine".into(),
+            year: Some(2026),
+            published_date: "2026-03-27".into(),
+            doi: "10.1038/s41591-026-00001-1".into(),
+            url: "https://pubmed.ncbi.nlm.nih.gov/41900001/".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+            mesh_terms: Vec::new(),
+            keywords: Vec::new(),
+            citation_count: None,
+            source: "pubmed".into(),
+        };
+
+        let pac_aff = Some("Department of Oncology, Pacific General Hospital, Stanford University, USA");
+
+        let wrong_authors_work = make_work(vec![
+            PubMedAuthorDetail {
+                full_name: "Xinyi Chen".into(),
+                last_name: "Chen".into(),
+                fore_name: "Xinyi".into(),
+                initials: "X".into(),
+                orcid: String::new(),
+                affiliation: "Pacific General Hospital, Stanford University".into(),
+            },
+            PubMedAuthorDetail {
+                full_name: "Shuchang Chen".into(),
+                last_name: "Chen".into(),
+                fore_name: "Shuchang".into(),
+                initials: "S".into(),
+                orcid: String::new(),
+                affiliation: "Northern Polytechnic Institute".into(),
+            },
+        ]);
+        assert!(!work_matches_pubmed_scholar(
+            &wrong_authors_work,
+            Some("Xin Chen"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+
+        // Multicenter homonym: Xin Chen is at unrelated hospital while co-author is at tracked hospital -> REJECTED
+        let multicenter_homonym = make_work(vec![
+            PubMedAuthorDetail {
+                full_name: "Xin Chen".into(),
+                last_name: "Chen".into(),
+                fore_name: "Xin".into(),
+                initials: "X".into(),
+                orcid: String::new(),
+                affiliation: "Eastern Memorial Hospital, Boston, USA".into(),
+            },
+            PubMedAuthorDetail {
+                full_name: "Jian Li".into(),
+                last_name: "Li".into(),
+                fore_name: "Jian".into(),
+                initials: "J".into(),
+                orcid: String::new(),
+                affiliation: "Pacific General Hospital, Stanford University".into(),
+            },
+        ]);
+        assert!(!work_matches_pubmed_scholar(
+            &multicenter_homonym,
+            Some("Xin Chen"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+
+        let real_work = make_work(vec![PubMedAuthorDetail {
+            full_name: "Xin Chen".into(),
+            last_name: "Chen".into(),
+            fore_name: "Xin".into(),
+            initials: "X".into(),
+            orcid: String::new(),
+            affiliation: "Department of Oncology, Pacific General Hospital, Stanford University".into(),
+        }]);
+        assert!(work_matches_pubmed_scholar(
+            &real_work,
+            Some("Xin Chen"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+    }
+
+    #[test]
+    fn test_work_matches_pubmed_scholar_cjk_and_mixed_with_orcid() {
+        let make_work = |venue: &str, doi: &str, details: Vec<PubMedAuthorDetail>| PubMedWorkRecord {
+            external_id: "pmid:41900002".into(),
+            pmid: "41900002".into(),
+            pmcid: String::new(),
+            title: "Immunotherapy Clinical Cohort".into(),
+            authors: details.iter().map(|d| d.full_name.clone()).collect(),
+            author_details: details,
+            venue: venue.into(),
+            year: Some(2026),
+            published_date: "2026-04-01".into(),
+            doi: doi.into(),
+            url: "https://pubmed.ncbi.nlm.nih.gov/41900002/".into(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+            mesh_terms: Vec::new(),
+            keywords: Vec::new(),
+            citation_count: None,
+            source: "pubmed".into(),
+        };
+
+        let pac_aff = Some("Pacific General Hospital, Stanford University, USA");
+
+        // Pure CJK scholar ("陈新") + ORCID on PubMed paper WITHOUT XML ORCID tags -> ACCEPTED
+        let pm_no_xml_orcid = make_work(
+            "Lancet Oncology",
+            "10.1016/s1470-2045(26)00001-1",
+            vec![
+                PubMedAuthorDetail {
+                    full_name: "Yifan Zhang".into(),
+                    last_name: "Zhang".into(),
+                    fore_name: "Yifan".into(),
+                    initials: "Y".into(),
+                    orcid: String::new(),
+                    affiliation: "Pacific General Hospital, Stanford University".into(),
+                },
+                PubMedAuthorDetail {
+                    full_name: "Xin Chen".into(),
+                    last_name: "Chen".into(),
+                    fore_name: "Xin".into(),
+                    initials: "X".into(),
+                    orcid: String::new(),
+                    affiliation: "Pacific General Hospital, Stanford University".into(),
+                },
+            ],
+        );
+        assert!(work_matches_pubmed_scholar(
+            &pm_no_xml_orcid,
+            Some("陈新"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+
+        // Figshare dataset -> REJECTED even for pure CJK scholar
+        let figshare_item = make_work(
+            "Figshare",
+            "10.6084/m9.figshare.32681988",
+            pm_no_xml_orcid.author_details.clone(),
+        );
+        assert!(!work_matches_pubmed_scholar(
+            &figshare_item,
+            Some("陈新"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+
+        // All authors have explicit conflicting ORCID at unrelated institution -> REJECTED
+        let all_conflicting = make_work(
+            "BMC Medicine",
+            "10.1186/s12916-026-00001-1",
+            vec![PubMedAuthorDetail {
+                full_name: "Xinyi Chen".into(),
+                last_name: "Chen".into(),
+                fore_name: "Xinyi".into(),
+                initials: "X".into(),
+                orcid: "0000-0002-1800-4562".into(),
+                affiliation: "Mayo Clinic, Rochester, MN".into(),
+            }],
+        );
+        assert!(!work_matches_pubmed_scholar(
+            &all_conflicting,
+            Some("陈新"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+
+        // Mixed CJK+Latin scholar ("陈新 (Xin Chen)") + ORCID without XML ORCID:
+        // accepts real Xin Chen, rejects Xinyi Chen
+        assert!(work_matches_pubmed_scholar(
+            &pm_no_xml_orcid,
+            Some("陈新 (Xin Chen)"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
+
+        let xinyi_pac = make_work(
+            "BMC Medicine",
+            "10.1186/s12916-026-00002-2",
+            vec![PubMedAuthorDetail {
+                full_name: "Xinyi Chen".into(),
+                last_name: "Chen".into(),
+                fore_name: "Xinyi".into(),
+                initials: "X".into(),
+                orcid: String::new(),
+                affiliation: "Pacific General Hospital, Stanford University".into(),
+            }],
+        );
+        assert!(!work_matches_pubmed_scholar(
+            &xinyi_pac,
+            Some("陈新 (Xin Chen)"),
+            Some("0000-0002-5000-1189"),
+            pac_aff,
+        ));
     }
 }

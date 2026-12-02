@@ -378,11 +378,13 @@ pub struct CustomApiStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderStatus {
-    pub active_provider: String, // "codex_cli" | "custom_api"
+    pub active_provider: String, // "codex_cli" | "antigravity_cli" | "custom_api"
     pub ready: bool,
     pub summary: String,
     pub active_model: String,
     pub codex: CodexStatus,
+    #[serde(default)]
+    pub agy: Option<crate::agy_service::AgyStatus>,
     pub custom_api: CustomApiStatus,
 }
 
