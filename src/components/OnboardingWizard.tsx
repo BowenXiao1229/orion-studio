@@ -59,7 +59,7 @@ const EFFORT_ITEMS: Array<{ value: ReasoningEffort; label: string }> = [
 ];
 
 const COLOR_SWATCHES = [
-  "#2f81f7",
+  "#2f75c3",
   "#6366f1",
   "#10b981",
   "#f0883e",
@@ -82,7 +82,7 @@ export function OnboardingWizard({
   const [step, setStep] = useState<WizardStep>(0);
   const [stepDir, setStepDir] = useState<1 | -1>(1);
   const [saving, setSaving] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.6");
+  const [appVersion, setAppVersion] = useState("1.5.7");
   const wasOpenRef = useRef(false);
   const hydratedSettingsRef = useRef(false);
 
@@ -597,10 +597,10 @@ export function OnboardingWizard({
                         className="text-[13px] font-semibold"
                         style={{ color: "var(--text-primary)" }}
                       >
-                        {tr("深色科研舱", "Dark Mode")}
+                        {tr("深色模式", "Dark Mode")}
                       </div>
                       <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {tr("PhD Studio 高密度暗色", "PhD Studio high-density dark")}
+                        {tr("中性纯黑暗色外观", "Neutral dark appearance")}
                       </div>
                     </div>
                   </button>
@@ -621,10 +621,10 @@ export function OnboardingWizard({
                         className="text-[13px] font-semibold"
                         style={{ color: "var(--text-primary)" }}
                       >
-                        {tr("浅色实验笔记", "Light Mode")}
+                        {tr("浅色模式", "Light Mode")}
                       </div>
                       <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {tr("ScholarFlow 清爽亮色", "ScholarFlow crisp light")}
+                        {tr("清爽明亮浅色外观", "Clean bright appearance")}
                       </div>
                     </div>
                   </button>

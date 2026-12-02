@@ -402,6 +402,7 @@ mod tests {
             custom_api_saved_models: Vec::new(),
             nav_order: Vec::new(),
             language: "auto".into(),
+            contrast: "default".into(),
         }
     }
 

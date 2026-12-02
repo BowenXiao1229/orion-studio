@@ -14,6 +14,7 @@ export interface PageProps {
 }
 
 export type ResolvedTheme = "dark" | "light";
+export type ContrastPreference = "default" | "strong";
 
 function readDomTheme(): ResolvedTheme {
   if (typeof document === "undefined") return "dark";
@@ -26,6 +27,11 @@ function readDomTheme(): ResolvedTheme {
   return "dark";
 }
 
+function readDomContrast(): ContrastPreference {
+  if (typeof document === "undefined") return "default";
+  return document.documentElement.getAttribute("data-contrast") === "strong" ? "strong" : "default";
+}
+
 export function useOrionTheme(): ResolvedTheme {
   const [theme, setTheme] = useState<ResolvedTheme>(readDomTheme);
 
@@ -36,12 +42,30 @@ export function useOrionTheme(): ResolvedTheme {
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "class"],
+      attributeFilter: ["data-theme", "data-contrast", "class"],
     });
     return () => observer.disconnect();
   }, []);
 
   return theme;
+}
+
+export function useOrionContrast(): ContrastPreference {
+  const [contrast, setContrast] = useState<ContrastPreference>(readDomContrast);
+
+  useEffect(() => {
+    setContrast(readDomContrast());
+    const observer = new MutationObserver(() => {
+      setContrast(readDomContrast());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-contrast", "data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  return contrast;
 }
 
 export function sanitizeHtml(html: string): string {

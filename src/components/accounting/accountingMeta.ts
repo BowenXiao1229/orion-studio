@@ -227,6 +227,41 @@ export function resolveExpenseImageSrc(expense: {
   return null;
 }
 
+export type DeliveryNoteFileKind = "image" | "pdf" | "other" | "";
+
+export function getDeliveryNoteFileKind(filePath?: string | null): DeliveryNoteFileKind {
+  const trimmed = filePath?.trim() ?? "";
+  if (!trimmed) return "";
+  if (/^data:application\/pdf/i.test(trimmed) || /\.pdf(?:[?#].*)?$/i.test(trimmed)) {
+    return "pdf";
+  }
+  if (
+    /^data:image\//i.test(trimmed) ||
+    /\.(png|jpe?g|webp|gif)(?:[?#].*)?$/i.test(trimmed)
+  ) {
+    return "image";
+  }
+  return "other";
+}
+
+export function getFilenameFromPath(filePath?: string | null): string {
+  const trimmed = filePath?.trim() ?? "";
+  if (!trimmed) return "";
+  const withoutQuery = trimmed.split(/[?#]/)[0] ?? trimmed;
+  const parts = withoutQuery.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
+export function resolveDeliveryNoteImageSrc(filePath?: string | null): string | null {
+  if (getDeliveryNoteFileKind(filePath) !== "image") return null;
+  const trimmed = filePath?.trim() ?? "";
+  if (!trimmed) return null;
+  if (/^(https?:|data:image\/|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return convertAssetUrl(trimmed);
+}
+
 export function sanitizeFilenamePart(input: string): string {
   return input
     .trim()

@@ -48,8 +48,10 @@ import {
   Modal,
   type PageProps,
   cn,
+  getChartThemePalette,
   getErrorMessage,
 } from "../components/SharedUi";
+import type { ContrastPreference } from "../components/ThemeContext";
 import { useI18n } from "../components/I18nContext";
 import {
   AnimatedNumber,
@@ -436,12 +438,12 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
 
   // Ref 5 weekly sparkline ECharts config
   const sparklineOption = useCallback(
-    (theme: "dark" | "light"): EChartsOption => {
-      const isDark = theme === "dark";
-      const accent = isDark ? "#2f81f7" : "#1677ff";
-      const tooltipBg = isDark ? "#191d26" : "#ffffff";
-      const tooltipBorder = isDark ? "#2f3646" : "#d0d7e2";
-      const tooltipText = isDark ? "#e6edf3" : "#1a202c";
+    (theme: "dark" | "light", contrast: ContrastPreference = "default"): EChartsOption => {
+      const palette = getChartThemePalette(theme, contrast);
+      const accent = palette.accent;
+      const tooltipBg = palette.tooltipBg;
+      const tooltipBorder = palette.tooltipBorder;
+      const tooltipText = palette.tooltipText;
       const maxVal = Math.max(2, ...analytics.weekCounts);
 
       return {
@@ -492,8 +494,8 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 x2: 0,
                 y2: 1,
                 colorStops: [
-                  { offset: 0, color: isDark ? "rgba(47,129,247,0.32)" : "rgba(22,119,255,0.22)" },
-                  { offset: 1, color: "rgba(47,129,247,0.0)" },
+                  { offset: 0, color: palette.accentSoft },
+                  { offset: 1, color: "rgba(47, 117, 195, 0.0)" },
                 ],
               },
             },

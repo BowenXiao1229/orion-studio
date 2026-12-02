@@ -681,7 +681,7 @@ export function CodexChatPane({
                               alt={tr("PDF 框选区域", "PDF selected region")}
                               className="mx-auto max-h-44 w-auto object-contain"
                             />
-                            <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-0.5 rounded bg-slate-950/70 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
+                            <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
                               <ZoomIn className="h-2.5 w-2.5" />
                               {msg.quotedPage
                                 ? tr("P.{p}", "p.{p}", { p: msg.quotedPage })

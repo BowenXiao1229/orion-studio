@@ -37,6 +37,7 @@ fn normalize_setting_key(raw: &str) -> &str {
         "customApiSavedModels" | "customApiSavedModelsJson" => "custom_api_saved_models_json",
         "navOrder" | "nav_order" => "nav_order",
         "language" => "language",
+        "contrast" | "uiContrast" | "ui_contrast" => "contrast",
         other => other,
     }
 }
@@ -188,6 +189,11 @@ pub fn settings_update_with_backend(
         }
         if key == "language" {
             let normalized = db::normalize_language_pref(&value);
+            db::set_setting(conn, key, normalized)?;
+            continue;
+        }
+        if key == "contrast" {
+            let normalized = db::normalize_contrast_pref(&value);
             db::set_setting(conn, key, normalized)?;
             continue;
         }
@@ -439,6 +445,43 @@ mod tests {
             assert_eq!(updated.language, expected, "raw language value: {raw}");
             assert_eq!(updated.theme, "light");
             assert_eq!(updated.user_name, "Dr. Orion");
+        }
+    }
+
+    #[test]
+    fn test_contrast_setting_validation_and_normalization() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let initial = db::load_app_settings(&conn).unwrap();
+        assert_eq!(initial.contrast, "default");
+
+        let mut seed_updates = HashMap::new();
+        seed_updates.insert("theme".into(), "light".into());
+        seed_updates.insert("language".into(), "en".into());
+        let seeded = settings_update_inner(&conn, seed_updates).unwrap();
+        assert_eq!(seeded.theme, "light");
+        assert_eq!(seeded.language, "en");
+        assert_eq!(seeded.contrast, "default");
+
+        for (key, raw, expected) in [
+            ("contrast", "strong", "strong"),
+            ("uiContrast", "HIGH", "strong"),
+            ("ui_contrast", " Strong ", "strong"),
+            ("contrast", "default", "default"),
+            ("uiContrast", "", "default"),
+            ("ui_contrast", "normal", "default"),
+            ("contrast", "invalid-mode", "default"),
+        ] {
+            let mut updates = HashMap::new();
+            updates.insert(key.into(), raw.into());
+            let updated = settings_update_inner(&conn, updates).unwrap();
+            assert_eq!(
+                updated.contrast, expected,
+                "key={key}, raw contrast value: {raw}"
+            );
+            assert_eq!(updated.theme, "light");
+            assert_eq!(updated.language, "en");
         }
     }
 

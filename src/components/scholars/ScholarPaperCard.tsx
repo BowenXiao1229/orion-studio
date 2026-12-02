@@ -165,7 +165,7 @@ export function ScholarPaperCard({
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-black/10 to-transparent" />
           </div>
         ) : (
-          <div className="flex h-full w-full flex-col justify-end bg-gradient-to-br from-[#1f293d] via-[#1a2234] to-[#141824] p-4 text-slate-100">
+          <div className="flex h-full w-full flex-col justify-end bg-gradient-to-br from-[#242424] via-[#1a1a1a] to-[#121212] p-4 text-white">
             <div className="text-lg font-bold tracking-tight text-white/90">
               {paper.venue ? paper.venue.slice(0, 22) : paper.source.toUpperCase()}
             </div>

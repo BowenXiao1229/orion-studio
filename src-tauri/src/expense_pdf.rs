@@ -440,6 +440,10 @@ pub fn build_expense_report_html(
                         escape_html(exp.invoice_no.trim())
                     ));
                 }
+                if !exp.delivery_note_path.trim().is_empty() {
+                    let dn_lbl = if is_en { "Delivery Note" } else { "送货单" };
+                    parts.push(format!("<span class=\"dn-pill\">{dn_lbl}</span>"));
+                }
                 if !exp.notes.trim().is_empty() {
                     parts.push(format!(
                         "<div class=\"notes-text\">{}</div>",
@@ -952,13 +956,24 @@ pub fn build_expense_report_html(
     .inv-pill {{
       display: inline-block;
       padding: 0 5px;
-      margin-bottom: 2px;
+      margin: 0 3px 2px 0;
       border-radius: 4px;
       background: #f8fafc;
       border: 1px solid #cbd5e1;
       color: #334155;
       font-size: 7.2pt;
       font-family: "Cascadia Code", "Consolas", monospace;
+    }}
+    .dn-pill {{
+      display: inline-block;
+      padding: 0 5px;
+      margin: 0 3px 2px 0;
+      border-radius: 4px;
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+      font-size: 7.2pt;
+      font-weight: 600;
     }}
     .notes-text {{
       font-size: 7.6pt;
@@ -1644,6 +1659,7 @@ mod tests {
                 product_url: "https://example.com/products/AB-2048".into(),
                 image_path: image_path.to_string(),
                 image_source_url: "https://example.com/img/ab2048.png".into(),
+                delivery_note_path: String::new(),
                 unit_price: 1680.0,
                 quantity: 2.0,
                 total_amount: 3360.0,
@@ -1671,6 +1687,7 @@ mod tests {
                 product_url: "javascript:alert(1)".into(),
                 image_path: String::new(),
                 image_source_url: String::new(),
+                delivery_note_path: String::new(),
                 unit_price: 215.5,
                 quantity: 1.0,
                 total_amount: 215.5,
@@ -1780,6 +1797,26 @@ mod tests {
         assert!(en_html.contains("All Research Lines"));
         assert!(!en_html.contains("data:image/png;base64,"));
         assert!(!en_html.contains("INV-001"));
+        assert!(!zh_html.contains("<span class=\"dn-pill\">"));
+        assert!(!en_html.contains("<span class=\"dn-pill\">"));
+
+        // Verify compact delivery note badge renders in ZH and EN when delivery_note_path is present
+        let mut items_with_dn = items.clone();
+        items_with_dn[0].delivery_note_path = temp_dir
+            .join("dn_receipt.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let zh_dn_html =
+            build_expense_report_html(&items_with_dn, &summary, &zh_input, "2026-11-20 14:30");
+        assert!(zh_dn_html.contains("<span class=\"dn-pill\">送货单</span>"));
+
+        let en_with_notes = ExpensePdfExportInput {
+            include_notes: Some(true),
+            ..en_input
+        };
+        let en_dn_html =
+            build_expense_report_html(&items_with_dn, &summary, &en_with_notes, "2026-11-20 14:30");
+        assert!(en_dn_html.contains("<span class=\"dn-pill\">Delivery Note</span>"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

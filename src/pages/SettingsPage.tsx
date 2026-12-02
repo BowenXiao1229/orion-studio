@@ -5,6 +5,7 @@ import {
   AppWindow,
   BookOpen,
   CheckCircle2,
+  Contrast,
   FolderOpen,
   GitBranch,
   Globe,
@@ -70,7 +71,11 @@ import {
   ORION_EASE_OUT_EXPO,
   ORION_SPRING_PILL,
 } from "../components/Motion";
-import { useTheme, type ThemePreference } from "../components/ThemeContext";
+import {
+  useTheme,
+  type ContrastPreference,
+  type ThemePreference,
+} from "../components/ThemeContext";
 import { useToast } from "../components/ToastContext";
 import { resolveLocale, useI18n } from "../components/I18nContext";
 
@@ -140,7 +145,7 @@ function formatBlockedFlushReason(
 }
 
 export default function SettingsPage(_props: PageProps) {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, contrast, setContrast } = useTheme();
   const { tr, languagePref, systemLocale, setLanguagePref, fmtDateTime } = useI18n();
   const toast = useToast();
 
@@ -1144,16 +1149,16 @@ export default function SettingsPage(_props: PageProps) {
                 {
                   id: "dark" as ThemePreference,
                   title: tr("深色模式", "Dark"),
-                  subtitle: tr("PhD Studio 高密度暗色", "PhD Studio high-density dark"),
+                  subtitle: tr("中性纯黑暗色外观", "Neutral dark appearance"),
                   icon: Moon,
-                  previewBg: "#0c0e12",
-                  previewCard: "#13161c",
-                  previewAccent: "#2f81f7",
+                  previewBg: "#101010",
+                  previewCard: "#161616",
+                  previewAccent: "#2f75c3",
                 },
                 {
                   id: "light" as ThemePreference,
                   title: tr("浅色模式", "Light"),
-                  subtitle: tr("ScholarFlow 清爽亮色", "ScholarFlow crisp light"),
+                  subtitle: tr("清爽明亮浅色外观", "Clean bright appearance"),
                   icon: Sun,
                   previewBg: "#f5f7fa",
                   previewCard: "#ffffff",
@@ -1164,9 +1169,9 @@ export default function SettingsPage(_props: PageProps) {
                   title: tr("跟随系统", "System"),
                   subtitle: tr("自动匹配操作系统外观", "Matches your OS appearance"),
                   icon: Monitor,
-                  previewBg: "linear-gradient(135deg, #0c0e12 50%, #f5f7fa 50%)",
-                  previewCard: "#191d26",
-                  previewAccent: "#2f81f7",
+                  previewBg: "linear-gradient(135deg, #101010 50%, #f5f7fa 50%)",
+                  previewCard: "#1c1c1c",
+                  previewAccent: "#2f75c3",
                 },
               ] as const
             ).map((opt) => {
@@ -1215,6 +1220,75 @@ export default function SettingsPage(_props: PageProps) {
                 </button>
               );
             })}
+          </div>
+
+          {/* Contrast Control */}
+          <div
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Contrast className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                <span
+                  className="text-[13.5px] font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {tr("对比度", "Contrast")}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {tr("提升边框与文本对比度", "Higher border and text contrast")}
+              </p>
+            </div>
+
+            <div
+              className="grid grid-cols-2 gap-1 rounded-xl border p-1"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+              role="radiogroup"
+              aria-label={tr("对比度", "Contrast")}
+            >
+              {(
+                [
+                  { value: "default" as ContrastPreference, label: tr("默认", "Default") },
+                  { value: "strong" as ContrastPreference, label: tr("增强", "Strong") },
+                ] as const
+              ).map((opt) => {
+                const active = contrast === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-ripple=""
+                    onClick={() => setContrast(opt.value)}
+                    className="relative cursor-pointer rounded-lg px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors"
+                    style={{
+                      color: active ? "var(--accent)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {active && (
+                      <ActivePill
+                        layoutId="settings-contrast-pill"
+                        className="pointer-events-none absolute inset-0 rounded-lg border"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          borderColor: "var(--accent-border)",
+                        }}
+                      />
+                    )}
+                    <span className="relative z-10">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div

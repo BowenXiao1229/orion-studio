@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.6-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
+[![Release](https://img.shields.io/badge/release-v1.5.7-2f75c3.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -35,9 +35,9 @@
 
 ### 实验记账与研究线 PDF 报表
 
-- **按研究线归类记账**：将试剂、耗材、抗体、试剂盒、仪器与外包服务支出归类到全局研究线，完整记录货号（Catalog/SKU）、规格、供应商、多币种金额、用于什么实验，并可关联 SOP 或实验记录。
-- **官网链接自动同步产品图片**：粘贴试剂/耗材官网链接即可自动解析商品信息并缓存高清缩略图至本地（同时支持本地图片上传与剪贴板 `Ctrl+V` 粘贴兜底）。
-- **按研究线一键导出 PDF 表格与 CSV**：支持勾选单条或多条研究线（或当前筛选结果）一键导出排版清晰、完整支持中文的横向/纵向 PDF 账目表格（可选含缩略图、备注与分币种小计），同时支持 UTF-8 CSV 导出。
+- **按研究线归类记账**：将试剂、耗材、抗体、试剂盒、仪器与外包服务支出归类到全局研究线，完整记录货号（Catalog/SKU）、规格、供应商、多币种金额、实验用途，并可关联 SOP 或实验记录，自动记忆表格/卡片视图偏好。
+- **商品图片与送货单附件**：粘贴官网链接即可抓取商品信息并缓存本地缩略图，同时支持通过剪贴板粘贴或本地上传附加图片 / PDF 格式送货单，列表与详情页可随时预览或直接打开。
+- **按研究线一键导出 PDF 表格与 CSV**：支持勾选单条或多条研究线（或当前筛选结果）一键导出排版清晰、完整支持中文的横向/纵向 PDF 账目表格（可选含缩略图、送货单标记、备注与分币种小计），同时支持 UTF-8 CSV 导出。
 
 ### 总看板与全局研究线
 
@@ -46,19 +46,19 @@
 - **跨模块研究线**：任意页面均可唤出右侧研究线抽屉，统一管理课题颜色、文献匹配关键词与跨模块统计，重命名时自动同步更新 Idea、时间轴、实验记录、随手记与实验账目。
 - **自定义侧栏顺序**：左侧主导航支持直接拖拽重排并持久化保存，设置页或顶栏菜单可一键恢复默认顺序；同时保留时间轴模块管理投稿与会议节点。
 
-### 灵感库与双主题支持
+### 灵感库、中性纯黑暗色主题与对比度切换
 
 ![灵感库与浅色主题](docs/screenshots/ideas-light.png)
 
-- 全局快捷键 `Ctrl+I` 随时记录想法，支持从 PDF 框选直接生成带图灵感，按「新 / 保留 / 已整理 / 丢弃」筛选流转，并提供完整的深色与浅色两套界面主题。
+- 全局快捷键 `Ctrl+I` 随时记录想法，支持从 PDF 框选直接生成带图灵感，按「新 / 保留 / 已整理 / 丢弃」筛选流转；提供中性纯黑暗色与清爽浅色双主题，并支持「默认 / 增强」对比度一键切换，覆盖全界面与图表。
 
 ---
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.5.6)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6) 下载最新 Windows 安装包：
+前往 [GitHub Releases (v1.5.7)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7) 下载最新 Windows 安装包：
 
-- `Orion Studio_1.5.6_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
+- `Orion Studio_1.5.7_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ## 配置说明

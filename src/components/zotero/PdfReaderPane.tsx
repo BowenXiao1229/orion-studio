@@ -2547,7 +2547,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
               initial={{ opacity: 0, y: 2 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.14, ease: EASE_OUT_EXPO }}
-              className="absolute right-1.5 bottom-1.5 rounded bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-xs"
+              className="absolute right-1.5 bottom-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-xs"
             >
               {Math.round(activeMarquee.width)} × {Math.round(activeMarquee.height)}
             </motion.span>

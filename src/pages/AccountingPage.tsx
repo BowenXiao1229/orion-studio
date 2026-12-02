@@ -14,7 +14,10 @@ import {
   Edit3,
   ExternalLink,
   FileDown,
+  FileText,
   FlaskConical,
+  FolderOpen,
+  Image as ImageIcon,
   LayoutGrid,
   Loader2,
   Package,
@@ -29,6 +32,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import type {
+  ContrastPreference,
   Expense,
   ExpenseFilter,
   ExpenseSummary,
@@ -46,6 +50,7 @@ import {
   labLogList,
   labSopList,
   openExternalUrl,
+  openPath,
   saveFile,
   topicList,
 } from "../lib/tauri";
@@ -82,9 +87,12 @@ import {
   formatQuantity,
   getCategoryMeta,
   getCurrencySymbol,
+  getDeliveryNoteFileKind,
+  getFilenameFromPath,
   getStatusMeta,
   getUrlHostname,
   normalizeHttpUrl,
+  resolveDeliveryNoteImageSrc,
   resolveExpenseImageSrc,
   roundMoney,
   sanitizeFilenamePart,
@@ -96,7 +104,57 @@ import "../components/accounting/accounting-print.css";
 
 type ViewMode = "table" | "grid";
 
+interface LightboxPreview {
+  title: string;
+  subtitle?: string;
+  src: string;
+  localPath?: string;
+  externalUrl?: string | null;
+}
+
+const ACCOUNTING_VIEW_MODE_KEY = "orion.accounting.viewMode.v1";
 const FALLBACK_LINE_COLOR = "#64748b";
+const DEFAULT_ACCENT_COLOR = "#2f75c3";
+
+function readCssVar(name: string, fallback: string): string {
+  if (typeof window === "undefined" || typeof document === "undefined") return fallback;
+  const value = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function getAccountingChartPalette(
+  theme: "dark" | "light",
+  contrast: ContrastPreference = "default",
+) {
+  const isDark = theme === "dark";
+  const isStrong = contrast === "strong";
+  return {
+    textPrimary: readCssVar("--text-primary", isDark ? "#ffffff" : isStrong ? "#0a0a0a" : "#1a202c"),
+    textSecondary: readCssVar(
+      "--text-secondary",
+      isDark ? (isStrong ? "#d4d4d4" : "#a1a1a1") : isStrong ? "#2d3748" : "#5a6577",
+    ),
+    bgElevated: readCssVar(
+      "--bg-elevated",
+      isDark ? (isStrong ? "#1f1f1f" : "#161616") : isStrong ? "#f3f5f9" : "#ffffff",
+    ),
+    borderSubtle: readCssVar(
+      "--border-subtle",
+      isDark ? (isStrong ? "#3d3d3d" : "#262626") : isStrong ? "#a8b2c1" : "#d0d7e2",
+    ),
+    accent: readCssVar(
+      "--accent",
+      isDark ? (isStrong ? "#4c96eb" : "#2f75c3") : isStrong ? "#0b5ed7" : "#1f6feb",
+    ),
+    splitLine: isDark
+      ? isStrong
+        ? "rgba(255,255,255,0.16)"
+        : "rgba(255,255,255,0.08)"
+      : isStrong
+        ? "rgba(15,23,42,0.16)"
+        : "rgba(15,23,42,0.07)",
+  };
+}
 
 function ExpenseThumbnail({
   expense,
@@ -190,7 +248,15 @@ export default function AccountingPage({ onNavigate }: PageProps) {
   const [currencyFilter, setCurrencyFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("table");
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    try {
+      return window.localStorage.getItem(ACCOUNTING_VIEW_MODE_KEY) === "grid"
+        ? "grid"
+        : "table";
+    } catch {
+      return "table";
+    }
+  });
   const [chartsOpen, setChartsOpen] = useState(true);
   const [chartCurrency, setChartCurrency] = useState<string>("CNY");
 
@@ -201,7 +267,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [lightboxExpense, setLightboxExpense] = useState<Expense | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxPreview | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
@@ -323,7 +389,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
     const map = new Map<string, string>();
     for (const t of topics) {
       if (t.name.trim()) {
-        map.set(t.name.trim(), t.color || "#2f81f7");
+        map.set(t.name.trim(), t.color || DEFAULT_ACCENT_COLOR);
       }
     }
     return map;
@@ -347,7 +413,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
       pills.push({
         key: name,
         label: name,
-        color: t.color || "#2f81f7",
+        color: t.color || DEFAULT_ACCENT_COLOR,
         count: counts.get(name) ?? 0,
       });
     }
@@ -456,21 +522,17 @@ export default function AccountingPage({ onNavigate }: PageProps) {
     const unassignedLabel = tr("未归类", "Unassigned");
     const sym = getCurrencySymbol(targetCurrency);
 
-    return (theme: "dark" | "light"): EChartsOption => {
-      const textPrimary = theme === "dark" ? "#e6edf3" : "#1a202c";
-      const textMuted = theme === "dark" ? "#8b949e" : "#5a6577";
-      const splitLineColor = theme === "dark" ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.07)";
-      const tooltipBg = theme === "dark" ? "rgba(20,24,34,0.95)" : "rgba(255,255,255,0.96)";
-      const tooltipBorder = theme === "dark" ? "#2f3646" : "#d0d7e2";
+    return (theme: "dark" | "light", contrast: ContrastPreference = "default"): EChartsOption => {
+      const palette = getAccountingChartPalette(theme, contrast);
 
       return {
         backgroundColor: "transparent",
         tooltip: {
           trigger: "axis",
           axisPointer: { type: "shadow" },
-          backgroundColor: tooltipBg,
-          borderColor: tooltipBorder,
-          textStyle: { color: textPrimary, fontSize: 12 },
+          backgroundColor: palette.bgElevated,
+          borderColor: palette.borderSubtle,
+          textStyle: { color: palette.textPrimary, fontSize: 12 },
           formatter: (params: unknown) => {
             const arr = Array.isArray(params) ? params : [params];
             const first = arr[0] as { name?: string; value?: number } | undefined;
@@ -487,9 +549,9 @@ export default function AccountingPage({ onNavigate }: PageProps) {
         },
         xAxis: {
           type: "value",
-          splitLine: { lineStyle: { color: splitLineColor } },
+          splitLine: { lineStyle: { color: palette.splitLine } },
           axisLabel: {
-            color: textMuted,
+            color: palette.textSecondary,
             fontSize: 11,
             formatter: (v: number) => `${sym}${v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}`,
           },
@@ -500,7 +562,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: {
-            color: textPrimary,
+            color: palette.textPrimary,
             fontSize: 11.5,
             width: 116,
             overflow: "truncate",
@@ -517,7 +579,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                 color:
                   k === UNASSIGNED_LINE_KEY
                     ? FALLBACK_LINE_COLOR
-                    : topicColorMap.get(k) || "#2f81f7",
+                    : topicColorMap.get(k) || palette.accent,
                 borderRadius: [0, 6, 6, 0],
               },
             })),
@@ -559,20 +621,16 @@ export default function AccountingPage({ onNavigate }: PageProps) {
         };
       });
 
-    return (theme: "dark" | "light"): EChartsOption => {
-      const textPrimary = theme === "dark" ? "#e6edf3" : "#1a202c";
-      const textMuted = theme === "dark" ? "#8b949e" : "#5a6577";
-      const tooltipBg = theme === "dark" ? "rgba(20,24,34,0.95)" : "rgba(255,255,255,0.96)";
-      const tooltipBorder = theme === "dark" ? "#2f3646" : "#d0d7e2";
-      const surfaceBg = theme === "dark" ? "#13161c" : "#ffffff";
+    return (theme: "dark" | "light", contrast: ContrastPreference = "default"): EChartsOption => {
+      const palette = getAccountingChartPalette(theme, contrast);
 
       return {
         backgroundColor: "transparent",
         tooltip: {
           trigger: "item",
-          backgroundColor: tooltipBg,
-          borderColor: tooltipBorder,
-          textStyle: { color: textPrimary, fontSize: 12 },
+          backgroundColor: palette.bgElevated,
+          borderColor: palette.borderSubtle,
+          textStyle: { color: palette.textPrimary, fontSize: 12 },
           formatter: (params: unknown) => {
             const p = params as { name?: string; value?: number; percent?: number };
             return `<div style="font-weight:600;">${p.name ?? ""}</div><div>${formatMoney(Number(p.value ?? 0), targetCurrency)} (${p.percent ?? 0}%)</div>`;
@@ -585,7 +643,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
           top: "middle",
           itemWidth: 10,
           itemHeight: 10,
-          textStyle: { color: textMuted, fontSize: 11.5 },
+          textStyle: { color: palette.textSecondary, fontSize: 11.5 },
         },
         series: [
           {
@@ -595,7 +653,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             avoidLabelOverlap: true,
             itemStyle: {
               borderRadius: 6,
-              borderColor: surfaceBg,
+              borderColor: palette.bgElevated,
               borderWidth: 2,
             },
             label: { show: false },
@@ -609,6 +667,65 @@ export default function AccountingPage({ onNavigate }: PageProps) {
       };
     };
   }, [chartCurrency, filteredSummary, filteredExpenses, isEn]);
+
+  const handleChangeViewMode = useCallback((mode: ViewMode) => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem(ACCOUNTING_VIEW_MODE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleOpenLocalTarget = useCallback(
+    async (targetPath: string, revealInFolder = false) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) return;
+      const ok = await openPath(trimmed, revealInFolder);
+      if (!ok) {
+        toast.error(tr("无法打开文件，请检查路径是否存在", "Failed to open file"));
+      }
+    },
+    [toast, tr],
+  );
+
+  const handlePreviewProductImage = useCallback((exp: Expense) => {
+    const src = resolveExpenseImageSrc({
+      imagePath: exp.imagePath,
+      imageSourceUrl: exp.imageSourceUrl,
+    });
+    if (!src) return;
+    setLightbox({
+      title: exp.itemName,
+      subtitle: [exp.vendor, exp.catalogNo, exp.spec].filter(Boolean).join(" · ") || undefined,
+      src,
+      localPath: exp.imagePath?.trim() || undefined,
+      externalUrl: normalizeHttpUrl(exp.productUrl),
+    });
+  }, []);
+
+  const handleOpenDeliveryNote = useCallback(
+    async (exp: Expense) => {
+      const notePath = exp.deliveryNotePath?.trim();
+      if (!notePath) return;
+      const kind = getDeliveryNoteFileKind(notePath);
+      if (kind === "image") {
+        const src = resolveDeliveryNoteImageSrc(notePath);
+        if (src) {
+          setLightbox({
+            title: `${exp.itemName} · ${tr("送货单", "Delivery Note")}`,
+            subtitle: getFilenameFromPath(notePath) || undefined,
+            src,
+            localPath: notePath,
+            externalUrl: null,
+          });
+          return;
+        }
+      }
+      await handleOpenLocalTarget(notePath, false);
+    },
+    [handleOpenLocalTarget, tr],
+  );
 
   const handleResetFilters = () => {
     setSelectedLine("__all__");
@@ -697,6 +814,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
         productUrl: exp.productUrl,
         imagePath: exp.imagePath,
         imageSourceUrl: exp.imageSourceUrl,
+        deliveryNotePath: exp.deliveryNotePath,
         unitPrice: exp.unitPrice,
         quantity: exp.quantity,
         totalAmount: exp.totalAmount,
@@ -832,9 +950,9 @@ export default function AccountingPage({ onNavigate }: PageProps) {
       <div className="accounting-screen-only mx-auto max-w-[1440px] space-y-5 px-6 py-6">
         {/* Header */}
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-3">
+          <div className="flex items-center gap-3">
             <div
-              className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
               style={{
                 backgroundColor: "var(--accent-soft)",
                 borderColor: "var(--accent-border)",
@@ -843,20 +961,12 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             >
               <Receipt className="h-5 w-5" />
             </div>
-            <div>
-              <h1
-                className="text-[20px] font-bold tracking-tight"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {tr("实验记账", "Lab Accounting")}
-              </h1>
-              <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                {tr(
-                  "按研究线管理试剂、耗材与技术服务采购，支持官网商品图同步与 PDF 表格导出",
-                  "Manage lab reagent, consumable, and service expenses by research line with photo sync and PDF table export",
-                )}
-              </p>
-            </div>
+            <h1
+              className="text-[20px] font-bold tracking-tight"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {tr("实验记账", "Lab Accounting")}
+            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1193,7 +1303,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
           <MotionCollapse open={chartsOpen}>
             {filteredExpenses.length === 0 ? (
               <div className="py-8 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                {tr("暂无匹配数据可供可视化分析", "No matching expenses to visualize")}
+                {tr("暂无图表数据", "No chart data")}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-2">
@@ -1372,7 +1482,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             <button
               type="button"
               data-active={viewMode === "table"}
-              onClick={() => setViewMode("table")}
+              onClick={() => handleChangeViewMode("table")}
               className="orion-segment-item inline-flex items-center gap-1"
               title={tr("表格视图", "Table View")}
             >
@@ -1382,7 +1492,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             <button
               type="button"
               data-active={viewMode === "grid"}
-              onClick={() => setViewMode("grid")}
+              onClick={() => handleChangeViewMode("grid")}
               className="orion-segment-item inline-flex items-center gap-1"
               title={tr("卡片视图", "Card Grid")}
             >
@@ -1404,18 +1514,12 @@ export default function AccountingPage({ onNavigate }: PageProps) {
               title={
                 hasAnyFilter
                   ? tr("没有符合筛选条件的账目", "No matching expenses found")
-                  : tr("暂无实验账目记录", "No lab expenses recorded yet")
+                  : tr("暂无账目记录", "No expenses yet")
               }
               description={
                 hasAnyFilter
-                  ? tr(
-                      "尝试放宽筛选条件，或切换到「全部研究线」查看完整账目。",
-                      "Try adjusting your filters or switching back to All Lines.",
-                    )
-                  : tr(
-                      "点击「新增账目」开始记录试剂、耗材或技术服务采购；粘贴官网链接即可自动抓取商品图片与参数。",
-                      'Click "New Expense" to track reagents, consumables, or services. Paste a product URL to auto-sync photos and details.',
-                    )
+                  ? tr("请调整筛选条件后重试", "Try adjusting your filters")
+                  : undefined
               }
               action={
                 hasAnyFilter ? (
@@ -1434,7 +1538,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                     className="orion-btn-primary px-4 py-2 text-[13px]"
                   >
                     <Plus className="h-4 w-4" />
-                    {tr("新增第一笔账目", "Add First Expense")}
+                    {tr("新增账目", "New Expense")}
                   </button>
                 )
               }
@@ -1461,7 +1565,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                     <th className="px-4 py-3">{tr("商品 / 品牌 / 规格", "Item / Brand / Spec")}</th>
                     <th className="px-3 py-3">{tr("货号", "Catalog No.")}</th>
                     <th className="px-3 py-3">{tr("所属研究线", "Research Line")}</th>
-                    <th className="px-3 py-3">{tr("用于什么实验", "Experiment Purpose")}</th>
+                    <th className="px-3 py-3">{tr("实验用途", "Purpose")}</th>
                     <th className="px-3 py-3 text-right">{tr("单价 × 数量 / 总额", "Price × Qty / Total")}</th>
                     <th className="px-3 py-3">{tr("日期与状态", "Date & Status")}</th>
                     <th className="px-4 py-3 text-right">{tr("操作", "Actions")}</th>
@@ -1473,9 +1577,10 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                     const statusMeta = getStatusMeta(exp.status);
                     const lineName = exp.researchLine.trim();
                     const lineColor = lineName
-                      ? topicColorMap.get(lineName) || "#2f81f7"
+                      ? topicColorMap.get(lineName) || DEFAULT_ACCENT_COLOR
                       : FALLBACK_LINE_COLOR;
                     const normalizedUrl = normalizeHttpUrl(exp.productUrl);
+                    const deliveryNoteKind = getDeliveryNoteFileKind(exp.deliveryNotePath);
                     const calcTotal = roundMoney(exp.unitPrice * exp.quantity);
                     const hasManualOverride = Math.abs(roundMoney(exp.totalAmount) - calcTotal) > 0.01;
 
@@ -1491,7 +1596,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                             <ExpenseThumbnail
                               expense={exp}
                               size={44}
-                              onPreview={setLightboxExpense}
+                              onPreview={handlePreviewProductImage}
                             />
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -1705,6 +1810,30 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                                 #{exp.invoiceNo}
                               </span>
                             )}
+                            {exp.deliveryNotePath?.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenDeliveryNote(exp)}
+                                title={
+                                  deliveryNoteKind === "pdf"
+                                    ? tr("打开送货单 PDF", "Open delivery note PDF")
+                                    : tr("预览送货单", "Preview delivery note")
+                                }
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors hover:bg-[var(--accent-soft)]"
+                                style={{
+                                  borderColor: "var(--accent-border)",
+                                  backgroundColor: "var(--bg-surface)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                {deliveryNoteKind === "pdf" ? (
+                                  <FileText className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <ImageIcon className="h-3 w-3 shrink-0" />
+                                )}
+                                <span>{tr("送货单", "Delivery Note")}</span>
+                              </button>
+                            )}
                           </div>
                         </td>
 
@@ -1776,9 +1905,10 @@ export default function AccountingPage({ onNavigate }: PageProps) {
               const statusMeta = getStatusMeta(exp.status);
               const lineName = exp.researchLine.trim();
               const lineColor = lineName
-                ? topicColorMap.get(lineName) || "#2f81f7"
+                ? topicColorMap.get(lineName) || DEFAULT_ACCENT_COLOR
                 : FALLBACK_LINE_COLOR;
               const normalizedUrl = normalizeHttpUrl(exp.productUrl);
+              const deliveryNoteKind = getDeliveryNoteFileKind(exp.deliveryNotePath);
 
               return (
                 <StaggerItem key={exp.id} index={idx}>
@@ -1789,7 +1919,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                         <ExpenseThumbnail
                           expense={exp}
                           size={56}
-                          onPreview={setLightboxExpense}
+                          onPreview={handlePreviewProductImage}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-2">
@@ -1868,6 +1998,31 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                             ) : (
                               <Copy className="h-2.5 w-2.5 opacity-55" />
                             )}
+                          </button>
+                        )}
+
+                        {exp.deliveryNotePath?.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenDeliveryNote(exp)}
+                            title={
+                              deliveryNoteKind === "pdf"
+                                ? tr("打开送货单 PDF", "Open delivery note PDF")
+                                : tr("预览送货单", "Preview delivery note")
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors hover:bg-[var(--accent-soft)]"
+                            style={{
+                              borderColor: "var(--accent-border)",
+                              backgroundColor: "var(--bg-surface)",
+                              color: "var(--accent)",
+                            }}
+                          >
+                            {deliveryNoteKind === "pdf" ? (
+                              <FileText className="h-2.5 w-2.5 shrink-0" />
+                            ) : (
+                              <ImageIcon className="h-2.5 w-2.5 shrink-0" />
+                            )}
+                            <span>{tr("送货单", "Delivery Note")}</span>
                           </button>
                         )}
                       </div>
@@ -1999,40 +2154,53 @@ export default function AccountingPage({ onNavigate }: PageProps) {
           confirmText={tr("确认删除", "Delete")}
         />
 
-        {/* Product Image Lightbox Modal */}
+        {/* Image Lightbox Modal (Product Photos & Delivery Notes) */}
         <Modal
-          open={Boolean(lightboxExpense)}
-          onClose={() => setLightboxExpense(null)}
+          open={Boolean(lightbox)}
+          onClose={() => setLightbox(null)}
           size="md"
-          title={lightboxExpense?.itemName}
-          subtitle={
-            lightboxExpense
-              ? [lightboxExpense.vendor, lightboxExpense.catalogNo, lightboxExpense.spec]
-                  .filter(Boolean)
-                  .join(" · ")
-              : undefined
-          }
+          title={lightbox?.title}
+          subtitle={lightbox?.subtitle}
           footer={
-            lightboxExpense && (
-              <div className="flex w-full items-center justify-between gap-2">
-                {normalizeHttpUrl(lightboxExpense.productUrl) ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const href = normalizeHttpUrl(lightboxExpense.productUrl);
-                      if (href) void openExternalUrl(href);
-                    }}
-                    className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    {tr("打开商品官网", "Open Product Page")}
-                  </button>
-                ) : (
-                  <span />
-                )}
+            lightbox && (
+              <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {lightbox.localPath && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenLocalTarget(lightbox.localPath!, false)}
+                        className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {tr("打开原文件", "Open File")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenLocalTarget(lightbox.localPath!, true)}
+                        className="orion-btn-ghost px-2.5 py-1.5 text-[12.5px]"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        {tr("打开目录", "Open Folder")}
+                      </button>
+                    </>
+                  )}
+                  {lightbox.externalUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (lightbox.externalUrl) void openExternalUrl(lightbox.externalUrl);
+                      }}
+                      className="orion-btn-secondary px-3 py-1.5 text-[12.5px]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      {tr("打开商品官网", "Open Product Page")}
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={() => setLightboxExpense(null)}
+                  onClick={() => setLightbox(null)}
                   className="orion-btn-primary px-3.5 py-1.5 text-[12.5px]"
                 >
                   {tr("关闭", "Close")}
@@ -2041,16 +2209,11 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             )
           }
         >
-          {lightboxExpense && (
+          {lightbox && (
             <div className="flex items-center justify-center rounded-xl bg-black/5 p-3">
               <img
-                src={
-                  resolveExpenseImageSrc({
-                    imagePath: lightboxExpense.imagePath,
-                    imageSourceUrl: lightboxExpense.imageSourceUrl,
-                  }) ?? ""
-                }
-                alt={lightboxExpense.itemName}
+                src={lightbox.src}
+                alt={lightbox.title}
                 className="max-h-[60vh] max-w-full rounded-lg object-contain"
               />
             </div>
@@ -2157,8 +2320,13 @@ export default function AccountingPage({ onNavigate }: PageProps) {
                       {exp.invoiceNo && (
                         <div className="accounting-print-mono">#{exp.invoiceNo}</div>
                       )}
+                      {exp.deliveryNotePath?.trim() && (
+                        <div style={{ fontSize: "9px", color: "#1d4ed8", fontWeight: 600 }}>
+                          {tr("已附送货单", "Delivery Note")}
+                        </div>
+                      )}
                       {exp.notes && <div>{exp.notes}</div>}
-                      {!exp.invoiceNo && !exp.notes && "—"}
+                      {!exp.invoiceNo && !exp.notes && !exp.deliveryNotePath?.trim() && "—"}
                     </td>
                   )}
                 </tr>

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts";
 import { useI18n } from "../I18nContext";
-import type { ResolvedTheme } from "./useOrionTheme";
+import { getChartThemePalette } from "../SharedUi";
+import { useOrionContrast, type ResolvedTheme } from "./useOrionTheme";
 
 interface ScholarSparklineProps {
   data: number[];
@@ -14,9 +15,10 @@ export function ScholarSparkline({
   data,
   labels,
   theme,
-  accentColor = "#3b82f6",
+  accentColor,
 }: ScholarSparklineProps) {
   const { locale, isEn } = useI18n();
+  const contrast = useOrionContrast();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 
@@ -45,7 +47,8 @@ export function ScholarSparkline({
 
     const safeData = data.length > 0 ? data : [0, 0, 0, 0, 0, 0];
     const maxVal = Math.max(1, ...safeData);
-    const isDark = theme === "dark";
+    const chartPalette = getChartThemePalette(theme, contrast);
+    const lineColor = accentColor ?? chartPalette.accent;
 
     const reduced =
       typeof window !== "undefined" &&
@@ -59,12 +62,12 @@ export function ScholarSparkline({
       tooltip: {
         trigger: "axis",
         confine: true,
-        backgroundColor: isDark ? "#181c26" : "#ffffff",
-        borderColor: isDark ? "#2a3142" : "#e2e8f0",
+        backgroundColor: chartPalette.tooltipBg,
+        borderColor: chartPalette.tooltipBorder,
         borderWidth: 1,
         padding: [4, 8],
         textStyle: {
-          color: isDark ? "#f1f5f9" : "#0f172a",
+          color: chartPalette.tooltipText,
           fontSize: 11,
         },
         formatter: (params: unknown) => {
@@ -99,15 +102,15 @@ export function ScholarSparkline({
           symbolSize: 5,
           lineStyle: {
             width: 1.8,
-            color: accentColor,
+            color: lineColor,
           },
           itemStyle: {
-            color: accentColor,
+            color: lineColor,
           },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: isDark ? "rgba(59, 130, 246, 0.28)" : "rgba(59, 130, 246, 0.22)" },
-              { offset: 1, color: "rgba(59, 130, 246, 0.01)" },
+              { offset: 0, color: chartPalette.accentSoft },
+              { offset: 1, color: "rgba(47, 117, 195, 0.01)" },
             ]),
           },
           markPoint: {
@@ -115,8 +118,8 @@ export function ScholarSparkline({
             symbolSize: 5,
             label: { show: false },
             itemStyle: {
-              color: "#60a5fa",
-              borderColor: isDark ? "#0f172a" : "#ffffff",
+              color: lineColor,
+              borderColor: chartPalette.surfaceBg,
               borderWidth: 1,
             },
             data: [
@@ -131,7 +134,7 @@ export function ScholarSparkline({
     };
 
     chart.setOption(option, true);
-  }, [data, labels, theme, accentColor, locale, isEn]);
+  }, [data, labels, theme, contrast, accentColor, locale, isEn]);
 
   return <div ref={containerRef} className="h-9 w-full" />;
 }

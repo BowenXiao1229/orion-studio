@@ -11,9 +11,12 @@ use serde_json::Value;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::core_commands::expenses::{expense_update_image_inner, normalize_currency};
+use crate::core_commands::expenses::{
+    expense_update_delivery_note_inner, expense_update_image_inner, normalize_currency,
+};
 use crate::core_models::{
-    ExpenseFetchMetaInput, ExpenseImageResult, ExpenseProductMetaResult, ExpenseSaveImageInput,
+    ExpenseDeliveryNoteResult, ExpenseFetchMetaInput, ExpenseImageResult,
+    ExpenseProductMetaResult, ExpenseSaveDeliveryNoteInput, ExpenseSaveImageInput,
 };
 use crate::scholar_avatar::detect_image_extension;
 use crate::state::AppState;
@@ -21,6 +24,8 @@ use crate::state::AppState;
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const MIN_IMAGE_BYTES: usize = 200;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MIN_DELIVERY_PDF_BYTES: usize = 100;
+const MAX_DELIVERY_NOTE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 const HTTP_TIMEOUT_SECS: u64 = 15;
 const MAX_CANDIDATE_IMAGES: usize = 12;
@@ -190,6 +195,92 @@ pub fn decode_base64_data_uri(data_uri: &str) -> Result<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(b64_payload.as_bytes())
         .map_err(|e| anyhow!("Invalid base64 image data: {e}"))
+}
+
+pub fn validate_delivery_note_bytes(bytes: &[u8]) -> Result<(&'static str, &'static str)> {
+    if bytes.len() > MAX_DELIVERY_NOTE_BYTES {
+        return Err(anyhow!(
+            "Delivery note exceeds maximum allowed size of {} MB",
+            MAX_DELIVERY_NOTE_BYTES / (1024 * 1024)
+        ));
+    }
+    if bytes.starts_with(b"%PDF-") {
+        if bytes.len() < MIN_DELIVERY_PDF_BYTES {
+            return Err(anyhow!(
+                "PDF delivery note is too small ({} bytes; minimum {MIN_DELIVERY_PDF_BYTES} bytes)",
+                bytes.len()
+            ));
+        }
+        return Ok(("pdf", "pdf"));
+    }
+    if let Some(ext) = detect_image_extension(bytes) {
+        if bytes.len() < MIN_IMAGE_BYTES {
+            return Err(anyhow!(
+                "Delivery note image is too small ({} bytes; minimum {MIN_IMAGE_BYTES} bytes)",
+                bytes.len()
+            ));
+        }
+        return Ok((ext, "image"));
+    }
+    Err(anyhow!(
+        "Unsupported delivery note format (expected JPG, PNG, WebP, GIF, or PDF)"
+    ))
+}
+
+pub fn save_delivery_note_bytes_to_media_dir(
+    media_dir: &Path,
+    bytes: &[u8],
+) -> Result<(PathBuf, &'static str)> {
+    let (ext, file_type) = validate_delivery_note_bytes(bytes)?;
+    fs::create_dir_all(media_dir).with_context(|| {
+        format!(
+            "Failed to create expense media directory: {}",
+            media_dir.display()
+        )
+    })?;
+    let file_name = format!("dn_{}.{ext}", Uuid::new_v4().simple());
+    let dest = media_dir.join(file_name);
+    fs::write(&dest, bytes)
+        .with_context(|| format!("Failed to write cached delivery note: {}", dest.display()))?;
+    Ok((dest, file_type))
+}
+
+pub fn decode_delivery_note_data_uri(data_uri: &str) -> Result<Vec<u8>> {
+    let trimmed = data_uri.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let is_image = lower.starts_with("data:image/");
+    let is_pdf = lower.starts_with("data:application/pdf;");
+    if !is_image && !is_pdf {
+        return Err(anyhow!(
+            "Data URI must be a data:image/* or data:application/pdf;base64 payload"
+        ));
+    }
+    let comma_idx = trimmed
+        .find(',')
+        .ok_or_else(|| anyhow!("Malformed data URI: missing comma separator"))?;
+    let header_part = &lower[..comma_idx];
+    if !header_part.contains(";base64") {
+        return Err(anyhow!(
+            "Only base64-encoded delivery note data URIs are supported"
+        ));
+    }
+    let b64_payload: String = trimmed[comma_idx + 1..]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if b64_payload.is_empty() {
+        return Err(anyhow!("Empty base64 delivery note payload"));
+    }
+    let max_b64_len = (MAX_DELIVERY_NOTE_BYTES / 3 + 2) * 4;
+    if b64_payload.len() > max_b64_len {
+        return Err(anyhow!(
+            "Delivery note exceeds maximum allowed size of {} MB",
+            MAX_DELIVERY_NOTE_BYTES / (1024 * 1024)
+        ));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(b64_payload.as_bytes())
+        .map_err(|e| anyhow!("Invalid base64 delivery note data: {e}"))
 }
 
 async fn read_response_capped(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
@@ -1249,6 +1340,89 @@ pub fn save_local_or_data_uri_image_inner(
     })
 }
 
+pub fn save_delivery_note_inner(
+    conn: &rusqlite::Connection,
+    media_dir: &Path,
+    expense_id: Option<&str>,
+    source: &str,
+) -> Result<ExpenseDeliveryNoteResult> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        if let Some(eid) = expense_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = expense_update_delivery_note_inner(conn, eid, "", Some(media_dir))?;
+        }
+        return Ok(ExpenseDeliveryNoteResult {
+            delivery_note_path: String::new(),
+            file_type: String::new(),
+        });
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let (saved_path, file_type) = if lower.starts_with("data:") {
+        let bytes = decode_delivery_note_data_uri(trimmed)?;
+        let (_ext, ftype) = validate_delivery_note_bytes(&bytes)?;
+        if lower.starts_with("data:application/pdf;") && ftype != "pdf" {
+            return Err(anyhow!(
+                "Data URI declared application/pdf but payload does not have a valid %PDF- header"
+            ));
+        }
+        if lower.starts_with("data:image/") && ftype != "image" {
+            return Err(anyhow!(
+                "Data URI declared image/* but payload is not a supported image format"
+            ));
+        }
+        save_delivery_note_bytes_to_media_dir(media_dir, &bytes)?
+    } else {
+        let src_path = Path::new(trimmed);
+        if src_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(anyhow!(
+                "Path traversal ('..') is not allowed in delivery note path"
+            ));
+        }
+        if !src_path.is_file() {
+            return Err(anyhow!("Delivery note file not found: {trimmed}"));
+        }
+        let file_meta = fs::metadata(src_path)
+            .with_context(|| format!("Failed to read metadata for {trimmed}"))?;
+        if file_meta.len() > MAX_DELIVERY_NOTE_BYTES as u64 {
+            return Err(anyhow!(
+                "Delivery note exceeds maximum allowed size of {} MB",
+                MAX_DELIVERY_NOTE_BYTES / (1024 * 1024)
+            ));
+        }
+        let bytes = fs::read(src_path)
+            .with_context(|| format!("Failed to read delivery note file: {trimmed}"))?;
+        let (_ext, ftype) = validate_delivery_note_bytes(&bytes)?;
+
+        // If the file already lives inside canonical `<data_dir>/media/expenses/`, reuse it directly.
+        let already_in_media = media_dir.is_dir()
+            && fs::canonicalize(media_dir)
+                .ok()
+                .zip(fs::canonicalize(src_path).ok())
+                .map(|(dir_c, file_c)| file_c.starts_with(&dir_c) && file_c != dir_c)
+                .unwrap_or(false);
+
+        if already_in_media {
+            (src_path.to_path_buf(), ftype)
+        } else {
+            save_delivery_note_bytes_to_media_dir(media_dir, &bytes)?
+        }
+    };
+
+    let saved_str = saved_path.to_string_lossy().into_owned();
+    if let Some(eid) = expense_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = expense_update_delivery_note_inner(conn, eid, &saved_str, Some(media_dir))?;
+    }
+
+    Ok(ExpenseDeliveryNoteResult {
+        delivery_note_path: saved_str,
+        file_type: file_type.to_string(),
+    })
+}
+
 // ============================================================
 // Tauri Commands
 // ============================================================
@@ -1540,6 +1714,22 @@ pub async fn expense_save_image(
     .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn expense_save_delivery_note(
+    state: State<'_, AppState>,
+    payload: ExpenseSaveDeliveryNoteInput,
+) -> Result<ExpenseDeliveryNoteResult, String> {
+    let media_dir = resolve_expense_media_dir(&state.db_path);
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    save_delivery_note_inner(
+        &conn,
+        &media_dir,
+        payload.expense_id.as_deref(),
+        &payload.source,
+    )
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1811,5 +2001,160 @@ mod tests {
             parsed.candidate_images,
             vec!["https://cdn.example.com/valid-product.jpg"]
         );
+    }
+
+    fn make_valid_pdf_bytes() -> Vec<u8> {
+        let mut bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        bytes.resize(256, b' ');
+        bytes.extend_from_slice(b"\n%%EOF\n");
+        bytes
+    }
+
+    #[test]
+    fn test_save_delivery_note_png_pdf_reuse_clear_and_security() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let base_dir = std::env::temp_dir().join(format!(
+            "orion_test_dn_{}",
+            Uuid::new_v4().simple()
+        ));
+        let media_dir = resolve_expense_media_dir(&base_dir.join("orion.db"));
+
+        let exp = expense_upsert_inner(
+            &conn,
+            ExpenseInput {
+                item_name: "Centrifuge Tubes".into(),
+                purchase_date: "2026-11-15".into(),
+                ..Default::default()
+            },
+            Some(&media_dir),
+        )
+        .unwrap();
+
+        // 1. Base64 PNG data URI -> saves dn_*.png, file_type == "image"
+        let png_bytes = make_valid_png_bytes();
+        let png_uri = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+        );
+        let res_png =
+            save_delivery_note_inner(&conn, &media_dir, Some(&exp.id), &png_uri).unwrap();
+        assert_eq!(res_png.file_type, "image");
+        assert!(Path::new(&res_png.delivery_note_path).is_file());
+        assert!(Path::new(&res_png.delivery_note_path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("dn_"));
+        assert!(res_png.delivery_note_path.ends_with(".png"));
+        assert_eq!(
+            expense_get_by_id_inner(&conn, &exp.id)
+                .unwrap()
+                .delivery_note_path,
+            res_png.delivery_note_path
+        );
+
+        // 2. Base64 PDF data URI -> saves dn_*.pdf, file_type == "pdf", cleans replaced PNG
+        let pdf_bytes = make_valid_pdf_bytes();
+        let pdf_uri = format!(
+            "data:application/pdf;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&pdf_bytes)
+        );
+        let res_pdf =
+            save_delivery_note_inner(&conn, &media_dir, Some(&exp.id), &pdf_uri).unwrap();
+        assert_eq!(res_pdf.file_type, "pdf");
+        assert!(Path::new(&res_pdf.delivery_note_path).is_file());
+        assert!(res_pdf.delivery_note_path.ends_with(".pdf"));
+        assert!(
+            !Path::new(&res_png.delivery_note_path).exists(),
+            "replaced PNG delivery note must be cleaned up"
+        );
+
+        // 3. Reusing a file already inside canonical media/expenses/ keeps exact path
+        let res_reuse = save_delivery_note_inner(
+            &conn,
+            &media_dir,
+            Some(&exp.id),
+            &res_pdf.delivery_note_path,
+        )
+        .unwrap();
+        assert_eq!(res_reuse.delivery_note_path, res_pdf.delivery_note_path);
+        assert_eq!(res_reuse.file_type, "pdf");
+        assert!(Path::new(&res_pdf.delivery_note_path).is_file());
+
+        // 4. Local PDF file outside media_dir -> copied into media_dir, survives source removal
+        fs::create_dir_all(&base_dir).unwrap();
+        let ext_pdf = base_dir.join("vendor_delivery_slip.pdf");
+        fs::write(&ext_pdf, &pdf_bytes).unwrap();
+        let res_local_pdf = save_delivery_note_inner(
+            &conn,
+            &media_dir,
+            Some(&exp.id),
+            &ext_pdf.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(res_local_pdf.file_type, "pdf");
+        assert_ne!(res_local_pdf.delivery_note_path, ext_pdf.to_string_lossy());
+        assert!(
+            !Path::new(&res_pdf.delivery_note_path).exists(),
+            "previous cached PDF must be cleaned up"
+        );
+        fs::remove_file(&ext_pdf).unwrap();
+        assert!(Path::new(&res_local_pdf.delivery_note_path).is_file());
+
+        // 5. Clear delivery note with empty string -> clears DB & deletes cached file
+        let cleared = save_delivery_note_inner(&conn, &media_dir, Some(&exp.id), "").unwrap();
+        assert_eq!(cleared.delivery_note_path, "");
+        assert_eq!(cleared.file_type, "");
+        assert!(!Path::new(&res_local_pdf.delivery_note_path).exists());
+        assert_eq!(
+            expense_get_by_id_inner(&conn, &exp.id)
+                .unwrap()
+                .delivery_note_path,
+            ""
+        );
+
+        // 6. Save without expense_id (draft upload in modal before Save)
+        let draft = save_delivery_note_inner(&conn, &media_dir, None, &pdf_uri).unwrap();
+        assert_eq!(draft.file_type, "pdf");
+        assert!(Path::new(&draft.delivery_note_path).is_file());
+        assert_eq!(
+            expense_get_by_id_inner(&conn, &exp.id)
+                .unwrap()
+                .delivery_note_path,
+            ""
+        );
+
+        // 7. Reject path traversal, undersized payloads, invalid magic bytes, and MIME spoofing
+        assert!(save_delivery_note_inner(&conn, &media_dir, None, "../../etc/passwd").is_err());
+        assert!(save_delivery_note_inner(&conn, &media_dir, None, "..\\secret.pdf").is_err());
+
+        let tiny_pdf_uri = format!(
+            "data:application/pdf;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4 tiny")
+        );
+        assert!(save_delivery_note_inner(&conn, &media_dir, None, &tiny_pdf_uri).is_err());
+
+        // MIME mismatch: PDF data URI carrying PNG bytes or image data URI carrying PDF bytes
+        let spoof_pdf = format!(
+            "data:application/pdf;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+        );
+        assert!(save_delivery_note_inner(&conn, &media_dir, None, &spoof_pdf).is_err());
+        let spoof_img = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&pdf_bytes)
+        );
+        assert!(save_delivery_note_inner(&conn, &media_dir, None, &spoof_img).is_err());
+
+        // Unsupported file content on disk (even with .pdf extension)
+        let fake_pdf = base_dir.join("fake_slip.pdf");
+        fs::write(&fake_pdf, vec![b'X'; 512]).unwrap();
+        assert!(
+            save_delivery_note_inner(&conn, &media_dir, None, &fake_pdf.to_string_lossy()).is_err()
+        );
+
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

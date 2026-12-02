@@ -5,9 +5,11 @@ import { Filter, Sparkles, X } from "lucide-react";
 import type { ResearchTopic, Scholar, ScholarPaper } from "../../types/orion";
 import { useI18n } from "../I18nContext";
 import { AnimatedNumber, ORION_SPRING_PILL } from "../Motion";
+import { getChartThemePalette } from "../SharedUi";
 import {
   extractMonthKey,
   getLast12Months,
+  useOrionContrast,
   type ResolvedTheme,
 } from "./useOrionTheme";
 
@@ -66,6 +68,7 @@ export function ScholarAnalytics({
   filteredCount,
 }: ScholarAnalyticsProps) {
   const { locale, isEn, tr } = useI18n();
+  const contrast = useOrionContrast();
   const heatmapRef = useRef<HTMLDivElement | null>(null);
   const heatmapChartRef = useRef<echarts.ECharts | null>(null);
   const monthlyRef = useRef<HTMLDivElement | null>(null);
@@ -224,13 +227,16 @@ export function ScholarAnalytics({
     const chart = heatmapChartRef.current;
     if (!chart) return;
     const isDark = theme === "dark";
+    const chartPalette = getChartThemePalette(theme, contrast);
 
     const yNames = heatmapScholars.map((s) =>
       s.name.length > 18 ? `${s.name.slice(0, 17)}…` : s.name,
     );
 
     const palette = isDark
-      ? ["#1d2028", "#173466", "#1d4f9c", "#2a6fe0", "#4f94ff", "#9bc5ff"]
+      ? contrast === "strong"
+        ? ["#1c1c1c", "#1b3a63", "#23538f", "#357fd1", "#4c96eb", "#9bc7fb"]
+        : ["#1f1f1f", "#183354", "#1f4b7e", "#2f75c3", "#4c96eb", "#8ec0f8"]
       : ["#f1f5f9", "#dbeafe", "#93c5fd", "#60a5fa", "#2563eb", "#1d4ed8"];
 
     const reduced =
@@ -243,11 +249,11 @@ export function ScholarAnalytics({
       animationEasing: "cubicOut",
       tooltip: {
         position: "top",
-        backgroundColor: isDark ? "#181c26" : "#ffffff",
-        borderColor: isDark ? "#2d3548" : "#cbd5e1",
+        backgroundColor: chartPalette.tooltipBg,
+        borderColor: chartPalette.tooltipBorder,
         borderWidth: 1,
         textStyle: {
-          color: isDark ? "#f1f5f9" : "#0f172a",
+          color: chartPalette.tooltipText,
           fontSize: 12,
         },
         formatter: (params: unknown) => {
@@ -279,7 +285,7 @@ export function ScholarAnalytics({
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: isDark ? "#94a3b8" : "#64748b",
+          color: chartPalette.textSecondary,
           fontSize: 11,
         },
         splitArea: { show: false },
@@ -291,7 +297,11 @@ export function ScholarAnalytics({
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: isDark ? "#cbd5e1" : "#334155",
+          color: isDark
+            ? contrast === "strong"
+              ? "#ffffff"
+              : "#d4d4d4"
+            : chartPalette.textSecondary,
           fontSize: 11,
           margin: 10,
         },
@@ -318,18 +328,14 @@ export function ScholarAnalytics({
               value: [mIdx, sIdx, val],
               itemStyle: {
                 borderRadius: 4,
-                borderColor: isActive
-                  ? "#f97316"
-                  : isDark
-                    ? "#14161c"
-                    : "#ffffff",
+                borderColor: isActive ? "#f97316" : chartPalette.surfaceBg,
                 borderWidth: isActive ? 2 : 2.5,
               },
             };
           }),
           emphasis: {
             itemStyle: {
-              borderColor: "#60a5fa",
+              borderColor: chartPalette.accent,
               borderWidth: 1.5,
             },
           },
@@ -361,6 +367,7 @@ export function ScholarAnalytics({
     months,
     localizedMonths,
     theme,
+    contrast,
     locale,
     isEn,
     tr,
@@ -391,6 +398,7 @@ export function ScholarAnalytics({
     const chart = monthlyChartRef.current;
     if (!chart) return;
     const isDark = theme === "dark";
+    const chartPalette = getChartThemePalette(theme, contrast);
 
     const reduced =
       typeof window !== "undefined" &&
@@ -403,11 +411,11 @@ export function ScholarAnalytics({
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "shadow" },
-        backgroundColor: isDark ? "#181c26" : "#ffffff",
-        borderColor: isDark ? "#2d3548" : "#cbd5e1",
+        backgroundColor: chartPalette.tooltipBg,
+        borderColor: chartPalette.tooltipBorder,
         borderWidth: 1,
         textStyle: {
-          color: isDark ? "#f1f5f9" : "#0f172a",
+          color: chartPalette.tooltipText,
           fontSize: 12,
         },
       },
@@ -423,7 +431,7 @@ export function ScholarAnalytics({
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: isDark ? "#94a3b8" : "#64748b",
+          color: chartPalette.textSecondary,
           fontSize: 11,
         },
       },
@@ -433,12 +441,18 @@ export function ScholarAnalytics({
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: isDark ? "#64748b" : "#94a3b8",
+          color: chartPalette.textMuted,
           fontSize: 11,
         },
         splitLine: {
           lineStyle: {
-            color: isDark ? "rgba(148, 163, 184, 0.1)" : "rgba(15, 23, 42, 0.08)",
+            color: isDark
+              ? contrast === "strong"
+                ? "rgba(255, 255, 255, 0.16)"
+                : "rgba(255, 255, 255, 0.08)"
+              : contrast === "strong"
+                ? "rgba(15, 23, 42, 0.16)"
+                : "rgba(15, 23, 42, 0.08)",
             type: "dashed",
           },
         },
@@ -470,14 +484,18 @@ export function ScholarAnalytics({
                 show: showTop,
                 position: "top",
                 formatter: `${total}`,
-                color: isDark ? "#cbd5e1" : "#334155",
+                color: isDark
+                  ? contrast === "strong"
+                    ? "#ffffff"
+                    : "#d4d4d4"
+                  : chartPalette.textSecondary,
                 fontSize: 11,
                 fontWeight: 600,
               },
             };
           }),
           itemStyle: {
-            color: "#3b82f6",
+            color: chartPalette.accent,
             borderRadius: [4, 4, 0, 0],
           },
         },
@@ -494,11 +512,23 @@ export function ScholarAnalytics({
       if (!month) return;
       onSelectMonthKey(selectedMonthKey === month.key ? null : month.key);
     });
-  }, [monthlyStats, months, localizedMonths, theme, locale, tr, selectedMonthKey, onSelectMonthKey]);
+  }, [
+    monthlyStats,
+    months,
+    localizedMonths,
+    theme,
+    contrast,
+    locale,
+    tr,
+    selectedMonthKey,
+    onSelectMonthKey,
+  ]);
 
   const legendColors =
     theme === "dark"
-      ? ["#1d2028", "#173466", "#1d4f9c", "#2a6fe0", "#4f94ff", "#9bc5ff"]
+      ? contrast === "strong"
+        ? ["#1c1c1c", "#1b3a63", "#23538f", "#357fd1", "#4c96eb", "#9bc7fb"]
+        : ["#1f1f1f", "#183354", "#1f4b7e", "#2f75c3", "#4c96eb", "#8ec0f8"]
       : ["#f1f5f9", "#dbeafe", "#93c5fd", "#60a5fa", "#2563eb", "#1d4ed8"];
 
   const heatmapHeight = Math.max(210, heatmapScholars.length * 26 + 44);

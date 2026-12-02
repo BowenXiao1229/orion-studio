@@ -322,6 +322,7 @@ export interface CitationExportResponse {
 // ============================================================
 export type AppLocale = "zh-CN" | "en";
 export type LanguagePref = "auto" | AppLocale;
+export type ContrastPreference = "default" | "strong";
 
 export interface GithubUpdateInfo {
   hasUpdate: boolean;
@@ -363,6 +364,7 @@ export interface AppSettings {
   customApiSavedModels: string[];
   navOrder?: string[];
   language?: LanguagePref;
+  contrast?: ContrastPreference;
 }
 
 export interface ResearchLineStat {
@@ -1183,6 +1185,7 @@ export interface Expense {
   productUrl: string;
   imagePath: string;
   imageSourceUrl: string;
+  deliveryNotePath: string;
   unitPrice: number;
   quantity: number;
   totalAmount: number;
@@ -1209,6 +1212,7 @@ export interface ExpenseInput {
   productUrl?: string;
   imagePath?: string;
   imageSourceUrl?: string;
+  deliveryNotePath?: string;
   unitPrice?: number;
   quantity?: number;
   totalAmount?: number | null;
@@ -1289,6 +1293,16 @@ export interface ExpenseSaveImageInput {
 export interface ExpenseImageResult {
   imagePath: string;
   imageSourceUrl: string;
+}
+
+export interface ExpenseSaveDeliveryNoteInput {
+  expenseId?: string | null;
+  source: string;
+}
+
+export interface ExpenseDeliveryNoteResult {
+  deliveryNotePath: string;
+  fileType: "image" | "pdf" | "" | string;
 }
 
 export interface ExpensePdfExportInput {

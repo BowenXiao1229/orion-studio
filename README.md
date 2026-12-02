@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.5.6-2f81f7.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6)
+[![Release](https://img.shields.io/badge/release-v1.5.7-2f75c3.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-64748b.svg)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -35,9 +35,9 @@ A local-first desktop workspace for academic research. Built with Tauri v2, Rust
 
 ### Lab Accounting & Research-Line PDF Reports
 
-- **Research-line expense tracking**: Organize reagent, consumable, antibody, kit, equipment, and service purchases under global Research Lines, capturing catalog/SKU numbers, specs, vendor, multi-currency totals, experiment purpose, and links to SOPs or lab logs.
-- **Official URL product image auto-sync**: Paste a vendor product URL to parse metadata and cache the product photo locally (with local file upload and clipboard image paste fallbacks).
-- **One-click PDF table & CSV export**: Select one or more Research Lines (or the active filter) to generate clean, CJK-ready landscape or portrait PDF tables with optional thumbnails, notes, and currency subtotals, or export UTF-8 CSV sheets.
+- **Research-line expense tracking**: Organize reagent, consumable, antibody, kit, equipment, and service purchases under global Research Lines, capturing catalog/SKU numbers, specs, vendor, multi-currency totals, experiment purpose, and links to SOPs or lab logs, with remembered Table/Card view preferences.
+- **Product photos & delivery notes**: Paste a vendor product URL to fetch metadata and cache the product photo locally, and attach image or PDF delivery notes via clipboard paste or local upload with instant preview and system open.
+- **One-click PDF table & CSV export**: Select one or more Research Lines (or the active filter) to generate clean, CJK-ready landscape or portrait PDF tables with optional thumbnails, delivery-note indicators, notes, and currency subtotals, or export UTF-8 CSV sheets.
 
 ### Dashboard & Global Research Lines
 
@@ -46,19 +46,19 @@ A local-first desktop workspace for academic research. Built with Tauri v2, Rust
 - **Cross-module research lines**: Open the right-hand research line drawer from any view to manage topic colors, literature matching keywords, and cross-module counts. Renaming a research line propagates across ideas, timeline milestones, lab records, quick notes, and accounting entries.
 - **Customizable navigation**: Drag and drop sidebar items to reorder your workspace and persist the layout (with one-click reset from Settings or the header menu), alongside a Timeline view for submission deadlines and conference milestones.
 
-### Ideas Vault & Dual Themes
+### Ideas Vault, True-Black Dark Theme & Contrast
 
 ![Ideas vault in light theme](docs/screenshots/ideas-light.png)
 
-Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from the PDF reader into an idea card. Filter ideas across `New`, `Keep`, `Processed`, and `Discarded` states, with full dark and light themes throughout the UI.
+Capture notes from anywhere with `Ctrl+I` or send cropped figures directly from the PDF reader into an idea card. Filter ideas across `New`, `Keep`, `Processed`, and `Discarded` states, with a neutral true-black dark theme, a clean light theme, and a `Default` / `Strong` contrast toggle across the entire UI and charts.
 
 ---
 
 ## Download & Install
 
-Download the latest Windows installer from [GitHub Releases (v1.5.6)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.6):
+Download the latest Windows installer from [GitHub Releases (v1.5.7)](https://github.com/NewYunming/orion-studio/releases/tag/v1.5.7):
 
-- `Orion Studio_1.5.6_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
+- `Orion Studio_1.5.7_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges on standard accounts; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI)
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ## Configuration

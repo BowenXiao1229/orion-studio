@@ -722,6 +722,8 @@ pub struct Expense {
     pub product_url: String,
     pub image_path: String,
     pub image_source_url: String,
+    #[serde(default)]
+    pub delivery_note_path: String,
     pub unit_price: f64,
     pub quantity: f64,
     pub total_amount: f64,
@@ -762,6 +764,8 @@ pub struct ExpenseInput {
     pub image_path: Option<String>,
     #[serde(default)]
     pub image_source_url: Option<String>,
+    #[serde(default)]
+    pub delivery_note_path: Option<String>,
     #[serde(default)]
     pub unit_price: Option<f64>,
     #[serde(default)]
@@ -872,6 +876,21 @@ pub struct ExpenseSaveImageInput {
 pub struct ExpenseImageResult {
     pub image_path: String,
     pub image_source_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseSaveDeliveryNoteInput {
+    #[serde(default)]
+    pub expense_id: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpenseDeliveryNoteResult {
+    pub delivery_note_path: String,
+    pub file_type: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

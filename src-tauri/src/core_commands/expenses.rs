@@ -118,16 +118,17 @@ fn map_expense_row(row: &Row<'_>) -> rusqlite::Result<Expense> {
         product_url: row.get(12)?,
         image_path: row.get(13)?,
         image_source_url: row.get(14)?,
-        unit_price: row.get(15)?,
-        quantity: row.get(16)?,
-        total_amount: row.get(17)?,
-        currency: row.get(18)?,
-        purchase_date: row.get(19)?,
-        status: row.get(20)?,
-        invoice_no: row.get(21)?,
-        notes: row.get(22)?,
-        created_at: row.get(23)?,
-        updated_at: row.get(24)?,
+        delivery_note_path: row.get(15)?,
+        unit_price: row.get(16)?,
+        quantity: row.get(17)?,
+        total_amount: row.get(18)?,
+        currency: row.get(19)?,
+        purchase_date: row.get(20)?,
+        status: row.get(21)?,
+        invoice_no: row.get(22)?,
+        notes: row.get(23)?,
+        created_at: row.get(24)?,
+        updated_at: row.get(25)?,
     })
 }
 
@@ -135,9 +136,9 @@ pub fn expense_get_by_id_inner(conn: &Connection, id: &str) -> Result<Expense> {
     conn.query_row(
         "SELECT e.id, e.item_name, e.research_line, e.category, e.vendor, e.catalog_no, e.spec,
                 e.experiment_purpose, e.linked_sop_id, e.linked_log_id, s.title, l.title,
-                e.product_url, e.image_path, e.image_source_url, e.unit_price, e.quantity,
-                e.total_amount, e.currency, e.purchase_date, e.status, e.invoice_no, e.notes,
-                e.created_at, e.updated_at
+                e.product_url, e.image_path, e.image_source_url, e.delivery_note_path,
+                e.unit_price, e.quantity, e.total_amount, e.currency, e.purchase_date, e.status,
+                e.invoice_no, e.notes, e.created_at, e.updated_at
          FROM expenses e
          LEFT JOIN lab_sops s ON e.linked_sop_id = s.id
          LEFT JOIN lab_logs l ON e.linked_log_id = l.id
@@ -280,8 +281,8 @@ fn build_expense_where_clause(filter: Option<&ExpenseFilter>) -> (String, Vec<ru
     (clauses, values)
 }
 
-/// Safely removes an orphaned image file ONLY if:
-/// 1. No expense row still references `image_path`, AND
+/// Safely removes an orphaned expense media file (product image or delivery note) ONLY if:
+/// 1. No expense row still references `image_path` in `image_path` or `delivery_note_path`, AND
 /// 2. The file strictly resides inside `media_dir` (`<data_dir>/media/expenses/`).
 pub fn cleanup_unreferenced_expense_image(conn: &Connection, media_dir: &Path, image_path: &str) {
     let trimmed = image_path.trim();
@@ -291,7 +292,7 @@ pub fn cleanup_unreferenced_expense_image(conn: &Connection, media_dir: &Path, i
 
     let ref_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM expenses WHERE TRIM(image_path) = ?1",
+            "SELECT COUNT(*) FROM expenses WHERE TRIM(image_path) = ?1 OR TRIM(delivery_note_path) = ?1",
             params![trimmed],
             |r| r.get(0),
         )
@@ -320,9 +321,9 @@ pub fn expense_list_inner(
     let sql = format!(
         "SELECT e.id, e.item_name, e.research_line, e.category, e.vendor, e.catalog_no, e.spec,
                 e.experiment_purpose, e.linked_sop_id, e.linked_log_id, s.title, l.title,
-                e.product_url, e.image_path, e.image_source_url, e.unit_price, e.quantity,
-                e.total_amount, e.currency, e.purchase_date, e.status, e.invoice_no, e.notes,
-                e.created_at, e.updated_at
+                e.product_url, e.image_path, e.image_source_url, e.delivery_note_path,
+                e.unit_price, e.quantity, e.total_amount, e.currency, e.purchase_date, e.status,
+                e.invoice_no, e.notes, e.created_at, e.updated_at
          FROM expenses e
          LEFT JOIN lab_sops s ON e.linked_sop_id = s.id
          LEFT JOIN lab_logs l ON e.linked_log_id = l.id
@@ -361,6 +362,7 @@ pub fn expense_upsert_inner(
     let product_url = clean_str(payload.product_url);
     let image_path = clean_str(payload.image_path);
     let image_source_url = clean_str(payload.image_source_url);
+    let delivery_note_input = payload.delivery_note_path.map(|s| s.trim().to_string());
 
     let unit_price = sanitize_non_negative(payload.unit_price, 0.0);
     let quantity = sanitize_non_negative(payload.quantity, 1.0);
@@ -378,15 +380,19 @@ pub fn expense_upsert_inner(
     let target_id = clean_opt_id(payload.id);
 
     if let Some(ref existing_id) = target_id {
-        let old_image: Option<String> = conn
+        let old_media: Option<(String, String)> = conn
             .query_row(
-                "SELECT image_path FROM expenses WHERE id = ?1",
+                "SELECT image_path, delivery_note_path FROM expenses WHERE id = ?1",
                 params![existing_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
 
-        if let Some(prev_image_path) = old_image {
+        if let Some((prev_image_path, prev_delivery_note_path)) = old_media {
+            let final_delivery_note_path = delivery_note_input
+                .clone()
+                .unwrap_or_else(|| prev_delivery_note_path.clone());
+
             conn.execute(
                 "UPDATE expenses
                  SET item_name = ?1,
@@ -401,16 +407,17 @@ pub fn expense_upsert_inner(
                      product_url = ?10,
                      image_path = ?11,
                      image_source_url = ?12,
-                     unit_price = ?13,
-                     quantity = ?14,
-                     total_amount = ?15,
-                     currency = ?16,
-                     purchase_date = ?17,
-                     status = ?18,
-                     invoice_no = ?19,
-                     notes = ?20,
-                     updated_at = ?21
-                 WHERE id = ?22",
+                     delivery_note_path = ?13,
+                     unit_price = ?14,
+                     quantity = ?15,
+                     total_amount = ?16,
+                     currency = ?17,
+                     purchase_date = ?18,
+                     status = ?19,
+                     invoice_no = ?20,
+                     notes = ?21,
+                     updated_at = ?22
+                 WHERE id = ?23",
                 params![
                     item_name,
                     research_line,
@@ -424,6 +431,7 @@ pub fn expense_upsert_inner(
                     product_url,
                     image_path,
                     image_source_url,
+                    final_delivery_note_path,
                     unit_price,
                     quantity,
                     total_amount,
@@ -441,6 +449,11 @@ pub fn expense_upsert_inner(
                 if !prev_image_path.trim().is_empty() && prev_image_path.trim() != image_path {
                     cleanup_unreferenced_expense_image(conn, dir, &prev_image_path);
                 }
+                if !prev_delivery_note_path.trim().is_empty()
+                    && prev_delivery_note_path.trim() != final_delivery_note_path
+                {
+                    cleanup_unreferenced_expense_image(conn, dir, &prev_delivery_note_path);
+                }
             }
 
             return expense_get_by_id_inner(conn, existing_id);
@@ -448,17 +461,18 @@ pub fn expense_upsert_inner(
     }
 
     let id = target_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let delivery_note_path = delivery_note_input.unwrap_or_default();
     conn.execute(
         "INSERT INTO expenses (
             id, item_name, research_line, category, vendor, catalog_no, spec,
             experiment_purpose, linked_sop_id, linked_log_id, product_url,
-            image_path, image_source_url, unit_price, quantity, total_amount,
+            image_path, image_source_url, delivery_note_path, unit_price, quantity, total_amount,
             currency, purchase_date, status, invoice_no, notes, created_at, updated_at
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11,
-            ?12, ?13, ?14, ?15, ?16,
-            ?17, ?18, ?19, ?20, ?21, ?22, ?22
+            ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22, ?23, ?23
          )",
         params![
             id,
@@ -474,6 +488,7 @@ pub fn expense_upsert_inner(
             product_url,
             image_path,
             image_source_url,
+            delivery_note_path,
             unit_price,
             quantity,
             total_amount,
@@ -533,20 +548,65 @@ pub fn expense_update_image_inner(
     Ok(true)
 }
 
-pub fn expense_delete_inner(conn: &Connection, id: &str, media_dir: Option<&Path>) -> Result<()> {
-    let old_image: Option<String> = conn
+pub fn expense_update_delivery_note_inner(
+    conn: &Connection,
+    id: &str,
+    delivery_note_path: &str,
+    media_dir: Option<&Path>,
+) -> Result<bool> {
+    let trimmed_id = id.trim();
+    if trimmed_id.is_empty() {
+        return Ok(false);
+    }
+
+    let prev_path: Option<String> = conn
         .query_row(
-            "SELECT image_path FROM expenses WHERE id = ?1",
-            params![id],
+            "SELECT delivery_note_path FROM expenses WHERE id = ?1",
+            params![trimmed_id],
             |r| r.get(0),
+        )
+        .optional()?;
+
+    let Some(old_path) = prev_path else {
+        return Ok(false);
+    };
+
+    let new_path = delivery_note_path.trim();
+    let now = db::now_iso();
+
+    conn.execute(
+        "UPDATE expenses
+         SET delivery_note_path = ?1, updated_at = ?2
+         WHERE id = ?3",
+        params![new_path, now, trimmed_id],
+    )?;
+
+    if let Some(dir) = media_dir {
+        if !old_path.trim().is_empty() && old_path.trim() != new_path {
+            cleanup_unreferenced_expense_image(conn, dir, &old_path);
+        }
+    }
+
+    Ok(true)
+}
+
+pub fn expense_delete_inner(conn: &Connection, id: &str, media_dir: Option<&Path>) -> Result<()> {
+    let old_media: Option<(String, String)> = conn
+        .query_row(
+            "SELECT image_path, delivery_note_path FROM expenses WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
 
     conn.execute("DELETE FROM expenses WHERE id = ?1", params![id])?;
 
-    if let (Some(prev), Some(dir)) = (old_image, media_dir) {
-        if !prev.trim().is_empty() {
-            cleanup_unreferenced_expense_image(conn, dir, &prev);
+    if let (Some((prev_image, prev_delivery_note)), Some(dir)) = (old_media, media_dir) {
+        if !prev_image.trim().is_empty() {
+            cleanup_unreferenced_expense_image(conn, dir, &prev_image);
+        }
+        if !prev_delivery_note.trim().is_empty() && prev_delivery_note.trim() != prev_image.trim() {
+            cleanup_unreferenced_expense_image(conn, dir, &prev_delivery_note);
         }
     }
 
@@ -1039,5 +1099,102 @@ mod tests {
 
         let _ = fs::remove_dir_all(&media_dir);
         let _ = fs::remove_dir_all(&outside_dir);
+    }
+
+    #[test]
+    fn test_expense_delivery_note_partial_update_and_shared_orphan_cleanup() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let media_dir = make_temp_media_dir("delivery_note_cleanup");
+        let shared_file = media_dir.join("dn_shared.png");
+        let dn_pdf = media_dir.join("dn_slip.pdf");
+        let prod_img = media_dir.join("exp_prod.png");
+        fs::write(&shared_file, b"shared-bytes").unwrap();
+        fs::write(&dn_pdf, b"%PDF-1.4 slip").unwrap();
+        fs::write(&prod_img, b"prod-bytes").unwrap();
+
+        // Row A uses shared_file as product image and dn_pdf as delivery note
+        let row_a = expense_upsert_inner(
+            &conn,
+            ExpenseInput {
+                item_name: "Reagent Alpha".into(),
+                image_path: Some(shared_file.to_string_lossy().into_owned()),
+                delivery_note_path: Some(dn_pdf.to_string_lossy().into_owned()),
+                purchase_date: "2026-11-10".into(),
+                ..Default::default()
+            },
+            Some(&media_dir),
+        )
+        .unwrap();
+        assert_eq!(row_a.delivery_note_path, dn_pdf.to_string_lossy());
+
+        // Partial update with delivery_note_path: None must preserve existing delivery_note_path
+        let updated_a = expense_upsert_inner(
+            &conn,
+            ExpenseInput {
+                id: Some(row_a.id.clone()),
+                item_name: "Reagent Alpha".into(),
+                image_path: Some(shared_file.to_string_lossy().into_owned()),
+                delivery_note_path: None,
+                status: Some("reimbursed".into()),
+                purchase_date: "2026-11-10".into(),
+                ..Default::default()
+            },
+            Some(&media_dir),
+        )
+        .unwrap();
+        assert_eq!(updated_a.status, "reimbursed");
+        assert_eq!(updated_a.delivery_note_path, dn_pdf.to_string_lossy());
+        assert!(dn_pdf.exists());
+
+        // Row B references shared_file as its delivery_note_path
+        let row_b = expense_upsert_inner(
+            &conn,
+            ExpenseInput {
+                item_name: "Reagent Beta".into(),
+                image_path: Some(prod_img.to_string_lossy().into_owned()),
+                delivery_note_path: Some(shared_file.to_string_lossy().into_owned()),
+                purchase_date: "2026-11-11".into(),
+                ..Default::default()
+            },
+            Some(&media_dir),
+        )
+        .unwrap();
+
+        // Deleting row_a cleans up dn_pdf (unreferenced), but must keep shared_file (still referenced by row_b.delivery_note_path)
+        expense_delete_inner(&conn, &row_a.id, Some(&media_dir)).unwrap();
+        assert!(!dn_pdf.exists(), "unreferenced delivery note must be deleted on row delete");
+        assert!(
+            shared_file.exists(),
+            "file still referenced by another row's delivery_note_path must be preserved"
+        );
+
+        // Replacing delivery_note_path on row_b via Some("") clears it and removes now-unreferenced shared_file
+        let cleared_b = expense_upsert_inner(
+            &conn,
+            ExpenseInput {
+                id: Some(row_b.id.clone()),
+                item_name: "Reagent Beta".into(),
+                image_path: Some(prod_img.to_string_lossy().into_owned()),
+                delivery_note_path: Some(String::new()),
+                purchase_date: "2026-11-11".into(),
+                ..Default::default()
+            },
+            Some(&media_dir),
+        )
+        .unwrap();
+        assert_eq!(cleared_b.delivery_note_path, "");
+        assert!(
+            !shared_file.exists(),
+            "shared file should be cleaned up once no image_path or delivery_note_path references it"
+        );
+        assert!(prod_img.exists());
+
+        // Deleting row_b cleans up prod_img as well
+        expense_delete_inner(&conn, &row_b.id, Some(&media_dir)).unwrap();
+        assert!(!prod_img.exists());
+
+        let _ = fs::remove_dir_all(&media_dir);
     }
 }

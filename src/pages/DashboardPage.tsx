@@ -59,8 +59,10 @@ import {
   type PageProps,
   cn,
   daysUntil,
+  getChartThemePalette,
   getErrorMessage,
 } from "../components/SharedUi";
+import type { ContrastPreference } from "../components/ThemeContext";
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
 import { useI18n } from "../components/I18nContext";
@@ -494,14 +496,14 @@ ${logsSummary}`;
 
   // ECharts option for Research Line distribution
   const researchLineChartOption = useCallback(
-    (theme: "dark" | "light"): EChartsOption => {
+    (theme: "dark" | "light", contrast: ContrastPreference = "default"): EChartsOption => {
       const stats = overview?.researchLineStats ?? [];
-      const isDark = theme === "dark";
-      const textColor = isDark ? "#8b949e" : "#5a6577";
-      const splitColor = isDark ? "#222733" : "#e5e9f0";
-      const tooltipBg = isDark ? "#191d26" : "#ffffff";
-      const tooltipBorder = isDark ? "#2f3646" : "#d0d7e2";
-      const tooltipText = isDark ? "#e6edf3" : "#1a202c";
+      const palette = getChartThemePalette(theme, contrast);
+      const textColor = palette.textSecondary;
+      const splitColor = palette.splitLine;
+      const tooltipBg = palette.tooltipBg;
+      const tooltipBorder = palette.tooltipBorder;
+      const tooltipText = palette.tooltipText;
 
       return {
         backgroundColor: "transparent",
@@ -546,7 +548,7 @@ ${logsSummary}`;
             type: "bar",
             stack: "total",
             barMaxWidth: 16,
-            itemStyle: { color: isDark ? "#2f81f7" : "#1677ff", borderRadius: [0, 0, 0, 0] },
+            itemStyle: { color: palette.accent, borderRadius: [0, 0, 0, 0] },
             data: stats.map((s) => s.ideas),
           },
           {
@@ -554,7 +556,7 @@ ${logsSummary}`;
             type: "bar",
             stack: "total",
             barMaxWidth: 16,
-            itemStyle: { color: isDark ? "#f0883e" : "#d97706" },
+            itemStyle: { color: palette.amber },
             data: stats.map((s) => s.events),
           },
           {
@@ -562,7 +564,7 @@ ${logsSummary}`;
             type: "bar",
             stack: "total",
             barMaxWidth: 16,
-            itemStyle: { color: isDark ? "#2ea043" : "#16a34a", borderRadius: [0, 4, 4, 0] },
+            itemStyle: { color: palette.emerald, borderRadius: [0, 4, 4, 0] },
             data: stats.map((s) => s.logs),
           },
         ],

@@ -5,7 +5,7 @@ import { marked } from "marked";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import type { NavTab } from "../types/orion";
 import { openExternalUrl } from "../lib/tauri";
-import { useTheme, type ResolvedTheme } from "./ThemeContext";
+import { useTheme, type ContrastPreference, type ResolvedTheme } from "./ThemeContext";
 import { useI18n } from "./I18nContext";
 import { SpringModal } from "./Motion";
 
@@ -461,10 +461,82 @@ export function MarkdownView({ content, className }: MarkdownViewProps) {
 }
 
 // ============================================================
-// EChartBox (ResizeObserver + Theme Reactivity)
+// Chart Theme Palette & EChartBox (ResizeObserver + Theme & Contrast Reactivity)
 // ============================================================
+export function readOrionCssVar(name: string, fallback: string): string {
+  if (typeof window === "undefined" || typeof document === "undefined") return fallback;
+  const value = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+export interface ChartThemePalette {
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  surfaceBg: string;
+  elevatedBg: string;
+  tooltipBg: string;
+  tooltipBorder: string;
+  tooltipText: string;
+  splitLine: string;
+  axisLine: string;
+  accent: string;
+  accentSoft: string;
+  amber: string;
+  emerald: string;
+  danger: string;
+  purple: string;
+}
+
+export function getChartThemePalette(
+  theme: ResolvedTheme,
+  contrast: ContrastPreference = "default",
+): ChartThemePalette {
+  const strong = contrast === "strong";
+  if (theme === "dark") {
+    return {
+      textPrimary: "#ffffff",
+      textSecondary: strong ? "#d4d4d4" : "#a1a1a1",
+      textMuted: strong ? "#a3a3a3" : "#737373",
+      surfaceBg: strong ? "#141414" : "#161616",
+      elevatedBg: strong ? "#1f1f1f" : "#1c1c1c",
+      tooltipBg: strong ? "#1f1f1f" : "#1c1c1c",
+      tooltipBorder: strong ? "#5c5c5c" : "#383838",
+      tooltipText: "#ffffff",
+      splitLine: strong ? "#3d3d3d" : "#262626",
+      axisLine: strong ? "#5c5c5c" : "#262626",
+      accent: strong ? "#4c96eb" : "#2f75c3",
+      accentSoft: strong ? "rgba(76, 150, 235, 0.34)" : "rgba(47, 117, 195, 0.28)",
+      amber: strong ? "#ff9f4d" : "#f0883e",
+      emerald: strong ? "#3fb950" : "#2ea043",
+      danger: strong ? "#ff6b63" : "#f85149",
+      purple: strong ? "#bc92ff" : "#a371f7",
+    };
+  }
+  return {
+    textPrimary: strong ? "#0a0a0a" : "#1a202c",
+    textSecondary: strong ? "#2d3748" : "#5a6577",
+    textMuted: strong ? "#4a5568" : "#8a94a6",
+    surfaceBg: "#ffffff",
+    elevatedBg: strong ? "#f3f5f9" : "#f8fafc",
+    tooltipBg: "#ffffff",
+    tooltipBorder: strong ? "#748094" : "#d0d7e2",
+    tooltipText: strong ? "#0a0a0a" : "#1a202c",
+    splitLine: strong ? "#a8b2c1" : "#e5e9f0",
+    axisLine: strong ? "#748094" : "#d0d7e2",
+    accent: strong ? "#0b5ed7" : "#1677ff",
+    accentSoft: strong ? "rgba(11, 94, 215, 0.26)" : "rgba(22, 119, 255, 0.22)",
+    amber: strong ? "#b45309" : "#d97706",
+    emerald: strong ? "#15803d" : "#16a34a",
+    danger: strong ? "#b91c1c" : "#dc2626",
+    purple: strong ? "#6d28d9" : "#7c3aed",
+  };
+}
+
 interface EChartBoxProps {
-  option: EChartsOption | ((theme: ResolvedTheme) => EChartsOption);
+  option:
+    | EChartsOption
+    | ((theme: ResolvedTheme, contrast: ContrastPreference) => EChartsOption);
   height?: number | string;
   className?: string;
   onChartClick?: (params: unknown) => void;
@@ -478,7 +550,7 @@ export function EChartBox({
 }: EChartBoxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
-  const { resolvedTheme } = useTheme();
+  const { resolvedTheme, contrast } = useTheme();
 
   useEffect(() => {
     const el = containerRef.current;
@@ -504,7 +576,8 @@ export function EChartBox({
   useEffect(() => {
     const instance = chartRef.current;
     if (!instance || instance.isDisposed()) return;
-    const resolvedOption = typeof option === "function" ? option(resolvedTheme) : option;
+    const resolvedOption =
+      typeof option === "function" ? option(resolvedTheme, contrast) : option;
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -517,7 +590,7 @@ export function EChartBox({
       },
       { notMerge: true },
     );
-  }, [option, resolvedTheme]);
+  }, [option, resolvedTheme, contrast]);
 
   useEffect(() => {
     const instance = chartRef.current;

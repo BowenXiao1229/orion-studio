@@ -1,17 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ClipboardPaste,
   Compass,
   ExternalLink,
+  FileText,
+  FolderOpen,
   Image as ImageIcon,
   Link2,
   Loader2,
   Package,
+  Paperclip,
   RefreshCw,
   Sparkles,
   Trash2,
   Upload,
   Wand2,
+  ZoomIn,
 } from "lucide-react";
 import type {
   Expense,
@@ -23,10 +28,12 @@ import type {
 } from "../../types/orion";
 import {
   expenseFetchProductMeta,
+  expenseSaveDeliveryNote,
   expenseSaveImage,
   expenseUpsert,
   isTauriRuntime,
   openExternalUrl,
+  openPath,
   pickFile,
 } from "../../lib/tauri";
 import { Badge, Modal, cn, getErrorMessage, todayIsoDate } from "../SharedUi";
@@ -37,7 +44,10 @@ import {
   EXPENSE_CURRENCIES,
   EXPENSE_STATUSES,
   formatMoney,
+  getDeliveryNoteFileKind,
+  getFilenameFromPath,
   normalizeHttpUrl,
+  resolveDeliveryNoteImageSrc,
   resolveExpenseImageSrc,
   roundMoney,
 } from "./accountingMeta";
@@ -68,6 +78,7 @@ interface FormState {
   productUrl: string;
   imagePath: string;
   imageSourceUrl: string;
+  deliveryNotePath: string;
   unitPriceStr: string;
   quantityStr: string;
   totalAmountStr: string;
@@ -102,6 +113,7 @@ function buildInitialForm(
       productUrl: src.productUrl || "",
       imagePath: src.imagePath || "",
       imageSourceUrl: src.imageSourceUrl || "",
+      deliveryNotePath: editing ? src.deliveryNotePath || "" : "",
       unitPriceStr: Number.isFinite(src.unitPrice) ? String(src.unitPrice) : "0",
       quantityStr: Number.isFinite(src.quantity) ? String(src.quantity) : "1",
       totalAmountStr: Number.isFinite(src.totalAmount) ? src.totalAmount.toFixed(2) : "0.00",
@@ -128,6 +140,7 @@ function buildInitialForm(
     productUrl: "",
     imagePath: "",
     imageSourceUrl: "",
+    deliveryNotePath: "",
     unitPriceStr: "",
     quantityStr: "1",
     totalAmountStr: "0.00",
@@ -145,6 +158,22 @@ function parseNonNegNumber(raw: string, fallback = 0): number {
   if (!cleaned) return fallback;
   const n = Number(cleaned);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function readBlobAsDataUri(blob: Blob, fallbackMime?: string): Promise<string> {
+  const sourceBlob = !blob.type && fallbackMime ? new Blob([blob], { type: fallbackMime }) : blob;
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Failed to read clipboard data"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read clipboard data"));
+    reader.readAsDataURL(sourceBlob);
+  });
 }
 
 export function ExpenseFormModal({
@@ -169,6 +198,7 @@ export function ExpenseFormModal({
   // URL metadata & image scraping state
   const [fetchingMeta, setFetchingMeta] = useState(false);
   const [savingImage, setSavingImage] = useState(false);
+  const [savingDeliveryNote, setSavingDeliveryNote] = useState(false);
   const [metaResult, setMetaResult] = useState<ExpenseProductMetaResult | null>(null);
   const [metaNotice, setMetaNotice] = useState<{
     tone: "info" | "success" | "warning" | "error";
@@ -176,11 +206,14 @@ export function ExpenseFormModal({
   } | null>(null);
   const [candidateImages, setCandidateImages] = useState<string[]>([]);
   const [imageLoadError, setImageLoadError] = useState(false);
+  const [deliveryNoteLoadError, setDeliveryNoteLoadError] = useState(false);
+  const [deliveryNoteZoneFocused, setDeliveryNoteZoneFocused] = useState(false);
 
   const formRef = useRef(form);
   formRef.current = form;
   // Monotonic session token prevents stale async meta/image responses from mutating a closed or switched modal
   const modalSessionRef = useRef(0);
+  const deliveryNoteZoneRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     modalSessionRef.current += 1;
@@ -190,8 +223,11 @@ export function ExpenseFormModal({
     setMetaNotice(null);
     setCandidateImages([]);
     setImageLoadError(false);
+    setDeliveryNoteLoadError(false);
+    setDeliveryNoteZoneFocused(false);
     setFetchingMeta(false);
     setSavingImage(false);
+    setSavingDeliveryNote(false);
   }, [open, editingExpense, duplicateFrom, defaultResearchLine]);
 
   const previewSrc = useMemo(
@@ -203,9 +239,26 @@ export function ExpenseFormModal({
     [form.imagePath, form.imageSourceUrl],
   );
 
+  const deliveryNoteKind = useMemo(
+    () => getDeliveryNoteFileKind(form.deliveryNotePath),
+    [form.deliveryNotePath],
+  );
+  const deliveryNotePreviewSrc = useMemo(
+    () => resolveDeliveryNoteImageSrc(form.deliveryNotePath),
+    [form.deliveryNotePath],
+  );
+  const deliveryNoteFilename = useMemo(
+    () => getFilenameFromPath(form.deliveryNotePath),
+    [form.deliveryNotePath],
+  );
+
   useEffect(() => {
     setImageLoadError(false);
   }, [previewSrc]);
+
+  useEffect(() => {
+    setDeliveryNoteLoadError(false);
+  }, [deliveryNotePreviewSrc]);
 
   const researchLineOptions = useMemo(() => {
     const activeTopics = topics.filter((t) => t.active);
@@ -330,8 +383,8 @@ export function ExpenseFormModal({
             text:
               res.message?.trim() ||
               (res.localImagePath
-                ? tr("已同步官网商品图片与基础信息", "Synced product image and metadata")
-                : tr("已解析部分商品信息，可从候选图选择或手动上传", "Parsed partial info; pick a candidate image or upload manually")),
+                ? tr("已同步图片与信息", "Synced photo & info")
+                : tr("已解析部分信息", "Partial info parsed")),
           });
         } else {
           setMetaNotice({
@@ -339,8 +392,8 @@ export function ExpenseFormModal({
             text:
               res.message?.trim() ||
               tr(
-                "未自动获取到图片，可直接在下方 Ctrl+V 粘贴截图或本地上传",
-                "Could not extract an image automatically. Paste a screenshot (Ctrl+V) or upload locally below.",
+                "未获取到图片，可粘贴截图或本地上传",
+                "No image found; paste (Ctrl+V) or upload locally",
               ),
           });
         }
@@ -414,10 +467,177 @@ export function ExpenseFormModal({
       filters: [{ name: tr("图片文件", "Images"), extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
     });
     if (!picked || modalSessionRef.current !== sessionId) return;
-    await persistImageSource(picked, tr("已保存本地商品图片", "Local product image saved"));
+    await persistImageSource(picked, tr("已保存商品图片", "Product image saved"));
+  };
+
+  const persistDeliveryNoteSource = useCallback(
+    async (source: string, successText?: string) => {
+      if (!isTauriRuntime()) {
+        toast.warning(tr("送货单保存仅在桌面端可用", "Saving attachments requires the desktop app"));
+        return;
+      }
+      const sessionId = modalSessionRef.current;
+      setSavingDeliveryNote(true);
+      try {
+        // Always pass expenseId: null so cancelling the modal never mutates DB; committed on Save
+        const res = await expenseSaveDeliveryNote({
+          expenseId: null,
+          source,
+        });
+        if (modalSessionRef.current !== sessionId) return;
+        setForm((prev) => ({
+          ...prev,
+          deliveryNotePath: res.deliveryNotePath,
+        }));
+        setDeliveryNoteLoadError(false);
+        if (successText) {
+          toast.success(successText);
+        }
+      } catch (err) {
+        if (modalSessionRef.current !== sessionId) return;
+        toast.error(getErrorMessage(err), tr("保存送货单失败", "Failed to save delivery note"));
+      } finally {
+        if (modalSessionRef.current === sessionId) {
+          setSavingDeliveryNote(false);
+        }
+      }
+    },
+    [toast, tr],
+  );
+
+  const handleUploadDeliveryNote = async () => {
+    const sessionId = modalSessionRef.current;
+    const picked = await pickFile({
+      filters: [
+        {
+          name: tr("送货单 (图片 / PDF)", "Delivery Note (Image / PDF)"),
+          extensions: ["png", "jpg", "jpeg", "webp", "gif", "pdf"],
+        },
+      ],
+    });
+    if (!picked || modalSessionRef.current !== sessionId) return;
+    await persistDeliveryNoteSource(picked, tr("已上传送货单", "Delivery note uploaded"));
+  };
+
+  const handleDeliveryNotePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (savingDeliveryNote) {
+      e.preventDefault();
+      return;
+    }
+    const items = e.clipboardData?.items;
+    let matchedFile: File | null = null;
+    if (items && items.length > 0) {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item) continue;
+        if (item.type.startsWith("image/") || item.type === "application/pdf") {
+          const file = item.getAsFile();
+          if (file) {
+            matchedFile = file;
+            break;
+          }
+        }
+      }
+    }
+    if (!matchedFile && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+      for (let i = 0; i < e.clipboardData.files.length; i += 1) {
+        const file = e.clipboardData.files[i];
+        if (
+          file &&
+          (file.type.startsWith("image/") ||
+            file.type === "application/pdf" ||
+            /\.(png|jpe?g|webp|gif|pdf)$/i.test(file.name))
+        ) {
+          matchedFile = file;
+          break;
+        }
+      }
+    }
+    if (!matchedFile) {
+      toast.info(tr("剪贴板中无图片或 PDF", "No image or PDF in clipboard"));
+      return;
+    }
+    e.preventDefault();
+    const sessionId = modalSessionRef.current;
+    const fallbackMime = /\.pdf$/i.test(matchedFile.name)
+      ? "application/pdf"
+      : /\.png$/i.test(matchedFile.name)
+        ? "image/png"
+        : /\.jpe?g$/i.test(matchedFile.name)
+          ? "image/jpeg"
+          : /\.webp$/i.test(matchedFile.name)
+            ? "image/webp"
+            : /\.gif$/i.test(matchedFile.name)
+              ? "image/gif"
+              : undefined;
+    void readBlobAsDataUri(matchedFile, fallbackMime)
+      .then((dataUri) => {
+        if (modalSessionRef.current !== sessionId || !dataUri) return;
+        return persistDeliveryNoteSource(dataUri, tr("已粘贴送货单", "Delivery note pasted"));
+      })
+      .catch((err) => {
+        if (modalSessionRef.current !== sessionId) return;
+        toast.error(getErrorMessage(err), tr("读取剪贴板失败", "Failed to read clipboard"));
+      });
+  };
+
+  const handlePasteDeliveryNoteButton = async () => {
+    if (savingDeliveryNote) return;
+    const sessionId = modalSessionRef.current;
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.read === "function"
+    ) {
+      try {
+        const clipItems = await navigator.clipboard.read();
+        for (const item of clipItems) {
+          const matchedType =
+            item.types.find((t) => t.startsWith("image/")) ??
+            item.types.find((t) => t === "application/pdf");
+          if (!matchedType) continue;
+          const blob = await item.getType(matchedType);
+          if (modalSessionRef.current !== sessionId) return;
+          const dataUri = await readBlobAsDataUri(blob, matchedType);
+          if (modalSessionRef.current !== sessionId) return;
+          if (dataUri) {
+            await persistDeliveryNoteSource(dataUri, tr("已粘贴送货单", "Delivery note pasted"));
+            return;
+          }
+        }
+      } catch {
+        // Fallback to focusing the dropzone for Ctrl+V paste
+      }
+    }
+    deliveryNoteZoneRef.current?.focus();
+    toast.info(tr("请按 Ctrl+V 粘贴送货单图片", "Press Ctrl+V to paste delivery note image"));
+  };
+
+  const handleClearDeliveryNote = () => {
+    deliveryNoteZoneRef.current?.focus();
+    setForm((prev) => ({ ...prev, deliveryNotePath: "" }));
+  };
+
+  const handleOpenDeliveryNoteFile = async (revealInFolder = false) => {
+    const target = form.deliveryNotePath.trim();
+    if (!target) return;
+    const ok = await openPath(target, revealInFolder);
+    if (!ok) {
+      toast.error(tr("无法打开送货单文件", "Failed to open delivery note file"));
+    }
   };
 
   const handleModalPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    // Zero-collision guard: never intercept pastes originating inside the Delivery Note zone
+    if (
+      deliveryNoteZoneRef.current &&
+      ((e.target instanceof Node && deliveryNoteZoneRef.current.contains(e.target)) ||
+        (document.activeElement instanceof Node &&
+          deliveryNoteZoneRef.current.contains(document.activeElement)))
+    ) {
+      return;
+    }
     const items = e.clipboardData?.items;
     if (!items || items.length === 0) return;
     for (let i = 0; i < items.length; i += 1) {
@@ -434,7 +654,7 @@ export function ExpenseFormModal({
           if (dataUri) {
             void persistImageSource(
               dataUri,
-              tr("已从剪贴板粘贴并保存商品图片", "Pasted & saved image from clipboard"),
+              tr("已粘贴商品图片", "Pasted product image"),
             );
           }
         };
@@ -539,6 +759,7 @@ export function ExpenseFormModal({
       productUrl: form.productUrl.trim(),
       imagePath: form.imagePath.trim(),
       imageSourceUrl: form.imageSourceUrl.trim(),
+      deliveryNotePath: form.deliveryNotePath.trim(),
       unitPrice,
       quantity,
       totalAmount,
@@ -577,8 +798,8 @@ export function ExpenseFormModal({
   const modalTitle = editingExpense
     ? tr("编辑账目", "Edit Expense")
     : duplicateFrom
-      ? tr("复制并新建账目", "Duplicate Expense")
-      : tr("新增实验账目", "New Lab Expense");
+      ? tr("复制账目", "Duplicate Expense")
+      : tr("新增账目", "New Expense");
 
   return (
     <Modal
@@ -586,10 +807,6 @@ export function ExpenseFormModal({
       onClose={onClose}
       size="xl"
       title={modalTitle}
-      subtitle={tr(
-        "记录试剂、耗材与技术服务支出，支持官网链接自动抓取商品图与参数",
-        "Track reagents, consumables, and services with automatic product photo & metadata sync",
-      )}
       footer={
         <div className="flex w-full items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
@@ -639,7 +856,7 @@ export function ExpenseFormModal({
                 style={{ color: "var(--text-primary)" }}
               >
                 <Link2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                {tr("商品官网链接（粘贴链接可自动同步图片与信息）", "Official Product URL (paste to auto-sync photo & info)")}
+                {tr("商品链接", "Product URL")}
               </label>
               {normalizeHttpUrl(form.productUrl) && (
                 <button
@@ -677,7 +894,7 @@ export function ExpenseFormModal({
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
                 )}
-                {tr("自动同步图片与信息", "Auto-Sync Photo & Info")}
+                {tr("抓取信息", "Fetch Info")}
               </button>
             </div>
 
@@ -759,7 +976,7 @@ export function ExpenseFormModal({
                   {tr("商品缩略图", "Product Image")}
                 </span>
                 <Badge variant="muted" size="xs">
-                  {tr("支持 Ctrl+V 粘贴截图", "Ctrl+V to paste image")}
+                  {tr("Ctrl+V 粘贴", "Ctrl+V paste")}
                 </Badge>
               </div>
 
@@ -800,10 +1017,7 @@ export function ExpenseFormModal({
                     style={{ color: "var(--text-muted)" }}
                   >
                     <ImageIcon className="h-3 w-3" />
-                    {tr(
-                      "候选商品图（点击切换并本地保存）：",
-                      "Candidate images (click to select & save locally):",
-                    )}
+                    {tr("候选图片", "Candidates")}
                   </div>
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     {candidateImages.slice(0, 8).map((imgUrl) => {
@@ -998,7 +1212,7 @@ export function ExpenseFormModal({
                 className="mb-1 block text-[11.5px] font-medium"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {tr("用于什么实验", "Experiment Purpose")}
+                {tr("实验用途", "Purpose")}
               </label>
               <input
                 type="text"
@@ -1018,7 +1232,7 @@ export function ExpenseFormModal({
                   className="mb-1 block text-[11px]"
                   style={{ color: "var(--text-muted)" }}
                 >
-                  {tr("关联 SOP（可选，选择后自动填充空用途）", "Linked SOP (optional)")}
+                  {tr("关联 SOP（可选）", "Linked SOP (optional)")}
                 </label>
                 <select
                   value={form.linkedSopId}
@@ -1085,7 +1299,7 @@ export function ExpenseFormModal({
                 </button>
               ) : (
                 <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {tr("自动计算：单价 × 数量（可直接覆盖总金额）", "Auto: Unit Price × Qty (editable override)")}
+                  {tr("单价 × 数量", "Unit × Qty")}
                 </span>
               )}
             </div>
@@ -1221,7 +1435,223 @@ export function ExpenseFormModal({
             </div>
           </div>
 
-          {/* 9. Notes */}
+          {/* 9. Delivery Note Attachment */}
+          <div
+            ref={deliveryNoteZoneRef}
+            tabIndex={0}
+            onPaste={handleDeliveryNotePaste}
+            onFocus={() => setDeliveryNoteZoneFocused(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDeliveryNoteZoneFocused(false);
+              }
+            }}
+            className={cn(
+              "relative rounded-xl border p-3.5 outline-none transition-colors",
+              !form.deliveryNotePath.trim() && !deliveryNoteZoneFocused && "border-dashed",
+            )}
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: deliveryNoteZoneFocused ? "var(--accent)" : "var(--border-subtle)",
+              boxShadow: deliveryNoteZoneFocused ? "0 0 0 2px var(--accent-soft)" : undefined,
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Paperclip className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {tr("送货单", "Delivery Note")}
+                </span>
+                <Badge variant="muted" size="xs">
+                  {tr("Ctrl+V 粘贴", "Ctrl+V paste")}
+                </Badge>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={savingDeliveryNote}
+                  onClick={() => void handlePasteDeliveryNoteButton()}
+                  className="orion-btn-secondary px-2.5 py-1 text-[12px]"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  {tr("粘贴送货单", "Paste")}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingDeliveryNote}
+                  onClick={() => void handleUploadDeliveryNote()}
+                  className="orion-btn-secondary px-2.5 py-1 text-[12px]"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {tr("上传图片/PDF", "Upload Image/PDF")}
+                </button>
+              </div>
+            </div>
+
+            {form.deliveryNotePath.trim() ? (
+              deliveryNoteKind === "image" ? (
+                <div
+                  className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border p-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenDeliveryNoteFile(false)}
+                    title={tr("打开送货单原图", "Open delivery note image")}
+                    className="group/dn relative flex h-14 w-14 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {deliveryNotePreviewSrc && !deliveryNoteLoadError ? (
+                      <>
+                        <img
+                          src={deliveryNotePreviewSrc}
+                          alt={tr("送货单", "Delivery Note")}
+                          onError={() => setDeliveryNoteLoadError(true)}
+                          className="h-full w-full object-cover"
+                        />
+                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover/dn:opacity-100">
+                          <ZoomIn className="h-3.5 w-3.5 text-white" />
+                        </span>
+                      </>
+                    ) : (
+                      <ImageIcon className="h-5 w-5 opacity-60" style={{ color: "var(--text-muted)" }} />
+                    )}
+                  </button>
+
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate font-mono text-[12px] font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                      title={form.deliveryNotePath}
+                    >
+                      {deliveryNoteFilename || tr("送货单图片", "Delivery Note Image")}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenDeliveryNoteFile(false)}
+                        className="orion-btn-secondary px-2 py-0.5 text-[11.5px]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        {tr("打开", "Open")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenDeliveryNoteFile(true)}
+                        className="orion-btn-ghost px-2 py-0.5 text-[11.5px]"
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        {tr("打开目录", "Open Folder")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingDeliveryNote}
+                        onClick={handleClearDeliveryNote}
+                        className="orion-btn-ghost px-2 py-0.5 text-[11.5px] hover:text-[var(--danger)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {tr("清除", "Clear")}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
+                        color: "var(--accent)",
+                      }}
+                    >
+                      <FileText className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div
+                        className="truncate font-mono text-[12px] font-medium"
+                        style={{ color: "var(--text-primary)" }}
+                        title={form.deliveryNotePath}
+                      >
+                        {deliveryNoteFilename || tr("送货单.pdf", "delivery-note.pdf")}
+                      </div>
+                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {deliveryNoteKind === "pdf" ? "PDF" : tr("附件", "Attachment")}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenDeliveryNoteFile(false)}
+                      className="orion-btn-secondary px-2 py-1 text-[11.5px]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {deliveryNoteKind === "pdf"
+                        ? tr("打开 PDF", "Open PDF")
+                        : tr("打开", "Open")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenDeliveryNoteFile(true)}
+                      className="orion-btn-ghost px-2 py-1 text-[11.5px]"
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                      {tr("打开目录", "Open Folder")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingDeliveryNote}
+                      onClick={handleClearDeliveryNote}
+                      className="orion-btn-ghost px-2 py-1 text-[11.5px] hover:text-[var(--danger)]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      {tr("清除", "Clear")}
+                    </button>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div
+                className="mt-2.5 flex items-center gap-2 rounded-lg px-2.5 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                <span>
+                  {tr(
+                    "点击此区后按 Ctrl+V 粘贴送货单截图，或上传图片 / PDF",
+                    "Click here and press Ctrl+V to paste a screenshot, or upload an image / PDF",
+                  )}
+                </span>
+              </div>
+            )}
+
+            {savingDeliveryNote && (
+              <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/45">
+                <Loader2 className="h-5 w-5 animate-spin text-white" />
+              </div>
+            )}
+          </div>
+
+          {/* 10. Notes */}
           <div>
             <label
               className="mb-1 block text-[11.5px] font-medium"

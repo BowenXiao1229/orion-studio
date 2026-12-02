@@ -32,6 +32,7 @@ import type {
   DeleteAnnotationResult,
   DownloadOaPdfInput,
   Expense,
+  ExpenseDeliveryNoteResult,
   ExpenseFetchMetaInput,
   ExpenseFilter,
   ExpenseImageResult,
@@ -39,6 +40,7 @@ import type {
   ExpensePdfExportInput,
   ExpensePdfExportResult,
   ExpenseProductMetaResult,
+  ExpenseSaveDeliveryNoteInput,
   ExpenseSaveImageInput,
   ExpenseSummary,
   GithubUpdateInfo,
@@ -640,6 +642,12 @@ export function expenseSaveImage(payload: ExpenseSaveImageInput): Promise<Expens
   return assertTauri<ExpenseImageResult>("expense_save_image", { payload });
 }
 
+export function expenseSaveDeliveryNote(
+  payload: ExpenseSaveDeliveryNoteInput,
+): Promise<ExpenseDeliveryNoteResult> {
+  return assertTauri<ExpenseDeliveryNoteResult>("expense_save_delivery_note", { payload });
+}
+
 export function expenseExportPdf(
   payload: ExpensePdfExportInput,
 ): Promise<ExpensePdfExportResult> {
@@ -876,6 +884,7 @@ export const orionApi = {
     getSummary: expenseGetSummary,
     fetchProductMeta: expenseFetchProductMeta,
     saveImage: expenseSaveImage,
+    saveDeliveryNote: expenseSaveDeliveryNote,
     exportPdf: expenseExportPdf,
     openPath: expenseOpenPath,
     exportCsv: expenseExportCsv,

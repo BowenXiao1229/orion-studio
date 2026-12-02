@@ -23,6 +23,17 @@ pub fn normalize_language_pref(raw: &str) -> &'static str {
     }
 }
 
+fn default_contrast() -> String {
+    "default".to_string()
+}
+
+pub fn normalize_contrast_pref(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "strong" | "high" => "strong",
+        _ => "default",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -60,6 +71,9 @@ pub struct AppSettings {
     // v1.5.2 UI language preference ("auto" | "zh-CN" | "en")
     #[serde(default = "default_language")]
     pub language: String,
+    // v1.5.7 UI contrast preference ("default" | "strong")
+    #[serde(default = "default_contrast")]
+    pub contrast: String,
 }
 
 pub fn now_iso() -> String {
@@ -294,6 +308,13 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // v1.5.7 migration: add expenses.delivery_note_path if upgrading from v1.5.6 DB
+    if !table_has_column(conn, "expenses", "delivery_note_path")? {
+        conn.execute(
+            "ALTER TABLE expenses ADD COLUMN delivery_note_path TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -410,6 +431,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
         custom_api_saved_models,
         nav_order,
         language: normalize_language_pref(&get("language", "auto")).to_string(),
+        contrast: normalize_contrast_pref(&get("contrast", "default")).to_string(),
     })
 }
 
@@ -421,7 +443,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
     let codex_path = detect_default_codex_path();
     let codex_model = detect_default_codex_model();
 
-    let defaults: [(&str, &str); 27] = [
+    let defaults: [(&str, &str); 28] = [
         ("theme", "dark"),
         ("zotero_dir", &zotero_dir),
         ("codex_path", &codex_path),
@@ -449,6 +471,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         ("custom_api_saved_models_json", "[]"),
         ("nav_order", "[]"),
         ("language", "auto"),
+        ("contrast", "default"),
     ];
 
     let mut stmt = conn.prepare(
@@ -722,6 +745,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   product_url TEXT NOT NULL DEFAULT '',
   image_path TEXT NOT NULL DEFAULT '',
   image_source_url TEXT NOT NULL DEFAULT '',
+  delivery_note_path TEXT NOT NULL DEFAULT '',
   unit_price REAL NOT NULL DEFAULT 0.0,
   quantity REAL NOT NULL DEFAULT 1.0,
   total_amount REAL NOT NULL DEFAULT 0.0,
@@ -801,6 +825,7 @@ mod tests {
         assert!(settings.custom_api_saved_models.is_empty());
         assert!(settings.nav_order.is_empty());
         assert_eq!(settings.language, "auto");
+        assert_eq!(settings.contrast, "default");
 
         set_setting(&conn, "zotero_api_key", "secret-dummy-value").unwrap();
         set_setting(&conn, "ncbi_api_key", "ncbi-secret-key").unwrap();
@@ -824,6 +849,7 @@ mod tests {
         assert!(serialized.contains("\"customApiKeySet\":true"));
         assert!(serialized.contains("\"aiProviderMode\":\"custom_api\""));
         assert!(serialized.contains("\"autoStart\":false"));
+        assert!(serialized.contains("\"contrast\":\"default\""));
 
         // Verify serde default fallback when `autoStart` is absent in JSON
         let mut json_val = serde_json::to_value(&updated).unwrap();
@@ -1054,5 +1080,112 @@ model = "should-ignore-section"
         json_val.as_object_mut().unwrap().remove("language");
         let deserialized: AppSettings = serde_json::from_value(json_val).unwrap();
         assert_eq!(deserialized.language, "auto");
+    }
+
+    #[test]
+    fn test_contrast_setting_default_and_persistence() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+
+        assert_eq!(normalize_contrast_pref("strong"), "strong");
+        assert_eq!(normalize_contrast_pref("HIGH"), "strong");
+        assert_eq!(normalize_contrast_pref("  Strong "), "strong");
+        assert_eq!(normalize_contrast_pref("default"), "default");
+        assert_eq!(normalize_contrast_pref(""), "default");
+        assert_eq!(normalize_contrast_pref("unknown"), "default");
+
+        let initial = load_app_settings(&conn).unwrap();
+        assert_eq!(initial.contrast, "default");
+
+        set_setting(&conn, "contrast", "strong").unwrap();
+        // Re-running init_db must not overwrite user's chosen contrast preference
+        init_db(&conn).unwrap();
+        let persisted = load_app_settings(&conn).unwrap();
+        assert_eq!(persisted.contrast, "strong");
+
+        // Verify serde default fallback when `contrast` is absent in JSON
+        let mut json_val = serde_json::to_value(&persisted).unwrap();
+        json_val.as_object_mut().unwrap().remove("contrast");
+        let deserialized: AppSettings = serde_json::from_value(json_val).unwrap();
+        assert_eq!(deserialized.contrast, "default");
+    }
+
+    #[test]
+    fn test_v157_expenses_delivery_note_migration_idempotent() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE expenses (
+                    id TEXT PRIMARY KEY,
+                    item_name TEXT NOT NULL,
+                    research_line TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'reagent',
+                    vendor TEXT NOT NULL DEFAULT '',
+                    catalog_no TEXT NOT NULL DEFAULT '',
+                    spec TEXT NOT NULL DEFAULT '',
+                    experiment_purpose TEXT NOT NULL DEFAULT '',
+                    linked_sop_id TEXT,
+                    linked_log_id TEXT,
+                    product_url TEXT NOT NULL DEFAULT '',
+                    image_path TEXT NOT NULL DEFAULT '',
+                    image_source_url TEXT NOT NULL DEFAULT '',
+                    unit_price REAL NOT NULL DEFAULT 0.0,
+                    quantity REAL NOT NULL DEFAULT 1.0,
+                    total_amount REAL NOT NULL DEFAULT 0.0,
+                    currency TEXT NOT NULL DEFAULT 'CNY',
+                    purchase_date TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'purchased',
+                    invoice_no TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO expenses (
+                    id, item_name, research_line, vendor, image_path,
+                    unit_price, quantity, total_amount, currency, purchase_date,
+                    status, invoice_no, notes, created_at, updated_at
+                ) VALUES (
+                    'legacy-exp-1', 'PBS Buffer 1X', 'Line Alpha', 'BioVendor',
+                    'C:\\data\\media\\expenses\\exp_old.png',
+                    120.0, 2.0, 240.0, 'CNY', '2026-10-20',
+                    'purchased', 'INV-100', 'Stored at 4C',
+                    '2026-10-20T08:00:00Z', '2026-10-20T08:00:00Z'
+                );",
+            )
+            .unwrap();
+
+        assert!(!table_has_column(&legacy, "expenses", "delivery_note_path").unwrap());
+        init_db(&legacy).unwrap();
+        assert!(table_has_column(&legacy, "expenses", "delivery_note_path").unwrap());
+
+        let (item_name, line, total, dn_path): (String, String, f64, String) = legacy
+            .query_row(
+                "SELECT item_name, research_line, total_amount, delivery_note_path FROM expenses WHERE id = 'legacy-exp-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(item_name, "PBS Buffer 1X");
+        assert_eq!(line, "Line Alpha");
+        assert_eq!(total, 240.0);
+        assert_eq!(dn_path, "");
+
+        legacy
+            .execute(
+                "UPDATE expenses SET delivery_note_path = ?1 WHERE id = 'legacy-exp-1'",
+                params![r"C:\data\media\expenses\dn_abc123.pdf"],
+            )
+            .unwrap();
+
+        // Second init_db must be idempotent and keep existing rows & delivery_note_path intact
+        init_db(&legacy).unwrap();
+        let persisted_dn: String = legacy
+            .query_row(
+                "SELECT delivery_note_path FROM expenses WHERE id = 'legacy-exp-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted_dn, r"C:\data\media\expenses\dn_abc123.pdf");
     }
 }

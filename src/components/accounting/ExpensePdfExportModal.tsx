@@ -98,12 +98,12 @@ export function ExpensePdfExportModal({
       const name = topic.name.trim();
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      topicColorMap.set(name, topic.color || "#2f81f7");
+      topicColorMap.set(name, topic.color || "#2f75c3");
       const items = byLine.get(name) ?? [];
       options.push({
         key: name,
         label: name,
-        color: topic.color || "#2f81f7",
+        color: topic.color || "#2f75c3",
         count: items.length,
         totalsText: items.length > 0 ? formatCurrencyTotalsInline(computeCurrencyTotals(items)) : "—",
       });
@@ -419,10 +419,6 @@ export function ExpensePdfExportModal({
           {tr("导出账目 PDF 表格", "Export Expense PDF Table")}
         </span>
       }
-      subtitle={tr(
-        "按研究线一键生成清晰排版的 A4 账目明细表，包含商品缩略图、货号、实验用途与分币种汇总",
-        "Generate a clean A4 ledger table by research line with thumbnails, catalog numbers, purposes, and totals",
-      )}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <button
@@ -509,10 +505,7 @@ export function ExpensePdfExportModal({
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  {tr(
-                    "勾选需要导出的研究线（支持单选或多选汇总）：",
-                    "Select one or more research lines to include:",
-                  )}
+                  {tr("选择研究线", "Research lines")}
                 </span>
                 <div className="flex items-center gap-2 text-[11px]">
                   <button
@@ -602,10 +595,7 @@ export function ExpensePdfExportModal({
                 color: "var(--text-secondary)",
               }}
             >
-              {tr(
-                "将直接沿用当前页面的搜索词、分类、状态、币种、日期区间与研究线筛选条件。",
-                "Uses the exact active search, category, status, currency, date range, and research line filters from the page.",
-              )}
+              {tr("按当前页面筛选结果导出。", "Exports records matching current page filters.")}
             </div>
           )}
         </div>
@@ -757,10 +747,7 @@ export function ExpensePdfExportModal({
             <div className="flex items-center gap-2 text-[12.5px]" style={{ color: "var(--amber)" }}>
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>
-                {tr(
-                  "当前筛选范围内暂无匹配账目，请调整研究线或日期条件后再导出。",
-                  "No expenses match this selection. Adjust the research lines or filters to export.",
-                )}
+                {tr("当前条件下无匹配账目。", "No matching expenses.")}
               </span>
             </div>
           ) : (
@@ -885,7 +872,7 @@ export function ExpensePdfExportModal({
                     className="orion-btn-primary px-3 py-1.5 text-[12px]"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    {tr("立即通过系统打印另存 PDF", "Open System Print / Save as PDF")}
+                    {tr("使用系统打印另存 PDF", "Print / Save as PDF")}
                   </button>
                 </div>
               )
