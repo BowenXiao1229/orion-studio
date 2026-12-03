@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::db;
 use crate::folder_sync::{
-    apply_sync_payload_to_local_db, atomic_write_bytes_same_dir,
+    apply_sync_payload_to_local_db, atomic_write_bytes_same_dir, build_manifest_signature,
     collect_media_paths_from_payload, compute_syncable_stats, create_pre_sync_backup,
     current_device_hostname, current_device_os_label, emit_progress, ensure_device_id,
     ensure_sync_tombstones_table, export_local_sync_payload, format_active_lock_error,
@@ -96,8 +96,11 @@ pub fn get_active_sync_provider_inner(state: &AppState) -> Result<String> {
 
 pub fn set_active_sync_provider_inner(state: &AppState, raw: &str) -> Result<String> {
     let normalized = normalize_sync_provider(raw)?;
-    let conn = state.lock_db()?;
-    db::set_setting(&conn, SETTING_SYNC_PROVIDER, normalized)?;
+    {
+        let conn = state.lock_db()?;
+        db::set_setting(&conn, SETTING_SYNC_PROVIDER, normalized)?;
+    }
+    state.auto_sync.notify_config_changed();
     Ok(normalized.to_string())
 }
 
@@ -830,6 +833,19 @@ pub async fn sync_webdav_core(
     media_mode: WebDavMediaMode,
     app: Option<&AppHandle>,
 ) -> Result<WebDavSyncResult> {
+    sync_webdav_core_with_sig(db_mutex, data_dir, client, mode, media_mode, app)
+        .await
+        .map(|(res, _)| res)
+}
+
+async fn sync_webdav_core_with_sig(
+    db_mutex: &Mutex<Connection>,
+    data_dir: &Path,
+    client: &WebDavClient,
+    mode: SyncMode,
+    media_mode: WebDavMediaMode,
+    app: Option<&AppHandle>,
+) -> Result<(WebDavSyncResult, Option<String>)> {
     emit_progress(app, "folder", "正在连接 WebDAV 服务器并检查同步锁...", 0, 5);
 
     let device_id = {
@@ -919,7 +935,7 @@ async fn run_webdav_sync_body(
     device_id: &str,
     ensured_dirs: &mut HashSet<String>,
     app: Option<&AppHandle>,
-) -> Result<WebDavSyncResult> {
+) -> Result<(WebDavSyncResult, Option<String>)> {
     emit_progress(app, "read", "正在读取 WebDAV 远端同步清单与数据...", 1, 5);
 
     let remote_pkg = match mode {
@@ -1386,23 +1402,32 @@ async fn run_webdav_sync_body(
 
     emit_progress(app, "done", &message, 5, 5);
 
-    Ok(WebDavSyncResult {
-        ok: true,
-        mode: mode.as_str().to_string(),
-        media_mode: media_mode.as_str().to_string(),
-        synced_at,
-        pushed_records,
-        pulled_records,
-        deleted_locally,
-        deleted_remotely,
-        media_uploaded,
-        media_downloaded,
-        media_skipped,
-        total_records,
-        backup_path: backup_path_str,
-        remote_root_url: client.remote_root_url.clone(),
-        message,
-    })
+    let remote_sig = if remote_manifest.data_sha256.trim().len() == 64 {
+        Some(build_manifest_signature(&remote_manifest))
+    } else {
+        None
+    };
+
+    Ok((
+        WebDavSyncResult {
+            ok: true,
+            mode: mode.as_str().to_string(),
+            media_mode: media_mode.as_str().to_string(),
+            synced_at,
+            pushed_records,
+            pulled_records,
+            deleted_locally,
+            deleted_remotely,
+            media_uploaded,
+            media_downloaded,
+            media_skipped,
+            total_records,
+            backup_path: backup_path_str,
+            remote_root_url: client.remote_root_url.clone(),
+            message,
+        },
+        remote_sig,
+    ))
 }
 
 // ============================================================
@@ -1552,36 +1577,48 @@ pub fn webdav_save_config_inner(
     input: WebDavConfigInput,
 ) -> Result<WebDavSyncStatus> {
     let data_dir = resolve_data_dir_from_db_path(&state.db_path);
-    let conn = state.lock_db()?;
-    let _ = save_config_to_conn(&conn, &input, None)?;
-    build_status_from_conn(&conn, &data_dir)
+    let status = {
+        let conn = state.lock_db()?;
+        let _ = save_config_to_conn(&conn, &input, None)?;
+        build_status_from_conn(&conn, &data_dir)?
+    };
+    state.auto_sync.notify_config_changed();
+    Ok(status)
 }
 
 pub fn webdav_clear_config_inner(state: &AppState) -> Result<WebDavSyncStatus> {
     let data_dir = resolve_data_dir_from_db_path(&state.db_path);
-    let conn = state.lock_db()?;
-    for key in [
-        SETTING_WEBDAV_URL,
-        SETTING_WEBDAV_USERNAME,
-        SETTING_WEBDAV_PASSWORD,
-        SETTING_WEBDAV_VERIFIED_AT,
-    ] {
-        db::set_setting(&conn, key, "")?;
-    }
-    db::set_setting(&conn, SETTING_WEBDAV_SCHEME, "https")?;
-    db::set_setting(&conn, SETTING_WEBDAV_AUTO_SYNC, "false")?;
-    build_status_from_conn(&conn, &data_dir)
+    let status = {
+        let conn = state.lock_db()?;
+        for key in [
+            SETTING_WEBDAV_URL,
+            SETTING_WEBDAV_USERNAME,
+            SETTING_WEBDAV_PASSWORD,
+            SETTING_WEBDAV_VERIFIED_AT,
+        ] {
+            db::set_setting(&conn, key, "")?;
+        }
+        db::set_setting(&conn, SETTING_WEBDAV_SCHEME, "https")?;
+        db::set_setting(&conn, SETTING_WEBDAV_AUTO_SYNC, "false")?;
+        build_status_from_conn(&conn, &data_dir)?
+    };
+    state.auto_sync.notify_config_changed();
+    Ok(status)
 }
 
 pub fn webdav_set_auto_sync_inner(state: &AppState, enabled: bool) -> Result<WebDavSyncStatus> {
     let data_dir = resolve_data_dir_from_db_path(&state.db_path);
-    let conn = state.lock_db()?;
-    db::set_setting(
-        &conn,
-        SETTING_WEBDAV_AUTO_SYNC,
-        if enabled { "true" } else { "false" },
-    )?;
-    build_status_from_conn(&conn, &data_dir)
+    let status = {
+        let conn = state.lock_db()?;
+        db::set_setting(
+            &conn,
+            SETTING_WEBDAV_AUTO_SYNC,
+            if enabled { "true" } else { "false" },
+        )?;
+        build_status_from_conn(&conn, &data_dir)?
+    };
+    state.auto_sync.notify_config_changed();
+    Ok(status)
 }
 
 fn resolve_client_from_input_or_db(
@@ -1663,10 +1700,14 @@ pub async fn webdav_verify_inner(
 
     let status = if save_on_success {
         let data_dir = resolve_data_dir_from_db_path(&state.db_path);
-        let conn = state.lock_db()?;
-        let verified_at = db::now_iso();
-        let _ = save_config_to_conn(&conn, &input, Some(&verified_at))?;
-        Some(build_status_from_conn(&conn, &data_dir)?)
+        let saved = {
+            let conn = state.lock_db()?;
+            let verified_at = db::now_iso();
+            let _ = save_config_to_conn(&conn, &input, Some(&verified_at))?;
+            build_status_from_conn(&conn, &data_dir)?
+        };
+        state.auto_sync.notify_config_changed();
+        Some(saved)
     } else {
         None
     };
@@ -1715,6 +1756,33 @@ pub async fn webdav_inspect_remote_inner(state: &AppState) -> Result<WebDavRemot
     inspect_remote_with_client(&client).await
 }
 
+/// Executes ONLY a single lightweight `GET manifest.json` request (zero PROPFIND, zero data
+/// payload download) and returns the compact manifest signature if valid, or `Ok(None)` on 404.
+pub(crate) async fn fetch_remote_manifest_signature_with_client(
+    client: &WebDavClient,
+) -> Result<Option<String>> {
+    let Some(mf_bytes) = client.get_bytes_opt(SYNC_MANIFEST_FILE_NAME).await? else {
+        return Ok(None);
+    };
+    let manifest: FolderSyncManifest = serde_json::from_slice(&mf_bytes).map_err(|e| {
+        anyhow!("WebDAV 远端同步清单 {SYNC_MANIFEST_FILE_NAME} 解析失败: {e}")
+    })?;
+    let sha = manifest.data_sha256.trim();
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(anyhow!(
+            "WebDAV 远端同步清单中的 dataSha256 校验值无效（文件可能未上传完成）"
+        ));
+    }
+    Ok(Some(build_manifest_signature(&manifest)))
+}
+
+/// Loads saved WebDAV credentials under a short SQLite lock (dropped strictly BEFORE `.await`),
+/// then fetches ONLY `manifest.json` to compute the compact remote manifest signature.
+pub(crate) async fn fetch_remote_manifest_signature(state: &AppState) -> Result<Option<String>> {
+    let (client, _) = load_saved_client(state)?;
+    fetch_remote_manifest_signature_with_client(&client).await
+}
+
 pub async fn sync_webdav_now(
     app: &AppHandle,
     state: &AppState,
@@ -1723,7 +1791,14 @@ pub async fn sync_webdav_now(
     let _sync_guard = sync_operation_lock().lock().await;
     let data_dir = resolve_data_dir_from_db_path(&state.db_path);
     let (client, media_mode) = load_saved_client(state)?;
-    sync_webdav_core(&state.db, &data_dir, &client, mode, media_mode, Some(app)).await
+    let (result, remote_sig) =
+        sync_webdav_core_with_sig(&state.db, &data_dir, &client, mode, media_mode, Some(app))
+            .await?;
+    state
+        .auto_sync
+        .record_sync_completed_from_state(state, remote_sig);
+    let _ = state.auto_sync.emit_runtime_state(app, state);
+    Ok(result)
 }
 
 // ============================================================
@@ -2344,6 +2419,67 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(lock_err.contains("LabMacBook"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn fetch_remote_manifest_signature_is_single_get_and_validates_sha() {
+        let mut store_init = MockDavStore::default();
+        store_init.dirs.insert("/dav".to_string());
+        store_init.dirs.insert("/dav/orion-studio".to_string());
+        let store = Arc::new(TokioMutex::new(store_init));
+        let (host, handle) = start_mock_webdav_server(store.clone()).await;
+        let ep = normalize_webdav_endpoint("http", &format!("{host}/dav")).unwrap();
+        let client = WebDavClient::new(ep.remote_root_url.clone(), "u", "p").unwrap();
+
+        // 404 -> Ok(None) with exactly 1 GET and 0 PROPFIND
+        let sig_missing = fetch_remote_manifest_signature_with_client(&client)
+            .await
+            .unwrap();
+        assert_eq!(sig_missing, None);
+        {
+            let st = store.lock().await;
+            assert_eq!(st.get_calls, 1);
+            assert_eq!(st.propfind_calls, 0);
+        }
+
+        // Valid 64-hex manifest -> Ok(Some(signature)) with exactly 1 additional GET
+        let mf = FolderSyncManifest {
+            schema_version: FOLDER_SYNC_SCHEMA_VERSION,
+            updated_at: "2026-12-04T08:00:00Z".to_string(),
+            last_device_id: "dev-1".to_string(),
+            last_device_name: "Mac".to_string(),
+            last_device_os: "macOS".to_string(),
+            data_file: SYNC_DATA_FILE_NAME.to_string(),
+            data_sha256: "f".repeat(64),
+            total_records: 3,
+            media: BTreeMap::new(),
+        };
+        store.lock().await.files.insert(
+            format!("/dav/orion-studio/{SYNC_MANIFEST_FILE_NAME}"),
+            serde_json::to_vec(&mf).unwrap(),
+        );
+        let sig_ok = fetch_remote_manifest_signature_with_client(&client)
+            .await
+            .unwrap();
+        assert_eq!(sig_ok, Some(build_manifest_signature(&mf)));
+        {
+            let st = store.lock().await;
+            assert_eq!(st.get_calls, 2);
+            assert_eq!(st.propfind_calls, 0);
+        }
+
+        // Short/partial data_sha256 -> Err
+        let mut bad_mf = mf;
+        bad_mf.data_sha256 = "abcd1234".to_string();
+        store.lock().await.files.insert(
+            format!("/dav/orion-studio/{SYNC_MANIFEST_FILE_NAME}"),
+            serde_json::to_vec(&bad_mf).unwrap(),
+        );
+        assert!(fetch_remote_manifest_signature_with_client(&client)
+            .await
+            .is_err());
 
         handle.abort();
     }

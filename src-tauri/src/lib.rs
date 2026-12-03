@@ -1,6 +1,7 @@
 pub mod academic_search;
 pub mod agy_service;
 pub mod ai_provider;
+pub mod auto_sync;
 pub mod autostart;
 pub mod citation_export;
 pub mod codex_commands;
@@ -16,6 +17,7 @@ pub mod journal_metrics;
 pub mod lab_export;
 pub mod lab_media;
 pub mod lab_seed_sops;
+pub mod macos_window;
 pub mod oa_pdf;
 pub mod openalex;
 pub mod patrol_engine;
@@ -55,7 +57,10 @@ pub fn run() {
         .setup(|app| {
             let app_state = state::AppState::init()?;
             app.manage(app_state);
+            macos_window::configure_main_window(app)?;
+            macos_window::setup_macos_menu(app)?;
             tray::setup_tray(app)?;
+            auto_sync::start_background_scheduler(app.handle().clone());
             Ok(())
         })
         .on_window_event(tray::handle_window_event)
@@ -63,6 +68,7 @@ pub fn run() {
             health_check,
             tray::app_quit,
             tray::tray_set_language,
+            macos_window::macos_set_window_theme,
             update_check::app_check_github_update,
             update_check::app_start_update,
             update_check::app_cancel_update,
@@ -120,7 +126,7 @@ pub fn run() {
             lab_export::lab_export_all_records,
             lab_export::lab_export_preview_html,
             lab_export::lab_export_open_path,
-            // Cross-Device Sync: Local Sync Folder + WebDAV (15)
+            // Cross-Device Sync: Local Sync Folder + WebDAV + Background Auto-Sync (17)
             core_commands::sync::sync_get_status,
             core_commands::sync::sync_set_folder,
             core_commands::sync::sync_set_auto_sync,
@@ -136,6 +142,8 @@ pub fn run() {
             core_commands::sync::sync_webdav_verify,
             core_commands::sync::sync_webdav_inspect_remote,
             core_commands::sync::sync_webdav_sync_now,
+            core_commands::sync::sync_get_auto_sync_state,
+            core_commands::sync::sync_set_auto_sync_schedule,
             // Accounting / Expense Tracking (10)
             core_commands::expenses::expense_list,
             core_commands::expenses::expense_upsert,
@@ -195,13 +203,24 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Orion Studio");
 
-    app.run(|app_handle, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::Exit => {
             tray::cleanup_tray(app_handle);
         }
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            if code.is_none() {
+                if let Some(app_state) = app_handle.try_state::<state::AppState>() {
+                    if !app_state.exiting.load(std::sync::atomic::Ordering::SeqCst) {
+                        api.prevent_exit();
+                        auto_sync::flush_and_exit(app_handle.clone());
+                    }
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = event {
+        tauri::RunEvent::Reopen { .. } => {
             tray::restore_main_window(app_handle);
         }
+        _ => {}
     });
 }

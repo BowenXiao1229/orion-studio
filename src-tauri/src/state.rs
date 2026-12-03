@@ -17,6 +17,8 @@ pub struct AppState {
     /// Cancellable handle for an in-progress `codex login` / `codex login --device-auth` process.
     pub active_codex_login: Arc<AsyncMutex<Option<(String, oneshot::Sender<()>)>>>,
     pub allow_exit: AtomicBool,
+    pub exiting: AtomicBool,
+    pub auto_sync: Arc<crate::auto_sync::AutoSyncController>,
     /// Single-flight cancellation flag for an in-progress in-app self-update download/verify.
     pub active_update_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     pub zotero_lock: Arc<AsyncMutex<()>>,
@@ -62,6 +64,8 @@ impl AppState {
             active_codex_runs: Arc::new(AsyncMutex::new(HashMap::new())),
             active_codex_login: Arc::new(AsyncMutex::new(None)),
             allow_exit: AtomicBool::new(false),
+            exiting: AtomicBool::new(false),
+            auto_sync: Arc::new(crate::auto_sync::AutoSyncController::new()),
             active_update_cancel: Arc::new(Mutex::new(None)),
             zotero_lock: Arc::new(AsyncMutex::new(())),
             zotero_backed_up: AtomicBool::new(false),

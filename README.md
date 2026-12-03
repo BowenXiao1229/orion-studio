@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.3-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3)
+[![Release](https://img.shields.io/badge/release-v1.6.4-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -20,7 +20,7 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.6.3`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste & full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)**, in-app direct download & auto-restart updates, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.6.4`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste & full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, in-app direct download & auto-restart updates, and native Windows + macOS Apple Silicon builds.
 
 ---
 
@@ -62,7 +62,7 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 - **Three sync modes & automatic safety backups**:
   - **Smart Sync (default)**: Record-level two-way last-write-wins merge across 13 core business tables with deletion tombstone propagation (`sync_tombstones`) and secondary unique-key deduplication.
   - **Push** / **Pull**: Explicit local-to-remote or remote-to-local sync with confirmation guards.
-  - Creates an automatic local SQLite snapshot (`VACUUM INTO`, latest 5 retained) before modifying local state, and supports optional **Auto-sync on startup** for whichever backend is active.
+  - Creates an automatic local SQLite snapshot (`VACUUM INTO`, latest 5 retained) before modifying local state, and supports **Background Auto-Sync** across whichever backend is active: debounced local change push, lightweight `manifest.json` remote polling, window-focus check, startup sync, and bounded flush-on-quit.
 - **Reliability & integrity guards**:
   - Blocks selecting Orion Studio's `data_dir` itself or any ancestor/descendant directory in folder mode, writes `orion-sync-data.json` before `manifest.json`, and verifies `manifest.dataSha256` before reading to prevent partial-sync corruption.
   - Uses `.orion-sync.lock` (with 10-minute stale-lock recovery), detects cloud-drive conflict copies and `.icloud` placeholders, and includes rate-limit (`429`/`503`) retries for WebDAV servers.
@@ -88,16 +88,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.6.3)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3):
+Download the latest installers from [GitHub Releases (v1.6.4)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4):
 
 ### Windows (`x64`)
 
-- Installer: `Orion Studio_1.6.3_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion Studio_1.6.4_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion Studio_1.6.3_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion Studio_1.6.4_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned open-source build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
@@ -109,6 +109,7 @@ Download the latest installers from [GitHub Releases (v1.6.3)](https://github.co
 ## Configuration
 
 - **Single instance & in-app direct updates**: Re-launching Orion Studio focuses the existing window instead of spawning duplicate processes or tray icons. Built-in GitHub Releases update check notifies you in the title bar when a newer release is available (with a manual **Check for Updates** trigger in the menu). Clicking **Update Now** downloads the platform installer directly inside the app with live progress, verifies file integrity (size, header, and SHA-256 when provided), silently applies the update, and restarts Orion Studio automatically without redirecting to a browser.
+- **macOS native window & Liquid Glass adaptation**: On macOS, Orion Studio uses native traffic lights with an `Overlay` titlebar, rounded window corners, a native macOS menu bar, Liquid Glass–styled floating controls, and a monochrome template menu bar status icon that adapts automatically to light and dark menu bars.
 - **Interface language**: Detects your OS language automatically on first launch (`System` / `简体中文` / `English`), and switches immediately without restart in **Settings** (including the desktop system tray menu).
 - **Zotero data directory**: On first launch, Orion Studio reads `prefs.js` in your Zotero profile directory to locate the local library automatically. You can set a custom directory or enable Zotero Web API v3 in **Settings**.
 - **Cross-Device Sync (optional, 30-second setup)**:

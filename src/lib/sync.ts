@@ -191,6 +191,32 @@ export interface WebDavSyncResult {
   message: string;
 }
 
+export interface AutoSyncRuntimeState {
+  enabled: boolean;
+  provider: string; // "folder" | "webdav"
+  debounceSecs: number;
+  pollIntervalSecs: number;
+  status: string; // "disabled" | "idle" | "pending_push" | "syncing" | "error"
+  pendingChanges: boolean;
+  nextPushAt: string | null;
+  nextPollAt: string | null;
+  lastCheckAt: string | null;
+  lastAutoSyncAt: string | null;
+  lastError: string | null;
+}
+
+export interface AutoSyncCompletedEvent {
+  provider: string;
+  reason: string; // "startup" | "debounced_push" | "remote_poll" | "focus_check" | "exit_flush" | "tray_manual"
+  pulledRecords: number;
+  pushedRecords: number;
+  deletedLocally: number;
+  deletedRemotely: number;
+  mediaUploaded: number;
+  mediaDownloaded: number;
+  syncedAt: string;
+}
+
 // ============================================================
 // Tauri IPC Wrappers
 // ============================================================
@@ -272,6 +298,20 @@ export function syncWebdavSyncNow(mode: FolderSyncMode = "smart_merge"): Promise
   return assertDesktop<WebDavSyncResult>("sync_webdav_sync_now", { mode });
 }
 
+export function syncGetAutoSyncState(): Promise<AutoSyncRuntimeState> {
+  return assertDesktop<AutoSyncRuntimeState>("sync_get_auto_sync_state");
+}
+
+export function syncSetAutoSyncSchedule(
+  debounceSecs: number,
+  pollIntervalSecs: number,
+): Promise<AutoSyncRuntimeState> {
+  return assertDesktop<AutoSyncRuntimeState>("sync_set_auto_sync_schedule", {
+    debounceSecs,
+    pollIntervalSecs,
+  });
+}
+
 export async function listenSyncProgress(
   handler: (payload: SyncProgressEvent) => void,
 ): Promise<UnlistenFn> {
@@ -279,10 +319,56 @@ export async function listenSyncProgress(
   return listen<SyncProgressEvent>("sync:progress", (ev) => handler(ev.payload));
 }
 
+export async function listenAutoSyncState(
+  handler: (state: AutoSyncRuntimeState) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<AutoSyncRuntimeState>("sync:auto-state", (ev) => handler(ev.payload));
+}
+
+export async function listenAutoSyncCompleted(
+  handler: (ev: AutoSyncCompletedEvent) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<AutoSyncCompletedEvent>("sync:auto-completed", (ev) => handler(ev.payload));
+}
+
 function dispatchSyncReloadEvents() {
   window.dispatchEvent(new Event("orion:settings-updated"));
   window.dispatchEvent(new Event("orion:research-lines-updated"));
   window.dispatchEvent(new Event("orion:sync-completed"));
+}
+
+/**
+ * Attaches a global Tauri event listener for background auto-sync completions so
+ * frontend views refresh cleanly whenever remote records or media are pulled.
+ */
+export function attachAutoSyncEventBridge(): () => void {
+  if (!isTauriRuntime()) return noopUnlisten;
+  let disposed = false;
+  let unlisten: UnlistenFn | null = null;
+
+  void listenAutoSyncCompleted((ev) => {
+    if (ev.pulledRecords > 0 || ev.deletedLocally > 0 || ev.mediaDownloaded > 0) {
+      dispatchSyncReloadEvents();
+    }
+  })
+    .then((u) => {
+      if (disposed) {
+        u();
+        return;
+      }
+      unlisten = u;
+    })
+    .catch(() => {
+      // Ignore listener errors if Tauri event bridge is unavailable
+    });
+
+  return () => {
+    disposed = true;
+    unlisten?.();
+    unlisten = null;
+  };
 }
 
 /**

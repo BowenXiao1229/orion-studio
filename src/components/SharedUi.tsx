@@ -169,7 +169,7 @@ export function Badge({
       onClick={onClick}
       title={title}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border font-medium leading-none whitespace-nowrap transition-opacity",
+        "orion-badge inline-flex items-center gap-1 rounded-md border font-medium leading-none whitespace-nowrap transition-opacity",
         size === "xs" ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[12px]",
         onClick && "cursor-pointer hover:opacity-85",
         className,
@@ -228,19 +228,21 @@ export function Modal({
       onClose={onClose}
       closeOnBackdrop={closeOnBackdrop}
       panelClassName={cn(
-        "flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl",
+        "orion-modal-panel flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl",
         MODAL_WIDTHS[size],
       )}
       panelStyle={{
-        backgroundColor: "var(--bg-surface)",
-        border: "1px solid var(--border-strong)",
+        backgroundColor: "var(--modal-bg, var(--bg-surface))",
+        border: "var(--chrome-border-w, 1px) solid var(--modal-border, var(--border-strong))",
         boxShadow: "var(--shadow-modal)",
       }}
     >
       {(title || subtitle) && (
         <div
-          className="flex items-start justify-between gap-4 px-5 py-4"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          className="orion-modal-header flex items-start justify-between gap-4 px-5 py-4"
+          style={{
+            borderBottom: "var(--chrome-border-w, 1px) solid var(--mac-hairline, var(--border-subtle))",
+          }}
         >
           <div className="min-w-0">
             {title && (
@@ -260,7 +262,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="orion-btn-ghost -mr-1 -mt-1 p-1.5"
+            className="orion-modal-close orion-btn-ghost -mr-1 -mt-1 p-1.5"
             aria-label={tr("关闭窗口", "Close dialog")}
           >
             <X className="h-4 w-4" />
@@ -272,10 +274,10 @@ export function Modal({
 
       {footer && (
         <div
-          className="flex items-center justify-end gap-2 px-5 py-3.5"
+          className="orion-modal-footer flex items-center justify-end gap-2 px-5 py-3.5"
           style={{
-            borderTop: "1px solid var(--border-subtle)",
-            backgroundColor: "var(--bg-elevated)",
+            borderTop: "var(--chrome-border-w, 1px) solid var(--mac-hairline, var(--border-subtle))",
+            backgroundColor: "var(--modal-footer-bg, var(--bg-elevated))",
           }}
         >
           {footer}
@@ -388,7 +390,7 @@ export function EmptyState({
     >
       {icon && (
         <div
-          className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl"
+          className="orion-empty-icon mb-3 flex h-10 w-10 items-center justify-center rounded-xl"
           style={{
             backgroundColor: "var(--bg-elevated)",
             border: "1px solid var(--border-subtle)",

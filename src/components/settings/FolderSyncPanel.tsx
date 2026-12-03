@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  type AutoSyncRuntimeState,
   type FolderSyncMode,
   type FolderSyncResult,
   type FolderSyncStatus,
@@ -39,14 +40,18 @@ import {
   type WebDavSyncResult,
   type WebDavSyncStatus,
   formatSyncBytes,
+  listenAutoSyncCompleted,
+  listenAutoSyncState,
   listenSyncProgress,
   syncGetActiveProvider,
+  syncGetAutoSyncState,
   syncGetStatus,
   syncListBackups,
   syncNow,
   syncOpenFolder,
   syncSetActiveProvider,
   syncSetAutoSync,
+  syncSetAutoSyncSchedule,
   syncSetFolder,
   syncWebdavClearConfig,
   syncWebdavGetStatus,
@@ -69,6 +74,38 @@ export interface FolderSyncPanelProps {
 }
 
 const WEBDAV_SUBDIR_SUFFIX = "/orion-studio/";
+
+const DEBOUNCE_PRESET_OPTIONS = [
+  { value: 30, zh: "30s", en: "30s" },
+  { value: 60, zh: "60s (1 分钟)", en: "60s (1 min)" },
+  { value: 120, zh: "120s (2 分钟 · 默认)", en: "120s (2 min · default)" },
+  { value: 180, zh: "180s (3 分钟)", en: "180s (3 min)" },
+  { value: 300, zh: "300s (5 分钟)", en: "300s (5 min)" },
+];
+
+const POLL_PRESET_OPTIONS = [
+  { value: 180, zh: "180s (3 分钟)", en: "180s (3 min)" },
+  { value: 300, zh: "300s (5 分钟 · 默认)", en: "300s (5 min · default)" },
+  { value: 600, zh: "600s (10 分钟)", en: "600s (10 min)" },
+  { value: 900, zh: "900s (15 分钟)", en: "900s (15 min)" },
+  { value: 1800, zh: "1800s (30 分钟)", en: "1800s (30 min)" },
+];
+
+function formatAutoSyncClock(iso: string | null | undefined, isEn: boolean): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(isEn ? "en-US" : "zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(11, 19);
+  }
+}
 
 function normalizeWebDavUrlDraft(
   rawScheme: WebDavScheme,
@@ -127,6 +164,8 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
   const [backups, setBackups] = useState<SyncBackupInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingAutoSync, setSavingAutoSync] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [autoState, setAutoState] = useState<AutoSyncRuntimeState | null>(null);
   const [backupsOpen, setBackupsOpen] = useState(false);
 
   // Sync execution state
@@ -165,6 +204,40 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
     }
   }, []);
 
+  const refreshAutoSyncState = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const st = await syncGetAutoSyncState();
+      setAutoState(st);
+    } catch {
+      // Non-fatal if background auto-sync state is temporarily unavailable
+    }
+  }, []);
+
+  const refreshAfterBackgroundSync = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const [activeProv, folderSt, davSt, bk, autoSt] = await Promise.all([
+        syncGetActiveProvider().catch(() => "folder" as SyncProvider),
+        syncGetStatus(),
+        syncWebdavGetStatus(),
+        syncListBackups().catch(() => [] as SyncBackupInfo[]),
+        syncGetAutoSyncState().catch(() => null),
+      ]);
+      setProvider(activeProv === "webdav" ? "webdav" : "folder");
+      setStatus(folderSt);
+      setWebdavStatus(davSt);
+      setBackups(bk);
+      if (autoSt) setAutoState(autoSt);
+      if (activeProv === "webdav" && davSt.configured) {
+        const info = await syncWebdavInspectRemote().catch(() => null);
+        if (info) setWebdavRemoteInfo(info);
+      }
+    } catch {
+      // Non-fatal silent refresh after background sync
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     if (!isTauriRuntime()) {
       setLoading(false);
@@ -172,17 +245,19 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
     }
     setLoading(true);
     try {
-      const [activeProv, folderSt, davSt, bk] = await Promise.all([
+      const [activeProv, folderSt, davSt, bk, autoSt] = await Promise.all([
         syncGetActiveProvider().catch(() => "folder" as SyncProvider),
         syncGetStatus(),
         syncWebdavGetStatus(),
         syncListBackups().catch(() => [] as SyncBackupInfo[]),
+        syncGetAutoSyncState().catch(() => null),
       ]);
       setProvider(activeProv === "webdav" ? "webdav" : "folder");
       setStatus(folderSt);
       setWebdavStatus(davSt);
       hydrateWebDavForm(davSt);
       setBackups(bk);
+      setAutoState(autoSt);
       if (activeProv === "webdav" && davSt.configured) {
         void refreshWebdavRemote();
       }
@@ -197,27 +272,37 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
     void loadAll();
   }, [loadAll]);
 
-  // Subscribe to real-time sync progress events
+  // Subscribe to real-time sync progress & background auto-sync events
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
 
     void (async () => {
-      const u = await listenSyncProgress((ev) => {
-        setProgress(ev);
-      });
+      const [uProgress, uAutoState, uAutoCompleted] = await Promise.all([
+        listenSyncProgress((ev) => {
+          setProgress(ev);
+        }),
+        listenAutoSyncState((st) => {
+          setAutoState(st);
+        }),
+        listenAutoSyncCompleted(() => {
+          void refreshAfterBackgroundSync();
+        }),
+      ]);
       if (disposed) {
-        u();
+        uProgress();
+        uAutoState();
+        uAutoCompleted();
         return;
       }
-      unlisten = u;
+      unlisteners.push(uProgress, uAutoState, uAutoCompleted);
     })();
 
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const u of unlisteners) u();
     };
-  }, []);
+  }, [refreshAfterBackgroundSync]);
 
   const handleSwitchProvider = async (next: SyncProvider) => {
     if (next === provider || switchingProvider || syncingMode) return;
@@ -227,6 +312,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
     try {
       const saved = await syncSetActiveProvider(next);
       setProvider(saved);
+      void refreshAutoSyncState();
       if (saved === "webdav" && webdavStatus?.configured && !webdavRemoteInfo) {
         void refreshWebdavRemote();
       }
@@ -253,6 +339,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       setLastError(null);
       const updated = await syncSetFolder(picked);
       setStatus(updated);
+      void refreshAutoSyncState();
       toast.success(
         updated.packageInfo.hasSyncPackage && updated.packageInfo.manifestValid
           ? tr(
@@ -278,6 +365,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       const updated = await syncSetFolder("");
       setStatus(updated);
       setConfirmMode(null);
+      void refreshAutoSyncState();
       toast.success(tr("已取消关联同步文件夹", "Sync folder unlinked"));
     } catch (err) {
       const msg = getErrorMessage(err);
@@ -343,6 +431,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       setDavPassword("");
       setWebdavRemoteInfo(res.packageInfo);
       setVerifyBanner(res.message);
+      void refreshAutoSyncState();
       toast.success(res.message);
     } catch (err) {
       const msg = getErrorMessage(err);
@@ -362,6 +451,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       setWebdavStatus(updated);
       hydrateWebDavForm(updated);
       setDavPassword("");
+      void refreshAutoSyncState();
       toast.success(tr("已保存 WebDAV 配置", "WebDAV configuration saved"));
       if (updated.configured) {
         void refreshWebdavRemote();
@@ -395,6 +485,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       setDavUsername("");
       setDavPassword("");
       setConfirmMode(null);
+      void refreshAutoSyncState();
       toast.success(tr("已清除 WebDAV 配置", "WebDAV configuration cleared"));
     } catch (err) {
       const msg = getErrorMessage(err);
@@ -420,15 +511,32 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         const updated = await syncSetAutoSync(enabled);
         setStatus(updated);
       }
+      await refreshAutoSyncState();
       toast.success(
         enabled
-          ? tr("已开启启动时自动双向同步", "Auto-sync on startup enabled")
-          : tr("已关闭启动时自动同步", "Auto-sync on startup disabled"),
+          ? tr("已开启后台自动双向同步", "Background auto-sync enabled")
+          : tr("已关闭后台自动同步", "Background auto-sync disabled"),
       );
     } catch (err) {
       toast.error(getErrorMessage(err), tr("更新设置失败", "Failed to update setting"));
     } finally {
       setSavingAutoSync(false);
+    }
+  };
+
+  const handleScheduleChange = async (debounceSecs: number, pollIntervalSecs: number) => {
+    if (!isTauriRuntime() || savingSchedule) return;
+    setSavingSchedule(true);
+    try {
+      const updated = await syncSetAutoSyncSchedule(debounceSecs, pollIntervalSecs);
+      setAutoState(updated);
+    } catch (err) {
+      toast.error(
+        getErrorMessage(err),
+        tr("更新自动同步计划失败", "Failed to update auto-sync schedule"),
+      );
+    } finally {
+      setSavingSchedule(false);
     }
   };
 
@@ -450,15 +558,22 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
     try {
       if (provider === "webdav") {
         const result = await syncWebdavSyncNow(mode);
-        const [freshDav, freshBackups] = await Promise.all([
+        const [freshDav, freshBackups, freshAuto] = await Promise.all([
           syncWebdavGetStatus(),
           syncListBackups().catch(() => [] as SyncBackupInfo[]),
+          syncGetAutoSyncState().catch(() => null),
         ]);
         setWebdavStatus(freshDav);
         setBackups(freshBackups);
+        if (freshAuto) setAutoState(freshAuto);
         void refreshWebdavRemote();
 
-        if (mode === "pull" || result.pulledRecords > 0 || result.deletedLocally > 0) {
+        if (
+          mode === "pull" ||
+          result.pulledRecords > 0 ||
+          result.deletedLocally > 0 ||
+          result.mediaDownloaded > 0
+        ) {
           window.dispatchEvent(new Event("orion:settings-updated"));
           window.dispatchEvent(new Event("orion:research-lines-updated"));
           window.dispatchEvent(new Event("orion:sync-completed"));
@@ -472,14 +587,21 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         );
       } else {
         const result = await syncNow(mode);
-        const [freshStatus, freshBackups] = await Promise.all([
+        const [freshStatus, freshBackups, freshAuto] = await Promise.all([
           syncGetStatus(),
           syncListBackups().catch(() => [] as SyncBackupInfo[]),
+          syncGetAutoSyncState().catch(() => null),
         ]);
         setStatus(freshStatus);
         setBackups(freshBackups);
+        if (freshAuto) setAutoState(freshAuto);
 
-        if (mode === "pull" || result.pulledRecords > 0 || result.deletedLocally > 0) {
+        if (
+          mode === "pull" ||
+          result.pulledRecords > 0 ||
+          result.deletedLocally > 0 ||
+          result.mediaDownloaded > 0
+        ) {
           window.dispatchEvent(new Event("orion:settings-updated"));
           window.dispatchEvent(new Event("orion:research-lines-updated"));
           window.dispatchEvent(new Event("orion:sync-completed"));
@@ -544,6 +666,96 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
     ? webdavStatus?.lastSyncSummary ?? null
     : status?.lastSyncSummary ?? null;
   const activeStats = isWebdav ? webdavStatus?.syncableStats : status?.syncableStats;
+
+  const currentDebounceSecs = autoState?.debounceSecs ?? 120;
+  const currentPollSecs = autoState?.pollIntervalSecs ?? 300;
+  const debounceOptions = DEBOUNCE_PRESET_OPTIONS.some((o) => o.value === currentDebounceSecs)
+    ? DEBOUNCE_PRESET_OPTIONS
+    : [
+        ...DEBOUNCE_PRESET_OPTIONS,
+        { value: currentDebounceSecs, zh: `${currentDebounceSecs}s`, en: `${currentDebounceSecs}s` },
+      ].sort((a, b) => a.value - b.value);
+  const pollOptions = POLL_PRESET_OPTIONS.some((o) => o.value === currentPollSecs)
+    ? POLL_PRESET_OPTIONS
+    : [
+        ...POLL_PRESET_OPTIONS,
+        { value: currentPollSecs, zh: `${currentPollSecs}s`, en: `${currentPollSecs}s` },
+      ].sort((a, b) => a.value - b.value);
+
+  const renderAutoSyncLiveStatus = () => {
+    const stateStatus = autoState?.status ?? "idle";
+    if (stateStatus === "error") {
+      return (
+        <div
+          className="flex min-w-0 items-center gap-1.5 text-[11.5px]"
+          style={{ color: "var(--amber)" }}
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <Badge variant="amber" size="xs" dot>
+            {tr("后台同步异常", "Auto-Sync Warning")}
+          </Badge>
+          <span
+            className="truncate"
+            title={autoState?.lastError ?? tr("后台自动同步遇到错误", "Background auto-sync error")}
+          >
+            {autoState?.lastError || tr("后台自动同步遇到错误", "Background auto-sync error")}
+          </span>
+        </div>
+      );
+    }
+
+    if (stateStatus === "syncing") {
+      return (
+        <div
+          className="flex items-center gap-2 text-[11.5px]"
+          style={{ color: "var(--text-primary)" }}
+        >
+          <Loader2
+            className="h-3.5 w-3.5 shrink-0 animate-spin"
+            style={{ color: "var(--accent)" }}
+          />
+          <Badge variant="accent" size="xs">
+            {tr("同步中", "Syncing")}
+          </Badge>
+          <span>{tr("后台自动同步中...", "Background syncing...")}</span>
+        </div>
+      );
+    }
+
+    if (stateStatus === "pending_push") {
+      const queuedTime = formatAutoSyncClock(autoState?.nextPushAt, isEn);
+      return (
+        <div
+          className="flex items-center gap-2 text-[11.5px]"
+          style={{ color: "var(--text-primary)" }}
+        >
+          <PulseDot color="var(--accent)" size={6} />
+          <Badge variant="accent" size="xs">
+            {tr("待推送", "Queued")}
+          </Badge>
+          <span>
+            {queuedTime
+              ? tr("检测到本地变更，将于 {time} 自动同步", "Local changes queued for {time}", {
+                  time: queuedTime,
+                })
+              : tr("检测到本地变更，即将自动同步", "Local changes queued for sync")}
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="flex items-center gap-2 text-[11.5px]"
+        style={{ color: "var(--text-secondary)" }}
+      >
+        <Badge variant="emerald" size="xs" dot>
+          {tr("监听中", "Watching")}
+        </Badge>
+        <span>{tr("后台监听中 · 退出前自动保存同步", "Watching · Flushes on quit")}</span>
+      </div>
+    );
+  };
 
   const renderStatusBadge = () => {
     if (loading) {
@@ -1419,7 +1631,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               </button>
             </div>
 
-            {/* Auto-sync on startup toggle */}
+            {/* Background auto-sync toggle */}
             <label
               className={cn(
                 "inline-flex items-center gap-2.5 rounded-lg border px-3 py-1.5 text-[12px]",
@@ -1430,9 +1642,21 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                 borderColor: "var(--border-subtle)",
                 color: "var(--text-primary)",
               }}
+              title={tr(
+                "本地编辑防抖自动推送 + manifest.json 轻量远端轮询 + 退出前自动同步",
+                "Debounced local edit push + lightweight manifest.json remote polling + flush on quit",
+              )}
             >
-              <span>{tr("启动时自动同步", "Auto-sync on startup")}</span>
-              <div className="relative inline-flex items-center">
+              <div className="flex flex-col leading-tight">
+                <span className="font-medium">{tr("后台自动同步", "Background Auto-Sync")}</span>
+                <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  {tr(
+                    "编辑防抖推送 · manifest.json 轮询 · 退出自动同步",
+                    "Debounced push · manifest.json poll · flush on quit",
+                  )}
+                </span>
+              </div>
+              <div className="relative inline-flex shrink-0 items-center">
                 <input
                   type="checkbox"
                   disabled={savingAutoSync || isBusy}
@@ -1456,6 +1680,68 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               </div>
             </label>
           </div>
+
+          {/* Auto-Sync Schedule & Live Status Strip */}
+          {activeAutoSync && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12px]"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor:
+                  autoState?.status === "error"
+                    ? "var(--amber-border)"
+                    : autoState?.status === "pending_push" || autoState?.status === "syncing"
+                      ? "var(--accent-border)"
+                      : "var(--border-subtle)",
+              }}
+            >
+              <div className="min-w-0 flex-1">{renderAutoSyncLiveStatus()}</div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-[11.5px]">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    {tr("修改防抖延迟", "Edit debounce")}
+                  </span>
+                  <select
+                    value={currentDebounceSecs}
+                    disabled={savingSchedule || isBusy}
+                    onChange={(e) =>
+                      void handleScheduleChange(Number(e.target.value), currentPollSecs)
+                    }
+                    aria-label={tr("修改防抖延迟", "Edit debounce")}
+                    className="orion-input px-2 py-1 text-[11.5px] tabular-nums"
+                  >
+                    {debounceOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {tr(opt.zh, opt.en)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-[11.5px]">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    {tr("远端轮询间隔", "Remote poll")}
+                  </span>
+                  <select
+                    value={currentPollSecs}
+                    disabled={savingSchedule || isBusy}
+                    onChange={(e) =>
+                      void handleScheduleChange(currentDebounceSecs, Number(e.target.value))
+                    }
+                    aria-label={tr("远端轮询间隔", "Remote poll")}
+                    className="orion-input px-2 py-1 text-[11.5px] tabular-nums"
+                  >
+                    {pollOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {tr(opt.zh, opt.en)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* Live Progress Bar */}
           {progress && (
@@ -1735,8 +2021,8 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         loading={savingFolder}
         title={tr("确认取消关联同步文件夹？", "Unlink Sync Folder?")}
         description={tr(
-          "将清除本机记录的同步目录路径并关闭启动自动同步，但不会删除同步文件夹中的任何文件，也不会影响本机数据库。",
-          "Clears the saved sync folder path and disables startup auto-sync without deleting any files in the folder or modifying your local database.",
+          "将清除本机记录的同步目录路径并关闭后台自动同步，但不会删除同步文件夹中的任何文件，也不会影响本机数据库。",
+          "Clears the saved sync folder path and disables background auto-sync without deleting any files in the folder or modifying your local database.",
         )}
         confirmText={tr("确认取消关联", "Unlink Folder")}
       />
@@ -1749,8 +2035,8 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         loading={savingDav}
         title={tr("确认断开 WebDAV 连接？", "Disconnect WebDAV?")}
         description={tr(
-          "将清除本机保存的 WebDAV 服务器地址、用户名、密码并关闭 WebDAV 自动同步，不会删除远端 /orion-studio/ 中的任何文件，也不会影响本机研究数据。",
-          "Clears saved WebDAV server URL, username, password, and startup auto-sync without deleting any files on your WebDAV server or local research data.",
+          "将清除本机保存的 WebDAV 服务器地址、用户名、密码并关闭 WebDAV 后台自动同步，不会删除远端 /orion-studio/ 中的任何文件，也不会影响本机研究数据。",
+          "Clears saved WebDAV server URL, username, password, and background auto-sync without deleting any files on your WebDAV server or local research data.",
         )}
         confirmText={tr("确认断开连接", "Disconnect WebDAV")}
       />

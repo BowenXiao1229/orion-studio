@@ -481,6 +481,8 @@ pub fn is_setting_excluded_from_sync(key: &str) -> bool {
     if lower == "sync_provider"
         || lower.starts_with("sync_folder_")
         || lower.starts_with("sync_webdav_")
+        || lower.starts_with("sync_auto_")
+        || lower.starts_with("sync_last_")
         || lower.starts_with("webdav_")
         || lower.starts_with("gdrive_")
     {
@@ -2054,6 +2056,32 @@ fn read_verified_remote_package(
     Ok(Some((manifest, payload)))
 }
 
+/// Builds a compact, deterministic signature for a `FolderSyncManifest` used by lightweight
+/// background polling to detect remote changes without downloading `orion-sync-data.json`.
+pub(crate) fn build_manifest_signature(mf: &FolderSyncManifest) -> String {
+    format!(
+        "{}:{}:{}",
+        mf.data_sha256.trim(),
+        mf.updated_at.trim(),
+        mf.media.len()
+    )
+}
+
+/// Reads `<sync_dir>/manifest.json` and returns its compact signature if the file exists, parses
+/// as valid JSON, and carries a non-empty `data_sha256`.
+pub(crate) fn read_local_manifest_signature(sync_dir: &Path) -> Option<String> {
+    let manifest_path = sync_dir.join(SYNC_MANIFEST_FILE_NAME);
+    if !manifest_path.is_file() {
+        return None;
+    }
+    let bytes = fs::read(&manifest_path).ok()?;
+    let mf: FolderSyncManifest = serde_json::from_slice(&bytes).ok()?;
+    if mf.data_sha256.trim().is_empty() {
+        return None;
+    }
+    Some(build_manifest_signature(&mf))
+}
+
 // ============================================================
 // Syncable Stats Helper
 // ============================================================
@@ -2147,6 +2175,7 @@ pub fn set_sync_folder_inner(state: &AppState, raw_folder_path: &str) -> Result<
         db::set_setting(&conn, SETTING_SYNC_FOLDER_PATH, "")?;
         db::set_setting(&conn, SETTING_SYNC_AUTO_SYNC, "false")?;
         drop(conn);
+        state.auto_sync.notify_config_changed();
         return get_status_inner(state);
     }
 
@@ -2158,6 +2187,7 @@ pub fn set_sync_folder_inner(state: &AppState, raw_folder_path: &str) -> Result<
         db::set_setting(&conn, SETTING_SYNC_FOLDER_PATH, &normalized_display)?;
     }
 
+    state.auto_sync.notify_config_changed();
     get_status_inner(state)
 }
 
@@ -2170,6 +2200,7 @@ pub fn set_auto_sync_inner(state: &AppState, enabled: bool) -> Result<FolderSync
             if enabled { "true" } else { "false" },
         )?;
     }
+    state.auto_sync.notify_config_changed();
     get_status_inner(state)
 }
 
@@ -2739,8 +2770,17 @@ pub async fn sync_now(
         ));
     }
 
-    let mut conn = state.lock_db()?;
-    sync_folder_with_conn(&mut conn, &data_dir, Path::new(&folder_path), mode, Some(app))
+    let sync_dir = PathBuf::from(&folder_path);
+    let result = {
+        let mut conn = state.lock_db()?;
+        sync_folder_with_conn(&mut conn, &data_dir, &sync_dir, mode, Some(app))?
+    };
+    let remote_sig = read_local_manifest_signature(&sync_dir);
+    state
+        .auto_sync
+        .record_sync_completed_from_state(state, remote_sig);
+    let _ = state.auto_sync.emit_runtime_state(app, state);
+    Ok(result)
 }
 
 // ============================================================

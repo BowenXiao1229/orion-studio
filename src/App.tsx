@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AiProviderStatus, AppSettings, NavTab } from "./types/orion";
 import {
   aiGetStatus,
@@ -8,8 +10,8 @@ import {
   topicList,
   zoteroGetStatus,
 } from "./lib/tauri";
-import { runStartupFolderAutoSync } from "./lib/sync";
-import { ThemeProvider } from "./components/ThemeContext";
+import { attachAutoSyncEventBridge } from "./lib/sync";
+import { ThemeProvider, useTheme } from "./components/ThemeContext";
 import { ToastProvider } from "./components/ToastContext";
 import { Layout } from "./components/Layout";
 import { GlobalClickRipple, MotionConfig, PageTransition } from "./components/Motion";
@@ -38,6 +40,10 @@ const VALID_TABS: ReadonlySet<string> = new Set<NavTab>([
 ]);
 
 function OrionAppShell() {
+  const { resolvedTheme, toggleTheme } = useTheme();
+  const toggleThemeRef = useRef(toggleTheme);
+  toggleThemeRef.current = toggleTheme;
+
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [navContext, setNavContext] = useState<PageNavContext | undefined>(undefined);
   const [quickIdeaOpen, setQuickIdeaOpen] = useState(false);
@@ -94,7 +100,7 @@ function OrionAppShell() {
     refreshPendingWrites();
     refreshResearchLineCount();
     refreshProfileAndAi(true);
-    void runStartupFolderAutoSync();
+    const detachAutoSyncBridge = attachAutoSyncEventBridge();
 
     const onZoteroChanged = () => refreshPendingWrites();
     const onSettingsChanged = () => refreshProfileAndAi(false);
@@ -128,6 +134,7 @@ function OrionAppShell() {
     window.addEventListener("orion:research-lines-updated", onResearchLinesUpdated);
     window.addEventListener("orion:open-quick-idea", onOpenQuickIdea);
     return () => {
+      detachAutoSyncBridge();
       window.removeEventListener("orion:zotero-updated", onZoteroChanged);
       window.removeEventListener("orion:settings-updated", onSettingsChanged);
       window.removeEventListener("orion:settings-changed", onSettingsChanged);
@@ -138,6 +145,14 @@ function OrionAppShell() {
       window.removeEventListener("orion:open-quick-idea", onOpenQuickIdea);
     };
   }, [refreshPendingWrites, refreshResearchLineCount, refreshProfileAndAi]);
+
+  // Sync native macOS window appearance (titlebar, traffic light backdrop, menus) with resolved theme
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void invoke("macos_set_window_theme", { theme: resolvedTheme }).catch(() => {
+      // Safe no-op on non-macOS platforms or when command is unavailable
+    });
+  }, [resolvedTheme]);
 
   useEffect(() => {
     let disposed = false;
@@ -155,6 +170,46 @@ function OrionAppShell() {
       unlisten?.();
     };
   }, [handleNavigate]);
+
+  // Native macOS Menu Bar & Status Bar event bridge
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+
+    const register = (promise: Promise<UnlistenFn>) => {
+      void promise
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    register(
+      listen("orion:quick-idea", () => {
+        setQuickIdeaDraft(null);
+        setQuickIdeaOpen(true);
+      }),
+    );
+    register(
+      listen("orion:toggle-theme", () => {
+        toggleThemeRef.current();
+      }),
+    );
+    register(
+      listen("orion:open-research-lines", () => {
+        setResearchLinesOpen(true);
+      }),
+    );
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) {
+        fn();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

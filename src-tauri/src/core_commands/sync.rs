@@ -1,5 +1,6 @@
 use tauri::{AppHandle, State};
 
+use crate::auto_sync::AutoSyncRuntimeState;
 use crate::folder_sync::{
     self, FolderSyncResult, FolderSyncStatus, SyncBackupInfo, SyncMode,
 };
@@ -123,5 +124,27 @@ pub async fn sync_webdav_sync_now(
         .map_err(|e| e.to_string())?;
     webdav_sync::sync_webdav_now(&app, &state, parsed_mode)
         .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn sync_get_auto_sync_state(
+    state: State<'_, AppState>,
+) -> Result<AutoSyncRuntimeState, String> {
+    state
+        .auto_sync
+        .get_runtime_state(&state)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn sync_set_auto_sync_schedule(
+    state: State<'_, AppState>,
+    debounce_secs: u64,
+    poll_interval_secs: u64,
+) -> Result<AutoSyncRuntimeState, String> {
+    state
+        .auto_sync
+        .set_schedule(&state, debounce_secs, poll_interval_secs)
         .map_err(|e| e.to_string())
 }

@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.3-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3)
+[![Release](https://img.shields.io/badge/release-v1.6.4-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -20,7 +20,7 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.6.3`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）**、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.6.4`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）** 与 **后台自动同步**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
 ---
 
@@ -62,7 +62,7 @@
 - **三种同步模式与自动本地安全备份**：
   - **双向智能同步（Smart Sync，默认）**：覆盖 13 张核心业务表，按主键与时间戳执行 LWW 合并，配合删除墓碑表（`sync_tombstones`）安全传播删除操作，并自动处理唯一键去重（`scholar_papers.external_id`、`zotero_sessions.zotero_item_key`）。
   - **推送覆盖（Push）** / **从远端或目录恢复（Pull）**：带二次确认保护的显式单向覆盖与恢复。
-  - 每次修改本地数据库前自动执行 `VACUUM INTO` 创建本地安全备份（保留最近 5 份），并支持开启 **启动时自动同步**（自动适配当前启用的同步方式）。
+  - 每次修改本地数据库前自动执行 `VACUUM INTO` 创建本地安全备份（保留最近 5 份），并支持开启 **后台自动同步**（自动适配当前启用的同步方式）：包含本地变更防抖自动推送、轻量级 `manifest.json` 远端轮询、窗口获焦检查、启动时同步与退出前有界刷新落盘（flush-on-quit）。
 - **同步可靠性与防损坏保护**：
   - 文件夹模式严格禁止选择应用 `data_dir` 自身及其父/子目录，所有本地写入采用**同目录临时文件 + `fsync` 原子 rename**；两种模式均先写入 `orion-sync-data.json`、最后写入 `manifest.json`，并在拉取/合并前校验 `manifest.dataSha256` 一致性，彻底防止半截文件污染数据库。
   - 内置 `.orion-sync.lock` 并发锁（支持 10 分钟陈旧锁自动接管）、网盘冲突副本 / `.icloud` 占位符检测，以及 WebDAV `429`/`503` 限流自动退避重试。
@@ -88,16 +88,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.6.3)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3) 下载对应平台安装包：
+前往 [GitHub Releases (v1.6.4)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion Studio_1.6.3_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion Studio_1.6.4_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion Studio_1.6.3_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion Studio_1.6.4_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
@@ -109,6 +109,7 @@
 ## 配置说明
 
 - **单实例保护与应用内直接更新**：重复启动 Orion Studio 会直接唤起已有窗口，不再产生重复进程或系统托盘图标；内置 GitHub Releases 自动更新检测（也可在顶栏菜单手动触发「检查更新」）。点击「立即更新」后无需跳转网页，直接在应用内流式下载安装包并展示进度框，完成完整性校验后自动静默安装并重启 Orion Studio。
+- **macOS 原生窗口与 Liquid Glass 适配**：在 macOS 上采用原生红绿灯交通灯按钮与 `Overlay` 透明标题栏、原生圆角窗口、原生 macOS 菜单栏及 Liquid Glass 风格悬浮控件，并配备自适应浅色/深色菜单栏的单色模板（Template）状态栏图标。
 - **界面语言**：首次启动自动根据操作系统语言选择简体中文或 English，支持在「设置」与系统托盘菜单中即时无刷新切换（跟随系统 / 简体中文 / English）。
 - **Zotero 数据目录**：首次启动会自动解析 Zotero 配置目录中的 `prefs.js` 定位本地库；如需自定义目录或启用 Web API v3，可在「设置」页面修改。
 - **跨设备同步（可选，30 秒完成配置）**：

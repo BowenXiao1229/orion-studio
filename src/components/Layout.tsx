@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowUpCircle,
@@ -174,10 +175,19 @@ export function Layout({
   const [navOrder, setNavOrder] = useState<PrimaryNavTab[]>(() => loadCachedNavOrder());
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.6.3");
-  const isMac =
-    typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+  const [appVersion, setAppVersion] = useState("1.6.4");
+  const isMac = useMemo(() => {
+    if (typeof document !== "undefined" && document.documentElement.dataset.platform) {
+      return document.documentElement.dataset.platform === "macos";
+    }
+    if (typeof navigator === "undefined") return false;
+    const uaPlatform = (
+      navigator as Navigator & { userAgentData?: { platform?: string } }
+    ).userAgentData?.platform;
+    return /mac/i.test(uaPlatform || navigator.platform || navigator.userAgent);
+  }, []);
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -374,7 +384,49 @@ export function Layout({
     } finally {
       setCheckingUpdate(false);
     }
-  }, [appVersion, checkingUpdate, toast, tr]);
+  }, [appVersion, checkingUpdate, isUpdating, toast, tr]);
+
+  const manualCheckUpdateRef = useRef(handleManualCheckUpdate);
+  manualCheckUpdateRef.current = handleManualCheckUpdate;
+
+  // Native macOS Menu Bar events handled by Layout
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+
+    const register = (promise: Promise<UnlistenFn>) => {
+      void promise
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    register(
+      listen("orion:toggle-sidebar", () => {
+        setExpanded((v) => !v);
+      }),
+    );
+    register(
+      listen("orion:check-update", () => {
+        void manualCheckUpdateRef.current();
+      }),
+    );
+    register(
+      listen("orion:open-about", () => {
+        setOpenMenu((m) => (m === "about" ? null : "about"));
+      }),
+    );
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) {
+        fn();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!draggingId) return;
@@ -441,21 +493,29 @@ export function Layout({
     let unlisten: (() => void) | null = null;
     const win = getCurrentWindow();
 
-    void win
-      .isMaximized()
-      .then((max) => {
-        if (!disposed) setIsMaximized(max);
-      })
-      .catch(() => {});
+    const syncWindowState = () => {
+      void win
+        .isMaximized()
+        .then((max) => {
+          if (!disposed) setIsMaximized(max);
+        })
+        .catch(() => {});
+
+      if (isMac) {
+        void win
+          .isFullscreen()
+          .then((fs) => {
+            if (!disposed) setIsFullscreen(fs);
+          })
+          .catch(() => {});
+      }
+    };
+
+    syncWindowState();
 
     void win
       .onResized(() => {
-        void win
-          .isMaximized()
-          .then((max) => {
-            if (!disposed) setIsMaximized(max);
-          })
-          .catch(() => {});
+        syncWindowState();
       })
       .then((fn) => {
         if (disposed) fn();
@@ -467,7 +527,7 @@ export function Layout({
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [isMac]);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -544,15 +604,45 @@ export function Layout({
       className="orion-shell-root flex h-full w-full flex-col overflow-hidden"
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
-      {/* Immersive Custom Frameless Title Bar (Req 14, 34px) */}
+      {/* Immersive Title Bar (38px Unified Overlay on macOS; 34px Custom Frameless on Windows) */}
       <header
-        className="no-print relative z-40 flex h-[34px] shrink-0 items-center justify-between select-none"
+        data-tauri-drag-region={isMac ? "" : undefined}
+        onDoubleClick={
+          isMac
+            ? (e) => {
+                if (e.target === e.currentTarget) handleWinToggleMaximize();
+              }
+            : undefined
+        }
+        className={cn(
+          "orion-titlebar no-print relative z-40 flex shrink-0 items-center justify-between select-none",
+          isMac ? "h-[38px]" : "h-[34px]",
+        )}
         style={{
-          backgroundColor: "var(--rail-bg)",
-          borderBottom: "1px solid var(--border-subtle)",
+          backgroundColor: "var(--titlebar-bg, var(--rail-bg))",
+          borderBottom: "var(--chrome-border-w, 1px) solid var(--titlebar-border, var(--border-subtle))",
         }}
       >
-        <div ref={titleBarMenuRef} className="relative flex h-full items-center gap-0.5 pl-2">
+        <div
+          ref={titleBarMenuRef}
+          data-tauri-drag-region={isMac ? "" : undefined}
+          onDoubleClick={
+            isMac
+              ? (e) => {
+                  if (e.target === e.currentTarget) handleWinToggleMaximize();
+                }
+              : undefined
+          }
+          className={cn(
+            "relative flex h-full items-center",
+            isMac
+              ? cn(
+                  "gap-1 transition-[padding-left] duration-200",
+                  isFullscreen ? "pl-3" : "pl-[78px]",
+                )
+              : "gap-0.5 pl-2",
+          )}
+        >
           {/* Clickable Brand -> Version / About Popover */}
           <div className="relative">
             <button
@@ -560,7 +650,7 @@ export function Layout({
               data-no-ripple="true"
               onClick={() => setOpenMenu((m) => (m === "about" ? null : "about"))}
               className={cn(
-                "flex h-[26px] cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] font-semibold tracking-tight transition-colors",
+                "orion-toolbar-btn flex h-[26px] cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] font-semibold tracking-tight transition-colors",
                 openMenu === "about"
                   ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
                   : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
@@ -747,6 +837,16 @@ export function Layout({
                   <ExternalLink className="h-3.5 w-3.5" />
                   {tr("GitHub 项目主页", "GitHub Repository")}
                 </button>
+                {isMac && isOrderCustom && (
+                  <button
+                    type="button"
+                    onClick={handleResetNavOrder}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {tr("重置导航顺序", "Reset Navigation Order")}
+                  </button>
+                )}
               </div>
 
               <div
@@ -773,7 +873,7 @@ export function Layout({
             data-no-ripple="true"
             onClick={() => setExpanded((v) => !v)}
             title={expanded ? tr("收起侧栏", "Collapse sidebar") : tr("展开侧栏", "Expand sidebar")}
-            className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
+            className="orion-toolbar-icon-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
             {expanded ? (
@@ -783,120 +883,125 @@ export function Layout({
             )}
           </button>
 
-          {/* Compact View Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              data-no-ripple="true"
-              onClick={() => setOpenMenu((m) => (m === "view" ? null : "view"))}
-              className={cn(
-                "flex h-[26px] cursor-pointer items-center rounded-md px-2 text-[11.5px] transition-colors",
-                openMenu === "view"
-                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-              )}
-            >
-              {tr("视图", "View")}
-            </button>
-            <MotionPopover
-              open={openMenu === "view"}
-              origin="top"
-              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-52 rounded-xl p-1.5"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setExpanded((v) => !v);
-                  setOpenMenu(null);
-                }}
-                className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-              >
-                {expanded ? tr("收起左侧栏", "Collapse Sidebar") : tr("展开左侧栏", "Expand Sidebar")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  toggleTheme();
-                  setOpenMenu(null);
-                }}
-                className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-              >
-                {resolvedTheme === "dark" ? tr("浅色外观", "Light Mode") : tr("深色外观", "Dark Mode")}
-              </button>
-              <button
-                type="button"
-                onClick={handleQuickToggleLanguage}
-                className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
-              >
-                <span>{tr("语言：简体中文", "Language: English")}</span>
-                <span className="text-[11px] opacity-65">{locale === "en" ? "简体中文" : "EN"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenMenu(null);
-                  onOpenResearchLines();
-                }}
-                className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-              >
-                {tr("研究线管理", "Research Lines")}
-              </button>
-              {isOrderCustom && (
+          {/* Compact View & Window Menus (Windows/Linux inline menus; macOS uses native system Menu Bar) */}
+          {!isMac && (
+            <>
+              {/* Compact View Menu */}
+              <div className="relative">
                 <button
                   type="button"
-                  onClick={handleResetNavOrder}
-                  className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  data-no-ripple="true"
+                  onClick={() => setOpenMenu((m) => (m === "view" ? null : "view"))}
+                  className={cn(
+                    "flex h-[26px] cursor-pointer items-center rounded-md px-2 text-[11.5px] transition-colors",
+                    openMenu === "view"
+                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                  )}
                 >
-                  <RotateCcw className="h-3 w-3" />
-                  {tr("重置导航顺序", "Reset Navigation Order")}
+                  {tr("视图", "View")}
                 </button>
-              )}
-            </MotionPopover>
-          </div>
+                <MotionPopover
+                  open={openMenu === "view"}
+                  origin="top"
+                  className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-52 rounded-xl p-1.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpanded((v) => !v);
+                      setOpenMenu(null);
+                    }}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    {expanded ? tr("收起左侧栏", "Collapse Sidebar") : tr("展开左侧栏", "Expand Sidebar")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleTheme();
+                      setOpenMenu(null);
+                    }}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    {resolvedTheme === "dark" ? tr("浅色外观", "Light Mode") : tr("深色外观", "Dark Mode")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleQuickToggleLanguage}
+                    className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
+                  >
+                    <span>{tr("语言：简体中文", "Language: English")}</span>
+                    <span className="text-[11px] opacity-65">{locale === "en" ? "简体中文" : "EN"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenResearchLines();
+                    }}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    {tr("研究线管理", "Research Lines")}
+                  </button>
+                  {isOrderCustom && (
+                    <button
+                      type="button"
+                      onClick={handleResetNavOrder}
+                      className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {tr("重置导航顺序", "Reset Navigation Order")}
+                    </button>
+                  )}
+                </MotionPopover>
+              </div>
 
-          {/* Compact Window Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              data-no-ripple="true"
-              onClick={() => setOpenMenu((m) => (m === "window" ? null : "window"))}
-              className={cn(
-                "flex h-[26px] cursor-pointer items-center rounded-md px-2 text-[11.5px] transition-colors",
-                openMenu === "window"
-                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-              )}
-            >
-              {tr("窗口", "Window")}
-            </button>
-            <MotionPopover
-              open={openMenu === "window"}
-              origin="top"
-              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-40 rounded-xl p-1.5"
-            >
-              <button
-                type="button"
-                onClick={handleWinMinimize}
-                className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-              >
-                {tr("最小化", "Minimize")}
-              </button>
-              <button
-                type="button"
-                onClick={handleWinToggleMaximize}
-                className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-              >
-                {isMaximized ? tr("还原窗口", "Restore Window") : tr("最大化", "Maximize")}
-              </button>
-              <button
-                type="button"
-                onClick={handleWinClose}
-                className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-              >
-                {tr("关闭窗口", "Close Window")}
-              </button>
-            </MotionPopover>
-          </div>
+              {/* Compact Window Menu */}
+              <div className="relative">
+                <button
+                  type="button"
+                  data-no-ripple="true"
+                  onClick={() => setOpenMenu((m) => (m === "window" ? null : "window"))}
+                  className={cn(
+                    "flex h-[26px] cursor-pointer items-center rounded-md px-2 text-[11.5px] transition-colors",
+                    openMenu === "window"
+                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {tr("窗口", "Window")}
+                </button>
+                <MotionPopover
+                  open={openMenu === "window"}
+                  origin="top"
+                  className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-40 rounded-xl p-1.5"
+                >
+                  <button
+                    type="button"
+                    onClick={handleWinMinimize}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    {tr("最小化", "Minimize")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleWinToggleMaximize}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    {isMaximized ? tr("还原窗口", "Restore Window") : tr("最大化", "Maximize")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleWinClose}
+                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
+                  >
+                    {tr("关闭窗口", "Close Window")}
+                  </button>
+                </MotionPopover>
+              </div>
+            </>
+          )}
 
           <span
             className="mx-1.5 h-3.5 w-[1px]"
@@ -906,6 +1011,7 @@ export function Layout({
 
           <span
             data-tauri-drag-region=""
+            onDoubleClick={isMac ? handleWinToggleMaximize : undefined}
             className="truncate text-[11.5px] font-medium"
             style={{ color: "var(--text-muted)" }}
           >
@@ -920,18 +1026,31 @@ export function Layout({
           className="h-full min-w-[40px] flex-1"
         />
 
-        {/* Right: Model Pill + GitHub Update Pill + Native-Feel Window Controls */}
-        <div className="flex h-full items-center">
+        {/* Right: Model Pill + GitHub Update Pill + Platform Window Controls */}
+        <div
+          data-tauri-drag-region={isMac ? "" : undefined}
+          onDoubleClick={
+            isMac
+              ? (e) => {
+                  if (e.target === e.currentTarget) handleWinToggleMaximize();
+                }
+              : undefined
+          }
+          className={cn("flex h-full items-center", isMac && "gap-2 pr-3")}
+        >
           {resolvedModel && (
             <button
               type="button"
               data-no-ripple="true"
               onClick={() => onSelectTab("settings")}
               title={aiStatus?.summary || resolvedModel}
-              className="mr-2 hidden h-[22px] cursor-pointer items-center gap-1.5 rounded-md border px-2 font-mono text-[10.5px] transition-colors hover:border-[var(--border-strong)] sm:inline-flex"
+              className={cn(
+                "orion-toolbar-pill hidden h-[22px] cursor-pointer items-center gap-1.5 rounded-md border px-2 font-mono text-[10.5px] transition-colors hover:border-[var(--border-strong)] sm:inline-flex",
+                !isMac && "mr-2",
+              )}
               style={{
-                backgroundColor: "var(--bg-surface)",
-                borderColor: "var(--border-subtle)",
+                backgroundColor: "var(--mac-control-bg, var(--bg-surface))",
+                borderColor: "var(--mac-control-border, var(--border-subtle))",
                 color: "var(--text-secondary)",
               }}
             >
@@ -962,7 +1081,10 @@ export function Layout({
                     setUpdateModalOpen(true);
                   }}
                   title={tr("点击展开更新进度", "Click to expand update progress")}
-                  className="relative mr-2 inline-flex h-[22px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border px-2 text-[10.5px] font-medium transition-colors hover:brightness-110"
+                  className={cn(
+                    "orion-toolbar-pill relative inline-flex h-[22px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border px-2 text-[10.5px] font-medium transition-colors hover:brightness-110",
+                    !isMac && "mr-2",
+                  )}
                   style={{
                     backgroundColor: "var(--accent-soft)",
                     borderColor: "var(--accent-border)",
@@ -1010,7 +1132,10 @@ export function Layout({
                       "New version v{version} available — click for details",
                       { version: updateInfo.latestVersion },
                     )}
-                    className="mr-2 inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[10.5px] font-medium transition-colors hover:brightness-110"
+                    className={cn(
+                      "orion-toolbar-pill inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[10.5px] font-medium transition-colors hover:brightness-110",
+                      !isMac && "mr-2",
+                    )}
                     style={{
                       backgroundColor: "var(--accent-soft)",
                       borderColor: "var(--accent-border)",
@@ -1032,7 +1157,10 @@ export function Layout({
             <MotionPopover
               open={openMenu === "update" && Boolean(updateInfo?.hasUpdate)}
               origin="top"
-              className="orion-glass-popover absolute top-[calc(100%+6px)] right-2 z-50 w-[340px] rounded-xl p-3.5"
+              className={cn(
+                "orion-glass-popover absolute top-[calc(100%+6px)] z-50 w-[340px] rounded-xl p-3.5",
+                isMac ? "right-0" : "right-2",
+              )}
             >
               {updateInfo && (
                 <>
@@ -1169,52 +1297,56 @@ export function Layout({
             </MotionPopover>
           </div>
 
-          <button
-            type="button"
-            data-no-ripple="true"
-            onClick={handleWinMinimize}
-            aria-label={tr("最小化", "Minimize")}
-            title={tr("最小化", "Minimize")}
-            className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
+          {!isMac && (
+            <>
+              <button
+                type="button"
+                data-no-ripple="true"
+                onClick={handleWinMinimize}
+                aria-label={tr("最小化", "Minimize")}
+                title={tr("最小化", "Minimize")}
+                className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
 
-          <button
-            type="button"
-            data-no-ripple="true"
-            onClick={handleWinToggleMaximize}
-            aria-label={isMaximized ? tr("还原", "Restore") : tr("最大化", "Maximize")}
-            title={isMaximized ? tr("还原", "Restore") : tr("最大化", "Maximize")}
-            className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            {isMaximized ? (
-              <svg width="11" height="11" viewBox="0 0 11 11" fill="none" aria-hidden="true">
-                <path
-                  d="M3 1.5H9.5V8M1.5 3H8V9.5H1.5V3Z"
-                  stroke="currentColor"
-                  strokeWidth="1.15"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            ) : (
-              <Square className="h-3 w-3" />
-            )}
-          </button>
+              <button
+                type="button"
+                data-no-ripple="true"
+                onClick={handleWinToggleMaximize}
+                aria-label={isMaximized ? tr("还原", "Restore") : tr("最大化", "Maximize")}
+                title={isMaximized ? tr("还原", "Restore") : tr("最大化", "Maximize")}
+                className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                {isMaximized ? (
+                  <svg width="11" height="11" viewBox="0 0 11 11" fill="none" aria-hidden="true">
+                    <path
+                      d="M3 1.5H9.5V8M1.5 3H8V9.5H1.5V3Z"
+                      stroke="currentColor"
+                      strokeWidth="1.15"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                ) : (
+                  <Square className="h-3 w-3" />
+                )}
+              </button>
 
-          <button
-            type="button"
-            data-no-ripple="true"
-            onClick={handleWinClose}
-            aria-label={tr("关闭", "Close")}
-            title={tr("关闭", "Close")}
-            className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[#e81123] hover:text-white"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+              <button
+                type="button"
+                data-no-ripple="true"
+                onClick={handleWinClose}
+                aria-label={tr("关闭", "Close")}
+                title={tr("关闭", "Close")}
+                className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[#e81123] hover:text-white"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -1224,10 +1356,10 @@ export function Layout({
           initial={false}
           animate={{ width: expanded ? 204 : 56 }}
           transition={SPRING_DRAWER}
-          className="no-print relative z-20 flex h-full shrink-0 flex-col justify-between select-none"
+          className="orion-sidebar no-print relative z-20 flex h-full shrink-0 flex-col justify-between select-none"
           style={{
-            backgroundColor: "var(--rail-bg)",
-            borderRight: "1px solid var(--border-subtle)",
+            backgroundColor: "var(--sidebar-bg, var(--rail-bg))",
+            borderRight: "var(--chrome-border-w, 1px) solid var(--sidebar-border, var(--border-subtle))",
           }}
         >
           {/* Draggable Primary Navigation Items (Req 2) */}
@@ -1301,13 +1433,13 @@ export function Layout({
                           <motion.div
                             layoutId="orion-sidebar-active"
                             transition={SPRING_PILL}
-                            className="pointer-events-none absolute inset-0 rounded-lg"
+                            className="orion-sidebar-active-pill pointer-events-none absolute inset-0 rounded-lg"
                             style={{ backgroundColor: "var(--accent-soft)" }}
                           />
                           <motion.span
                             layoutId="orion-sidebar-bar"
                             transition={SPRING_PILL}
-                            className="pointer-events-none absolute top-2 bottom-2 -left-2 w-[3px] rounded-r-full"
+                            className="orion-sidebar-active-bar pointer-events-none absolute top-2 bottom-2 -left-2 w-[3px] rounded-r-full"
                             style={{ backgroundColor: "var(--accent)" }}
                           />
                         </>
@@ -1370,8 +1502,10 @@ export function Layout({
 
           {/* Bottom Pinned Utility Controls */}
           <div
-            className="flex flex-col gap-1 px-2 py-2.5"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
+            className="orion-sidebar-footer flex flex-col gap-1 px-2 py-2.5"
+            style={{
+              borderTop: "var(--chrome-border-w, 1px) solid var(--sidebar-border, var(--border-subtle))",
+            }}
           >
             {/* Research Lines Trigger (Req 3) */}
             <button
@@ -1415,7 +1549,13 @@ export function Layout({
               type="button"
               data-orion-nav="true"
               onClick={onOpenQuickIdea}
-              title={expanded ? undefined : tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")}
+              title={
+                expanded
+                  ? undefined
+                  : isMac
+                    ? tr("快速记 Idea (⌘I)", "Quick Idea (⌘I)")
+                    : tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")
+              }
               className={cn(
                 "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
@@ -1433,14 +1573,16 @@ export function Layout({
                       color: "var(--text-muted)",
                     }}
                   >
-                    ^I
+                    {isMac ? "⌘I" : "^I"}
                   </kbd>
                 </span>
               ) : (
                 <span
                   className="orion-rail-tooltip absolute left-[calc(100%+10px)] z-40 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap"
                 >
-                  {tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")}
+                  {isMac
+                    ? tr("快速记 Idea (⌘I)", "Quick Idea (⌘I)")
+                    : tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")}
                 </span>
               )}
             </button>
@@ -1527,13 +1669,13 @@ export function Layout({
                   <motion.div
                     layoutId="orion-sidebar-active"
                     transition={SPRING_PILL}
-                    className="pointer-events-none absolute inset-0 rounded-lg"
+                    className="orion-sidebar-active-pill pointer-events-none absolute inset-0 rounded-lg"
                     style={{ backgroundColor: "var(--accent-soft)" }}
                   />
                   <motion.span
                     layoutId="orion-sidebar-bar"
                     transition={SPRING_PILL}
-                    className="pointer-events-none absolute top-2 bottom-2 -left-2 w-[3px] rounded-r-full"
+                    className="orion-sidebar-active-bar pointer-events-none absolute top-2 bottom-2 -left-2 w-[3px] rounded-r-full"
                     style={{ backgroundColor: "var(--accent)" }}
                   />
                 </>
