@@ -32,7 +32,7 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           if [ -n "$INPUT_TAG" ]; then
@@ -69,8 +69,8 @@ jobs:
 
   build-release:
     needs: prepare-release
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: macos-latest
