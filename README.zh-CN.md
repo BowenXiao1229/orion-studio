@@ -1,12 +1,12 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.2-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.2)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.2)
+[![Release](https://img.shields.io/badge/release-v1.6.3-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
 
-面向日常科研工作的本地优先（Local-First）跨平台桌面工作台。基于 Tauri v2、Rust、React 与 SQLite 构建，把 Zotero PDF 伴读与安全回写、8 源学者论文追踪、支持贴图与全量导出的实验中心、实验记账、研究灵感、三引擎 AI 与零账号的本地「同步文件夹」跨端同步（兼容 OneDrive / iCloud Drive / Dropbox / 坚果云 / Syncthing）整合在一个原生客户端里，原生支持 **Windows** 与 **macOS（Apple Silicon）**，所有数据保存在本机。
+面向日常科研工作的本地优先（Local-First）跨平台桌面工作台。基于 Tauri v2、Rust、React 与 SQLite 构建，把 Zotero PDF 伴读与安全回写、8 源学者论文追踪、支持贴图与全量导出的实验中心、实验记账、研究灵感、三引擎 AI 与双模式跨端同步（**本地同步文件夹** + 仿 Zotero **WebDAV**）整合在一个原生客户端里，原生支持 **Windows** 与 **macOS（Apple Silicon）**，所有数据保存在本机。
 
 ### 官方宣传片（`v1.6.0`）
 
@@ -20,7 +20,7 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.6.2`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、免账号免密钥的 **本地同步文件夹（Local Sync Folder）** 跨端同步（全面替代旧 Google Drive OAuth）、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.6.3`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）**、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
 ---
 
@@ -54,18 +54,19 @@
   - **结构化 JSON 备份（`.json`）**：适合二次处理与长期归档，可选内嵌 Base64 图片。
 - **SOP 知识库与步骤核对**：内置 12 份通用湿/干实验 SOP 模板，支持本地 Markdown 导入、按步骤勾选与实际参数记录，以及打印排版导出。
 
-### 同步文件夹跨平台同步（`Windows ↔ macOS`）
+### 跨设备同步：本地同步文件夹 & 仿 Zotero WebDAV（`Windows ↔ macOS`）
 
-- **零账号、零 API 密钥，兼容任意网盘或同步工具**：只需在设置中选择一个已被 **OneDrive**、**iCloud Drive**、**Dropbox**、**坚果云** 或 **Syncthing** 等同步的本地文件夹，即可在 Windows 与 macOS 之间同步全部研究数据与图片附件（透明目录结构：`manifest.json` + `orion-sync-data.json` + `media/`），无需申请 OAuth 凭据，不经过任何第三方中转服务器。
+- **双模式并存，共用同一套透明同步包（`manifest.json` + `orion-sync-data.json` + `media/`）**：
+  - **本地同步文件夹**：零账号、零 API 密钥，直接选择 **OneDrive**、**iCloud Drive**、**Dropbox**、**坚果云** 或 **Syncthing** 同步的本地目录即可完成跨端同步。
+  - **WebDAV（仿 Zotero 方式）**：无需安装本地网盘客户端，直连 **坚果云（Nutstore）**、**Nextcloud**、**InfiniCLOUD** 或 **群晖 NAS WebDAV**；沿用 Zotero 风格的 `/orion-studio/` 固定子目录并自动 `MKCOL` 创建，提供一键 **验证服务器**（连通/鉴权/读写探测）与「**在同步时（SHA-256 增量去重）** / **仅同步数据库（不同步附件）**」附件策略。
 - **三种同步模式与自动本地安全备份**：
   - **双向智能同步（Smart Sync，默认）**：覆盖 13 张核心业务表，按主键与时间戳执行 LWW 合并，配合删除墓碑表（`sync_tombstones`）安全传播删除操作，并自动处理唯一键去重（`scholar_papers.external_id`、`zotero_sessions.zotero_item_key`）。
-  - **推送覆盖目录（Push）** / **从目录恢复（Pull）**：带二次确认保护的显式单向覆盖与恢复。
-  - 每次修改本地数据库前自动执行 `VACUUM INTO` 创建本地安全备份（保留最近 5 份），并支持开启 **启动时自动同步**。
-- **网盘同步可靠性与防损坏保护**：
-  - 严格禁止选择应用 `data_dir` 自身及其父/子目录，避免递归同步损坏数据库。
-  - 所有媒体与 JSON 写入均采用**同目录临时文件 + `fsync` 原子 rename**，且严格最后写入 `manifest.json`；读取时校验 `manifest.dataSha256` 一致性，彻底防止网盘同步半截文件污染数据库。
-  - 目录未挂载或不可访问时直接报错中止，**绝不清空本地数据**；内置轻量目录锁（`.orion-sync.lock`，支持 10 分钟陈旧锁自动接管）及网盘冲突副本 / `.icloud` 占位符自动检测提示。
-- **跨系统路径归一化与严格隐私隔离**：自动将 Windows / macOS 本机媒体路径（含实验随手记贴图、实验记账凭证、剪藏图片与学者头像）归一化为 POSIX 相对路径，并按 SHA-256 哈希增量同步媒体文件；所有 AI API Key 及本机路径配置（Zotero 目录、CLI 路径、同步目录路径等）严格排除在同步导出之外。
+  - **推送覆盖（Push）** / **从远端或目录恢复（Pull）**：带二次确认保护的显式单向覆盖与恢复。
+  - 每次修改本地数据库前自动执行 `VACUUM INTO` 创建本地安全备份（保留最近 5 份），并支持开启 **启动时自动同步**（自动适配当前启用的同步方式）。
+- **同步可靠性与防损坏保护**：
+  - 文件夹模式严格禁止选择应用 `data_dir` 自身及其父/子目录，所有本地写入采用**同目录临时文件 + `fsync` 原子 rename**；两种模式均先写入 `orion-sync-data.json`、最后写入 `manifest.json`，并在拉取/合并前校验 `manifest.dataSha256` 一致性，彻底防止半截文件污染数据库。
+  - 内置 `.orion-sync.lock` 并发锁（支持 10 分钟陈旧锁自动接管）、网盘冲突副本 / `.icloud` 占位符检测，以及 WebDAV `429`/`503` 限流自动退避重试。
+- **跨系统路径归一化与严格隐私隔离**：自动将 Windows / macOS 本机媒体路径（含实验随手记贴图、实验记账凭证、剪藏图片与学者头像）归一化为 POSIX 相对路径，并按 SHA-256 哈希增量同步媒体文件；所有 AI API Key、WebDAV 密码与本机路径配置（Zotero 目录、CLI 路径、同步目录路径等）严格排除在同步导出之外。
 
 ### 实验记账与研究线 PDF 报表
 
@@ -87,16 +88,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.6.2)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.2) 下载对应平台安装包：
+前往 [GitHub Releases (v1.6.3)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.3) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion Studio_1.6.2_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion Studio_1.6.3_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion Studio_1.6.2_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion Studio_1.6.3_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
@@ -110,15 +111,15 @@
 - **单实例保护与应用内直接更新**：重复启动 Orion Studio 会直接唤起已有窗口，不再产生重复进程或系统托盘图标；内置 GitHub Releases 自动更新检测（也可在顶栏菜单手动触发「检查更新」）。点击「立即更新」后无需跳转网页，直接在应用内流式下载安装包并展示进度框，完成完整性校验后自动静默安装并重启 Orion Studio。
 - **界面语言**：首次启动自动根据操作系统语言选择简体中文或 English，支持在「设置」与系统托盘菜单中即时无刷新切换（跟随系统 / 简体中文 / English）。
 - **Zotero 数据目录**：首次启动会自动解析 Zotero 配置目录中的 `prefs.js` 定位本地库；如需自定义目录或启用 Web API v3，可在「设置」页面修改。
-- **同步文件夹跨端同步（可选，30 秒完成配置）**：
-  1. 在你正在使用的任意网盘或同步工具中新建专用目录（如 `OneDrive/OrionStudioSync`、`iCloud Drive/OrionStudioSync`、`Dropbox/OrionStudioSync`、坚果云或 Syncthing 同步目录）。
-  2. 在每台 Windows / macOS 设备的 **设置 → 同步文件夹** 中选择该目录，点击 **立即双向同步**（可按需开启 **启动时自动同步**）。
+- **跨设备同步（可选，30 秒完成配置）**：
+  - **本地同步文件夹**：在网盘或同步工具中新建专用目录（如 `OneDrive/OrionStudioSync`、`iCloud Drive/OrionStudioSync`、`Dropbox/OrionStudioSync`、坚果云或 Syncthing），在 **设置 → 跨设备同步 → 本地文件夹** 中选择该目录并点击 **立即双向同步**。
+  - **WebDAV**：在 **设置 → 跨设备同步** 切换至 **WebDAV**，填写服务器地址（如 `dav.jianguoyun.com/dav`，程序自动维护 `/orion-studio/` 子目录）、用户名与密码（坚果云需使用应用密码），点击 **验证服务器** 后即可执行 **立即双向同步** 并按需开启 **启动时自动同步**。
 - **三引擎 AI（可选）**：
   - **自定义 OpenAI 兼容 API**：支持 OpenAI、Google Gemini（AI Studio）、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。
   - **Codex CLI**：如本机已安装 `@openai/codex`，可在应用内通过浏览器 OAuth、设备码或 API Key 登录使用，并可在学者巡逻与对话中按需开启 **本地 Codex MCP** 开关。
   - **Antigravity CLI（Google 登录 · Gemini）**：如本机已安装官方 `agy` CLI，可通过 `agy acp --login` 使用 Google 账号登录并直接调用 Gemini 模型，无需手动配置 API Key。
 
-AI 与同步文件夹功能均为完全可选项。不配置二者也可正常使用 Zotero 阅读/高亮回写、学者追踪、8 源公开文献检索、期刊分区/IF 展示、实验中心（含随手记贴图与 ZIP/PDF/JSON 导出）、实验记账与灵感库。
+AI 与跨设备同步功能均为完全可选项。不配置二者也可正常使用 Zotero 阅读/高亮回写、学者追踪、8 源公开文献检索、期刊分区/IF 展示、实验中心（含随手记贴图与 ZIP/PDF/JSON 导出）、实验记账与灵感库。
 
 ---
 

@@ -175,7 +175,7 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.6.2");
+  const [appVersion, setAppVersion] = useState("1.6.3");
   const isMac =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);

@@ -3,10 +3,13 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "./tauri";
 
 // ============================================================
-// Local Sync Folder Cross-Platform Sync Types
+// Cross-Platform Sync Types (Local Sync Folder & WebDAV)
 // ============================================================
 
+export type SyncProvider = "folder" | "webdav";
 export type FolderSyncMode = "smart_merge" | "push" | "pull";
+export type WebDavScheme = "https" | "http";
+export type WebDavMediaMode = "during_sync" | "database_only";
 
 export interface SyncableStats {
   totalRecords: number;
@@ -120,6 +123,74 @@ export interface SyncBackupInfo {
   createdAt: string;
 }
 
+export interface WebDavConfigInput {
+  scheme: WebDavScheme;
+  serverUrl: string;
+  username: string;
+  password?: string;
+  mediaMode?: WebDavMediaMode;
+}
+
+export interface WebDavRemotePackageInfo {
+  reachable: boolean;
+  remoteDirExists: boolean;
+  hasSyncPackage: boolean;
+  manifestValid: boolean;
+  integrityError?: string | null;
+  schemaVersion?: number | null;
+  updatedAt?: string | null;
+  lastDeviceId?: string | null;
+  lastDeviceName?: string | null;
+  lastDeviceOs?: string | null;
+  totalRecords?: number | null;
+  mediaCount?: number | null;
+  dataSizeBytes?: number | null;
+  activeLock?: SyncFolderLockFile | null;
+}
+
+export interface WebDavSyncStatus {
+  configured: boolean;
+  scheme: WebDavScheme | string;
+  serverUrl: string;
+  remoteRootUrl: string;
+  username: string;
+  passwordSet: boolean;
+  mediaMode: WebDavMediaMode | string;
+  autoSync: boolean;
+  verifiedAt?: string | null;
+  deviceId: string;
+  lastSyncAt?: string | null;
+  lastSyncSummary?: FolderSyncSummary | null;
+  syncableStats: SyncableStats;
+}
+
+export interface WebDavVerifyResult {
+  ok: boolean;
+  remoteRootUrl: string;
+  createdDir: boolean;
+  packageInfo: WebDavRemotePackageInfo;
+  message: string;
+  status?: WebDavSyncStatus | null;
+}
+
+export interface WebDavSyncResult {
+  ok: boolean;
+  mode: FolderSyncMode | string;
+  mediaMode: WebDavMediaMode | string;
+  syncedAt: string;
+  pushedRecords: number;
+  pulledRecords: number;
+  deletedLocally: number;
+  deletedRemotely: number;
+  mediaUploaded: number;
+  mediaDownloaded: number;
+  mediaSkipped: number;
+  totalRecords: number;
+  backupPath?: string | null;
+  remoteRootUrl: string;
+  message: string;
+}
+
 // ============================================================
 // Tauri IPC Wrappers
 // ============================================================
@@ -159,6 +230,48 @@ export function syncOpenFolder(): Promise<string> {
   return assertDesktop<string>("sync_open_folder");
 }
 
+export function syncGetActiveProvider(): Promise<SyncProvider> {
+  return assertDesktop<SyncProvider>("sync_get_active_provider");
+}
+
+export function syncSetActiveProvider(provider: SyncProvider): Promise<SyncProvider> {
+  return assertDesktop<SyncProvider>("sync_set_active_provider", { provider });
+}
+
+export function syncWebdavGetStatus(): Promise<WebDavSyncStatus> {
+  return assertDesktop<WebDavSyncStatus>("sync_webdav_get_status");
+}
+
+export function syncWebdavSaveConfig(config: WebDavConfigInput): Promise<WebDavSyncStatus> {
+  return assertDesktop<WebDavSyncStatus>("sync_webdav_save_config", { config });
+}
+
+export function syncWebdavClearConfig(): Promise<WebDavSyncStatus> {
+  return assertDesktop<WebDavSyncStatus>("sync_webdav_clear_config");
+}
+
+export function syncWebdavSetAutoSync(enabled: boolean): Promise<WebDavSyncStatus> {
+  return assertDesktop<WebDavSyncStatus>("sync_webdav_set_auto_sync", { enabled });
+}
+
+export function syncWebdavVerify(
+  config: WebDavConfigInput,
+  saveOnSuccess = true,
+): Promise<WebDavVerifyResult> {
+  return assertDesktop<WebDavVerifyResult>("sync_webdav_verify", {
+    config,
+    saveOnSuccess,
+  });
+}
+
+export function syncWebdavInspectRemote(): Promise<WebDavRemotePackageInfo> {
+  return assertDesktop<WebDavRemotePackageInfo>("sync_webdav_inspect_remote");
+}
+
+export function syncWebdavSyncNow(mode: FolderSyncMode = "smart_merge"): Promise<WebDavSyncResult> {
+  return assertDesktop<WebDavSyncResult>("sync_webdav_sync_now", { mode });
+}
+
 export async function listenSyncProgress(
   handler: (payload: SyncProgressEvent) => void,
 ): Promise<UnlistenFn> {
@@ -166,27 +279,45 @@ export async function listenSyncProgress(
   return listen<SyncProgressEvent>("sync:progress", (ev) => handler(ev.payload));
 }
 
+function dispatchSyncReloadEvents() {
+  window.dispatchEvent(new Event("orion:settings-updated"));
+  window.dispatchEvent(new Event("orion:research-lines-updated"));
+  window.dispatchEvent(new Event("orion:sync-completed"));
+}
+
 /**
  * Convenience helper for `App.tsx` startup: silently runs a bidirectional smart merge
- * if a local sync folder is configured, accessible, healthy, and `autoSync` is enabled.
+ * using whichever cross-device sync provider (`folder` or `webdav`) is active and enabled.
  */
-export async function runStartupFolderAutoSync(): Promise<FolderSyncResult | null> {
+export async function runStartupAutoSync(): Promise<FolderSyncResult | WebDavSyncResult | null> {
   if (!isTauriRuntime()) return null;
   try {
+    const provider = await syncGetActiveProvider().catch(() => "folder" as SyncProvider);
+    if (provider === "webdav") {
+      const status = await syncWebdavGetStatus();
+      if (!status.configured || !status.autoSync) return null;
+      const res = await syncWebdavSyncNow("smart_merge");
+      if (res.pulledRecords > 0 || res.deletedLocally > 0) {
+        dispatchSyncReloadEvents();
+      }
+      return res;
+    }
+
     const status = await syncGetStatus();
     if (!status.configured || !status.autoSync) return null;
     if (!status.packageInfo.exists || !status.packageInfo.accessible) return null;
     const res = await syncNow("smart_merge");
     if (res.pulledRecords > 0 || res.deletedLocally > 0) {
-      window.dispatchEvent(new Event("orion:settings-updated"));
-      window.dispatchEvent(new Event("orion:research-lines-updated"));
-      window.dispatchEvent(new Event("orion:sync-completed"));
+      dispatchSyncReloadEvents();
     }
     return res;
   } catch {
     return null;
   }
 }
+
+/** Backward-compatible alias used by `App.tsx`. */
+export const runStartupFolderAutoSync = runStartupAutoSync;
 
 export function formatSyncBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

@@ -25,6 +25,7 @@ pub mod scholar_avatar;
 pub mod state;
 pub mod tray;
 pub mod update_check;
+pub mod webdav_sync;
 pub mod zotero_commands;
 pub mod zotero_models;
 pub mod zotero_service;
@@ -119,13 +120,22 @@ pub fn run() {
             lab_export::lab_export_all_records,
             lab_export::lab_export_preview_html,
             lab_export::lab_export_open_path,
-            // Local Sync Folder Cross-Platform Sync (6)
+            // Cross-Device Sync: Local Sync Folder + WebDAV (15)
             core_commands::sync::sync_get_status,
             core_commands::sync::sync_set_folder,
             core_commands::sync::sync_set_auto_sync,
             core_commands::sync::sync_now,
             core_commands::sync::sync_list_backups,
             core_commands::sync::sync_open_folder,
+            core_commands::sync::sync_get_active_provider,
+            core_commands::sync::sync_set_active_provider,
+            core_commands::sync::sync_webdav_get_status,
+            core_commands::sync::sync_webdav_save_config,
+            core_commands::sync::sync_webdav_clear_config,
+            core_commands::sync::sync_webdav_set_auto_sync,
+            core_commands::sync::sync_webdav_verify,
+            core_commands::sync::sync_webdav_inspect_remote,
+            core_commands::sync::sync_webdav_sync_now,
             // Accounting / Expense Tracking (10)
             core_commands::expenses::expense_list,
             core_commands::expenses::expense_upsert,

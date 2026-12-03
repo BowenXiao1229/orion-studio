@@ -32,8 +32,8 @@ pub const SYNC_LOCK_FILE_NAME: &str = ".orion-sync.lock";
 pub const SYNC_EVENT_PROGRESS: &str = "sync:progress";
 
 const MAX_LOCAL_PRE_SYNC_BACKUPS: usize = 5;
-const MAX_MEDIA_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap
-const STALE_LOCK_TTL_SECS: i64 = 600; // 10 minutes
+pub(crate) const MAX_MEDIA_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap
+pub(crate) const STALE_LOCK_TTL_SECS: i64 = 600; // 10 minutes
 const ATOMIC_RENAME_RETRIES: usize = 5;
 
 pub const SETTING_SYNC_FOLDER_PATH: &str = "sync_folder_path";
@@ -94,7 +94,7 @@ const SYNCABLE_APP_SETTING_KEYS: &[&str] = &[
 // Process-Level Concurrency Lock
 // ============================================================
 
-fn sync_operation_lock() -> &'static AsyncMutex<()> {
+pub(crate) fn sync_operation_lock() -> &'static AsyncMutex<()> {
     static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| AsyncMutex::new(()))
 }
@@ -331,7 +331,7 @@ pub fn ensure_device_id(conn: &Connection) -> Result<String> {
     Ok(id)
 }
 
-fn current_device_hostname() -> String {
+pub(crate) fn current_device_hostname() -> String {
     for var in ["COMPUTERNAME", "HOSTNAME"] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
@@ -343,7 +343,7 @@ fn current_device_hostname() -> String {
     std::env::consts::OS.to_string()
 }
 
-fn current_device_os_label() -> &'static str {
+pub(crate) fn current_device_os_label() -> &'static str {
     match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "macOS",
@@ -478,7 +478,12 @@ pub fn is_setting_excluded_from_sync(key: &str) -> bool {
     if lower.is_empty() {
         return true;
     }
-    if lower.starts_with("sync_folder_") || lower.starts_with("gdrive_") {
+    if lower == "sync_provider"
+        || lower.starts_with("sync_folder_")
+        || lower.starts_with("sync_webdav_")
+        || lower.starts_with("webdav_")
+        || lower.starts_with("gdrive_")
+    {
         return true;
     }
     if lower.ends_with("_api_key")
@@ -1418,7 +1423,7 @@ pub fn apply_sync_payload_to_local_db(
     Ok(referenced_media)
 }
 
-fn upsert_local_tombstones(conn: &mut Connection, tombstones: &[SyncTombstone]) -> Result<()> {
+pub(crate) fn upsert_local_tombstones(conn: &mut Connection, tombstones: &[SyncTombstone]) -> Result<()> {
     ensure_sync_tombstones_table(conn)?;
     let tx = conn.transaction()?;
     {
@@ -1611,12 +1616,20 @@ pub fn atomic_write_bytes_same_dir(dest: &Path, bytes: &[u8]) -> Result<()> {
     ))
 }
 
+pub(crate) fn is_lock_timestamp_stale(lock: &SyncFolderLockFile) -> bool {
+    let now = Utc::now();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(lock.acquired_at.trim()) {
+        let age = now.signed_duration_since(dt.with_timezone(&Utc)).num_seconds();
+        return age > STALE_LOCK_TTL_SECS;
+    }
+    true
+}
+
 fn is_lock_stale(lock_info: Option<&SyncFolderLockFile>, lock_path: &Path) -> bool {
     let now = Utc::now();
     if let Some(info) = lock_info {
-        if let Ok(dt) = DateTime::parse_from_rfc3339(info.acquired_at.trim()) {
-            let age = now.signed_duration_since(dt.with_timezone(&Utc)).num_seconds();
-            return age > STALE_LOCK_TTL_SECS;
+        if DateTime::parse_from_rfc3339(info.acquired_at.trim()).is_ok() {
+            return is_lock_timestamp_stale(info);
         }
     }
     if let Ok(meta) = fs::metadata(lock_path) {
@@ -1658,7 +1671,7 @@ fn read_active_lock_file(sync_dir: &Path) -> Option<SyncFolderLockFile> {
     })
 }
 
-fn format_active_lock_error(lock: &SyncFolderLockFile) -> anyhow::Error {
+pub(crate) fn format_active_lock_error(lock: &SyncFolderLockFile) -> anyhow::Error {
     anyhow!(
         "同步文件夹当前正被其他设备或进程锁定（主机：{}，时间：{}）。请等待对方同步完成再试；若确认已异常中断，请等待 10 分钟或手动删除目录中的 {}",
         if lock.host_name.is_empty() {
@@ -2203,7 +2216,7 @@ pub fn open_sync_folder_in_file_manager(state: &AppState) -> Result<String> {
     Ok(folder_path)
 }
 
-fn emit_progress(
+pub(crate) fn emit_progress(
     app: Option<&AppHandle>,
     stage: &str,
     message: impl Into<String>,
