@@ -424,7 +424,7 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Best-effort deletion tombstone recorder for Google Drive cross-device Smart Merge.
+/// Best-effort deletion tombstone recorder for cross-device Smart Merge folder sync.
 /// Ensures deleted records propagate across devices instead of resurrecting on next sync.
 pub fn record_sync_tombstone(conn: &Connection, table_name: &str, record_id: &str) {
     let table = table_name.trim();

@@ -36,7 +36,7 @@ pub fn ensure_lab_daily_notes_images_column(conn: &Connection) -> Result<()> {
 }
 
 /// Records a deletion tombstone in `sync_tombstones` when the table is present so
-/// Google Drive smart-merge propagates deletions across devices.
+/// cross-device folder sync smart-merge propagates deletions across devices.
 pub fn record_sync_tombstone_if_exists(conn: &Connection, table_name: &str, record_id: &str) {
     let exists: bool = conn
         .query_row(

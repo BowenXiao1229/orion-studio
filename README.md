@@ -1,12 +1,12 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.0-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.0)
+[![Release](https://img.shields.io/badge/release-v1.6.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.1)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.1)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
-A unified, local-first cross-platform desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, Orion Studio combines Zotero PDF reading & safe write-back, 8-source scholar tracking, daily lab notes with image paste & full archive export, lab expense accounting, research notes, Tri-Engine AI, and optional Google Drive cross-platform sync across **Windows** and **macOS (Apple Silicon)** — with all data owned locally on your machine.
+A unified, local-first cross-platform desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, Orion Studio combines Zotero PDF reading & safe write-back, 8-source scholar tracking, daily lab notes with image paste & full archive export, lab expense accounting, research notes, Tri-Engine AI, and optional Local Sync Folder cross-platform sync (compatible with OneDrive, iCloud Drive, Dropbox, Nutstore, Syncthing, etc.) across **Windows** and **macOS (Apple Silicon)** — with all data owned locally on your machine.
 
 ### Product Film (`v1.6.0`)
 
@@ -20,7 +20,7 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.6.0`)**: Starting with v1.6.0, Orion Studio ships as a single unified open-source edition bringing together every capability — Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste & full ZIP/PDF/JSON export, Google Drive cross-platform sync, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.6.1`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste & full ZIP/PDF/JSON export, zero-account **Local Sync Folder** cross-platform sync (replacing Google Drive OAuth), and native Windows + macOS Apple Silicon builds.
 
 ---
 
@@ -54,15 +54,18 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   - **Structured JSON Backup (`.json`)**: Clean machine-readable export with optional base64-embedded images.
 - **SOP library & run checklists**: Includes 12 domain-neutral wet-lab and dry-lab SOP templates, supports importing local Markdown protocols, tracks per-step checkboxes and actual run parameters, and exports clean print layouts.
 
-### Google Drive Cross-Platform Sync (`Windows ↔ macOS`)
+### Local Sync Folder Cross-Platform Sync (`Windows ↔ macOS`)
 
-- **Bring-your-own OAuth, zero vendor lock-in**: Connects directly to your own Google Drive (`Orion Studio Sync/` folder) using RFC 8252 loopback OAuth 2.0 + PKCE with your own Desktop OAuth Client ID & Secret. No third-party relay servers.
+- **Zero accounts, zero API keys, works with any cloud drive**: Simply pick any local folder already synced by **OneDrive**, **iCloud Drive**, **Dropbox**, **Nutstore (坚果云)**, or **Syncthing**. Orion Studio stores a clean, transparent sync bundle (`manifest.json` + `orion-sync-data.json` + `media/`) with zero third-party relay servers and no OAuth setup.
 - **Three sync modes & automatic safety backups**:
-  - **Smart Merge (default)**: Record-level two-way last-write-wins merge across 13 user tables with tombstone deletion propagation and secondary unique-key deduplication.
-  - **Push** / **Pull**: Explicit local-to-cloud or cloud-to-local sync with confirmation guards.
+  - **Smart Sync (default)**: Record-level two-way last-write-wins merge across 13 core business tables with deletion tombstone propagation (`sync_tombstones`) and secondary unique-key deduplication.
+  - **Push** / **Pull**: Explicit local-to-folder or folder-to-local sync with confirmation guards.
   - Creates an automatic local SQLite snapshot (`VACUUM INTO`, latest 5 retained) before modifying local state, and supports optional **Auto-sync on startup**.
-- **Cross-OS path normalization & incremental media**: Automatically normalizes local media paths (including Lab Quick Notes pasted images, expense receipts, and clips) to POSIX relative paths across Windows and macOS, syncing attachments incrementally by SHA-256 hash.
-- **Strict secret isolation**: Your OAuth credentials and refresh tokens are encrypted locally with ChaCha20-Poly1305 (`<data_dir>/.local_key`) and **never uploaded**. AI API keys and machine-specific paths (`zotero_dir`, local CLI paths) are strictly excluded from cloud sync.
+- **Cloud-drive reliability guards**:
+  - Blocks selecting Orion Studio's `data_dir` itself or any ancestor/descendant directory to prevent recursive sync corruption.
+  - Writes media files, `orion-sync-data.json`, and finally `manifest.json` via same-directory temporary files with `sync_all()` + atomic rename, and verifies `manifest.dataSha256` before reading to prevent half-synced files from ever touching your database.
+  - Refuses to modify or clear local data when the sync folder is unmounted or inaccessible, uses a lightweight `.orion-sync.lock` (with stale-lock recovery), and detects cloud-drive conflict copies and `.icloud` placeholders.
+- **Cross-OS path normalization & strict secret isolation**: Automatically normalizes managed media paths (including Lab Quick Notes pasted images, expense receipts, clips, and avatars) to POSIX relative paths across Windows and macOS, syncing attachments incrementally by SHA-256 hash. AI API keys and machine-local paths (`zotero_dir`, local CLI paths, sync folder path) are strictly excluded from export.
 
 ### Lab Accounting & Research-Line PDF Reports
 
@@ -84,16 +87,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.6.0)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.0):
+Download the latest installers from [GitHub Releases (v1.6.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.1):
 
 ### Windows (`x64`)
 
-- Installer: `Orion Studio_1.6.0_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion Studio_1.6.1_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion Studio_1.6.0_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion Studio_1.6.1_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned open-source build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
@@ -107,17 +110,15 @@ Download the latest installers from [GitHub Releases (v1.6.0)](https://github.co
 - **Single instance & GitHub update check**: Re-launching Orion Studio focuses the existing window instead of spawning duplicate processes or tray icons. Built-in GitHub Releases update check notifies you in the title bar when a newer release is available (with a manual **Check for Updates** trigger in the menu).
 - **Interface language**: Detects your OS language automatically on first launch (`System` / `简体中文` / `English`), and switches immediately without restart in **Settings** (including the desktop system tray menu).
 - **Zotero data directory**: On first launch, Orion Studio reads `prefs.js` in your Zotero profile directory to locate the local library automatically. You can set a custom directory or enable Zotero Web API v3 in **Settings**.
-- **Google Drive Sync (optional, 3-minute setup)**:
-  1. Open [Google Cloud Console](https://console.cloud.google.com/), create a project, and enable the **Google Drive API**.
-  2. Configure **OAuth consent screen** (`External`) and add your own Google account under **Test users**.
-  3. Under **Credentials → Create Credentials → OAuth client ID**, choose **Desktop app**, then copy the **Client ID** and **Client Secret**.
-  4. Paste them into **Settings → Google Drive Sync**, click **Save**, and click **Connect Google Drive** to authorize via browser loopback.
+- **Local Sync Folder (optional, 30-second setup)**:
+  1. Create a dedicated folder inside any cloud drive or sync tool you already use (e.g., `OneDrive/OrionStudioSync`, `iCloud Drive/OrionStudioSync`, `Dropbox/OrionStudioSync`, Nutstore, or Syncthing).
+  2. Open **Settings → Sync Folder** on each Windows/macOS machine, select that folder, and click **Smart Sync Now** (optionally enabling **Auto-sync on startup**).
 - **Tri-Engine AI backend (optional)**:
   - **Custom OpenAI-compatible API**: Connects to any `/v1` endpoint (OpenAI, Google Gemini AI Studio, DeepSeek, OpenRouter, SiliconFlow, Ollama, etc.) with `/models` discovery, connectivity tests, and multimodal vision support.
   - **Codex CLI**: If `@openai/codex` is installed locally, sign in from the app via browser OAuth, device code, or API key, and optionally enable the **Local Codex MCP** toggle in Scholar Patrol / AI Chat.
   - **Antigravity CLI (Google sign-in · Gemini)**: If the official `agy` CLI is installed locally, sign in via `agy acp --login` to use Gemini models through your Google account without manually managing API keys.
 
-AI and Google Drive sync are both completely optional. Without configuring either, Zotero PDF reading and highlight write-back, scholar tracking, 8-source literature search, journal metrics, the Lab Hub (with image paste & ZIP/PDF/JSON export), Lab Accounting, and the Ideas Vault all work offline or directly against public APIs.
+AI and Local Sync Folder are both completely optional. Without configuring either, Zotero PDF reading and highlight write-back, scholar tracking, 8-source literature search, journal metrics, the Lab Hub (with image paste & ZIP/PDF/JSON export), Lab Accounting, and the Ideas Vault all work offline or directly against public APIs.
 
 ---
 
@@ -172,7 +173,7 @@ ORION_DATA_DIR="$HOME/orion-dev-data" npm run tauri:dev
 ```
 
 - Zero telemetry and no required cloud account; all application data lives in local SQLite.
-- API keys are stored write-only without being echoed back to the UI; Codex API keys are passed strictly over stdin; Google Drive OAuth credentials & tokens are encrypted at rest with ChaCha20-Poly1305 and never uploaded.
+- API keys are stored write-only without being echoed back to the UI; Codex API keys are passed strictly over stdin; API keys and machine-local paths are strictly excluded from sync folder exports.
 - Zotero reads and writes are strictly separated: reads use database snapshots, and direct writes create a timestamped backup first.
 
 ---

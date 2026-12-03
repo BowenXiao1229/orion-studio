@@ -1,10 +1,10 @@
 pub mod dashboard;
 pub mod expenses;
-pub mod gdrive;
 pub mod ideas;
 pub mod lab;
 pub mod scholars;
 pub mod settings;
+pub mod sync;
 pub mod timeline;
 
 #[cfg(test)]

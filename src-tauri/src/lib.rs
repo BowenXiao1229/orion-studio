@@ -11,7 +11,7 @@ pub mod custom_api;
 pub mod db;
 pub mod expense_media;
 pub mod expense_pdf;
-pub mod gdrive_sync;
+pub mod folder_sync;
 pub mod journal_metrics;
 pub mod lab_export;
 pub mod lab_media;
@@ -117,15 +117,13 @@ pub fn run() {
             lab_export::lab_export_all_records,
             lab_export::lab_export_preview_html,
             lab_export::lab_export_open_path,
-            // Google Drive Cross-Platform Cloud Sync (8)
-            core_commands::gdrive::gdrive_get_status,
-            core_commands::gdrive::gdrive_save_credentials,
-            core_commands::gdrive::gdrive_connect,
-            core_commands::gdrive::gdrive_cancel_connect,
-            core_commands::gdrive::gdrive_disconnect,
-            core_commands::gdrive::gdrive_sync_now,
-            core_commands::gdrive::gdrive_list_backups,
-            core_commands::gdrive::gdrive_open_drive_folder,
+            // Local Sync Folder Cross-Platform Sync (6)
+            core_commands::sync::sync_get_status,
+            core_commands::sync::sync_set_folder,
+            core_commands::sync::sync_set_auto_sync,
+            core_commands::sync::sync_now,
+            core_commands::sync::sync_list_backups,
+            core_commands::sync::sync_open_folder,
             // Accounting / Expense Tracking (10)
             core_commands::expenses::expense_list,
             core_commands::expenses::expense_upsert,

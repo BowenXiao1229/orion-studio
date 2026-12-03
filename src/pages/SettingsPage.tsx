@@ -67,7 +67,7 @@ import {
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
 import { CustomApiConfigPanel } from "../components/CustomApiConfigPanel";
-import { GoogleDriveSyncPanel } from "../components/settings/GoogleDriveSyncPanel";
+import { FolderSyncPanel } from "../components/settings/FolderSyncPanel";
 import {
   ActivePill,
   AnimatedNumber,
@@ -2459,8 +2459,8 @@ export default function SettingsPage(_props: PageProps) {
           </div>
         </section>
 
-        {/* 7. Google Drive Cross-Platform Cloud Sync */}
-        <GoogleDriveSyncPanel onSynced={() => void loadAll()} />
+        {/* 7. Local Sync Folder Cross-Platform Sync */}
+        <FolderSyncPanel onSynced={() => void loadAll()} />
       </div>
     </div>
   );
