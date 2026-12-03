@@ -30,7 +30,7 @@ const MAX_HTML_FETCH_BYTES: usize = 450_000;
 
 fn orion_app_ua() -> String {
     format!(
-        "OrionStudio/{} (https://github.com/NewYunming/orion-studio; academic-research-workbench)",
+        "OrionStudio/{} (https://github.com/BowenXiao1229/orion-studio; academic-research-workbench)",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -742,6 +742,7 @@ fn extract_cjk_institution_stems(raw: &str) -> Vec<String> {
         "临床",
         "外科",
         "内科",
+        "骨科",
     ];
 
     let mut out = Vec::new();
@@ -860,6 +861,10 @@ pub fn extract_distinctive_institution_tokens(
         "on",
         "surgery",
         "surgical",
+        "orthopaedic",
+        "orthopaedics",
+        "orthopedic",
+        "orthopedics",
         "internal",
         "biology",
         "biological",
@@ -978,6 +983,7 @@ pub fn looks_like_chinese_scholar(name: &str, affiliation: Option<&str>) -> bool
         "nanjing",
         "hangzhou",
         "tianjin",
+        "chongqing",
         "changsha",
         "xi'an",
         "hefei",
@@ -991,6 +997,10 @@ pub fn looks_like_chinese_scholar(name: &str, affiliation: Option<&str>) -> bool
         "fuzhou",
         "xiamen",
         "suzhou",
+        "xiangya",
+        "huaxi",
+        "cqmu",
+        "pumc",
     ];
     CN_AFF_CUES.iter().any(|cue| lc.contains(cue))
 }
@@ -2506,6 +2516,7 @@ pub fn verify_baike_academic_match_ex(
         "研究所",
         "实验室",
         "医学",
+        "骨科",
         "肿瘤",
         "生物",
         "计算机",
@@ -3317,6 +3328,12 @@ pub fn is_institution_host(url: &str) -> bool {
         "institute",
         "research",
         "cancer",
+        "ortho",
+        "wchscu",
+        "cqmu",
+        "xiangya",
+        "pumch",
+        "pkuhsc",
         "yiyuan",
         "daxue",
     ];

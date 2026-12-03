@@ -213,7 +213,10 @@ pub fn timeline_upsert_inner(
 }
 
 pub fn timeline_delete_inner(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM timeline_events WHERE id = ?1", params![id])?;
+    let deleted = conn.execute("DELETE FROM timeline_events WHERE id = ?1", params![id])?;
+    if deleted > 0 {
+        db::record_sync_tombstone(conn, "timeline_events", id);
+    }
     Ok(())
 }
 

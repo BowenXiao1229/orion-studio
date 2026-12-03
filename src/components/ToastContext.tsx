@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
-import { ORION_SPRING_SNAPPY } from "./Motion";
+import { AnimatePresence, SPRING_GENTLE, motion, useReducedMotion } from "./Motion";
 import { useI18n } from "./I18nContext";
 
 export type ToastType = "info" | "success" | "warning" | "error";
@@ -79,7 +78,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         className="no-print pointer-events-none fixed right-5 bottom-5 z-50 flex w-[340px] max-w-[calc(100vw-2rem)] flex-col gap-2"
         aria-live="polite"
       >
-        <AnimatePresence initial={false}>
+        <AnimatePresence initial={false} mode="popLayout">
           {toasts.map((item) => {
             const palette =
               item.type === "success"
@@ -110,16 +109,20 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               <motion.div
                 key={item.id}
                 layout={!reducedMotion}
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, x: 34, scale: 0.94 }}
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, x: 28, scale: 0.94 }}
                 animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, x: 26, scale: 0.95 }}
-                transition={reducedMotion ? { duration: 0.1 } : ORION_SPRING_SNAPPY}
-                className="orion-glass-surface pointer-events-auto relative overflow-hidden rounded-xl"
+                exit={
+                  reducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, x: 24, scale: 0.94, transition: { duration: 0.16 } }
+                }
+                transition={reducedMotion ? { duration: 0.1 } : SPRING_GENTLE}
+                className="orion-glass-surface pointer-events-auto relative overflow-hidden rounded-xl px-3.5 py-2.5"
                 style={{
                   borderColor: palette.border,
                 }}
               >
-                <div className="flex items-start gap-2.5 px-3.5 py-2.5">
+                <div className="flex items-start gap-2.5">
                   <Icon className="mt-0.5 h-4 w-4 shrink-0" style={{ color: palette.color }} />
                   <div className="min-w-0 flex-1 text-[13px] leading-snug">
                     {item.title && (
@@ -138,7 +141,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   <button
                     type="button"
                     onClick={() => dismiss(item.id)}
-                    className="rounded p-0.5 transition-colors hover:opacity-80"
+                    className="orion-btn-ghost rounded p-0.5 transition-colors hover:opacity-80"
                     style={{ color: "var(--text-muted)" }}
                     aria-label={tr("关闭提示", "Dismiss notification")}
                   >
@@ -146,14 +149,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   </button>
                 </div>
                 {!reducedMotion && (
-                  <motion.div
-                    initial={{ scaleX: 1 }}
-                    animate={{ scaleX: 0 }}
-                    transition={{ duration: item.duration / 1000, ease: "linear" }}
-                    className="h-[2px] w-full opacity-75"
+                  <span
+                    className="orion-toast-bar pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] opacity-75"
                     style={{
-                      transformOrigin: "left center",
                       backgroundColor: palette.color,
+                      animationDuration: `${item.duration}ms`,
                     }}
                   />
                 )}

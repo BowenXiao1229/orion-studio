@@ -1,0 +1,32 @@
+{
+  "name": "orion-studio-promo-video",
+  "version": "1.6.0",
+  "private": true,
+  "description": "Remotion 4.x bilingual (ZH/EN) promotional video for Orion Studio v1.6",
+  "scripts": {
+    "dev": "remotion studio",
+    "studio": "remotion studio",
+    "build": "remotion bundle",
+    "still": "remotion still",
+    "render": "remotion render",
+    "render:zh": "remotion render src/index.ts PromoZH out/orion-studio-promo-zh.mp4",
+    "render:en": "remotion render src/index.ts PromoEN out/orion-studio-promo-en.mp4",
+    "poster:zh": "remotion still src/index.ts PosterZH ../docs/media/promo-poster-zh.png",
+    "poster:en": "remotion still src/index.ts PosterEN ../docs/media/promo-poster-en.png",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.547",
+    "@remotion/google-fonts": "4.0.547",
+    "@remotion/media-utils": "4.0.547",
+    "@remotion/transitions": "4.0.547",
+    "lucide-react": "^1.83.0",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "remotion": "4.0.547"
+  },
+  "devDependencies": {
+    "@types/react": "19.0.0",
+    "typescript": "^5.7.3"
+  }
+}

@@ -164,7 +164,9 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.5.8");
+  const [appVersion, setAppVersion] = useState("1.6.0");
+  const isMac =
+    typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -606,7 +608,7 @@ export function Layout({
                   type="button"
                   onClick={() => {
                     setOpenMenu(null);
-                    void openExternalUrl("https://github.com/NewYunming/orion-studio");
+                    void openExternalUrl("https://github.com/BowenXiao1229/orion-studio");
                   }}
                   className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
                 >
@@ -624,7 +626,9 @@ export function Layout({
               >
                 <span className="inline-flex items-center gap-1">
                   <Keyboard className="h-3 w-3" />
-                  {tr("Ctrl+I 快记 Idea", "Ctrl+I Quick Idea")}
+                  {isMac
+                    ? tr("⌘I 快记 Idea", "⌘I Quick Idea")
+                    : tr("Ctrl+I 快记 Idea", "Ctrl+I Quick Idea")}
                 </span>
                 <span className="font-mono">Tauri v2 · SQLite</span>
               </div>

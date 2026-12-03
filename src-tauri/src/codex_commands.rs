@@ -703,11 +703,38 @@ pub fn codex_reset_paper_session(
     zotero_item_key: String,
 ) -> Result<(), String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
-    conn.execute(
-        "DELETE FROM zotero_sessions WHERE zotero_item_key = ?1",
-        params![&zotero_item_key],
-    )
-    .map_err(|e| e.to_string())?;
+    let existing_session_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM zotero_sessions WHERE zotero_item_key = ?1",
+            params![&zotero_item_key],
+            |r| r.get(0),
+        )
+        .ok();
+    let existing_message_ids: Vec<String> = if let Some(ref sid) = existing_session_id {
+        conn.prepare("SELECT id FROM zotero_messages WHERE session_id = ?1")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map(params![sid], |r| r.get::<_, String>(0))?;
+                Ok(rows.filter_map(|r| r.ok()).collect())
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let deleted = conn
+        .execute(
+            "DELETE FROM zotero_sessions WHERE zotero_item_key = ?1",
+            params![&zotero_item_key],
+        )
+        .map_err(|e| e.to_string())?;
+    if deleted > 0 {
+        if let Some(ref sid) = existing_session_id {
+            db::record_sync_tombstone(&conn, "zotero_sessions", sid);
+        }
+        for mid in existing_message_ids {
+            db::record_sync_tombstone(&conn, "zotero_messages", &mid);
+        }
+    }
     Ok(())
 }
 
@@ -1158,7 +1185,7 @@ pub async fn codex_cancel(state: State<'_, AppState>, run_id: String) -> Result<
     Ok(())
 }
 
-/// Workflow 4: 2-Stage Native RAG Scholar & Topic Patrol (Zero MCP / Zero External Skills)
+/// Workflow 4: 2-Stage Native RAG Scholar & Topic Patrol (optional local Codex MCP enhancement)
 #[tauri::command]
 pub async fn scholar_run_codex_patrol(
     app: AppHandle,
@@ -1169,9 +1196,10 @@ pub async fn scholar_run_codex_patrol(
     model: Option<String>,
     provider: Option<String>,
 ) -> Result<CodexRunHandle, String> {
-    // `use_mcp` retained in signature for backward compatibility; native RAG patrol never requires MCP
-    let _ = use_mcp;
-    patrol_engine::run_native_rag_patrol(app, &state, days_back, topic_ids, model, provider).await
+    patrol_engine::run_native_rag_patrol(
+        app, &state, days_back, use_mcp, topic_ids, model, provider,
+    )
+    .await
 }
 
 /// Workflow 5: Idea Vault AI Structured Organization (Codex CLI OR Custom API)

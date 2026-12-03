@@ -6,6 +6,11 @@ dist/
 dist-ssr/
 *.local
 
+# Promo video build & generated audio artifacts (regenerate audio via promo-video/scripts/generate_audio.py)
+promo-video/out/
+promo-video/.remotion/
+promo-video/public/audio/*.wav
+
 # Rust / Tauri build artifacts
 src-tauri/target/
 src-tauri/gen/

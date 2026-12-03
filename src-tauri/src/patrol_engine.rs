@@ -530,12 +530,14 @@ fn persist_reconciled_papers(
     inserted_count
 }
 
-/// Runs the 2-Stage Native RAG Academic Patrol asynchronously, emitting live `codex:event`,
+/// Runs the 2-Stage Native RAG Academic Patrol asynchronously (with optional local Codex MCP
+/// enhancement when `use_mcp == Some(true)` and `codex_cli` is active), emitting live `codex:event`,
 /// `codex:done`, and `codex:error` events and supporting cancellation via `codex_cancel`.
 pub async fn run_native_rag_patrol(
     app: AppHandle,
     state: &AppState,
     days_back: Option<u32>,
+    use_mcp: Option<bool>,
     topic_ids: Option<Vec<String>>,
     model: Option<String>,
     provider_override: Option<String>,
@@ -545,9 +547,26 @@ pub async fn run_native_rag_patrol(
         .format("%Y-%m-%d")
         .to_string();
 
-    let (settings, custom_api_key, creds, scholars, topics, patrol_run_id) = {
+    let (
+        settings,
+        custom_api_key,
+        creds,
+        scholars,
+        topics,
+        patrol_run_id,
+        effective_provider,
+        effective_use_mcp,
+    ) = {
         let conn = state.lock_db().map_err(|e| e.to_string())?;
         let settings = db::load_app_settings(&conn).map_err(|e| e.to_string())?;
+        let effective_provider =
+            ai_provider::resolve_effective_provider(&settings, provider_override.as_deref());
+        let effective_use_mcp = effective_provider == "codex_cli" && use_mcp.unwrap_or(false);
+        let patrol_mode = if effective_use_mcp {
+            "hybrid"
+        } else {
+            "native_rag"
+        };
         let custom_api_key = db::get_secret_setting(&conn, "custom_api_key").ok().flatten();
         let mailto = db::get_setting(&conn, "openalex_email")
             .ok()
@@ -625,16 +644,23 @@ pub async fn run_native_rag_patrol(
             "INSERT INTO patrol_runs (
                id, mode, status, scholars_checked, new_papers_count,
                summary_markdown, error_message, started_at, finished_at
-             ) VALUES (?1, 'native_rag', 'running', ?2, 0, '', NULL, ?3, NULL)",
-            params![&patrol_id, scholars.len() as i64, &now],
+             ) VALUES (?1, ?2, 'running', ?3, 0, '', NULL, ?4, NULL)",
+            params![&patrol_id, patrol_mode, scholars.len() as i64, &now],
         )
         .map_err(|e| e.to_string())?;
 
-        (settings, custom_api_key, creds, scholars, topics, patrol_id)
+        (
+            settings,
+            custom_api_key,
+            creds,
+            scholars,
+            topics,
+            patrol_id,
+            effective_provider,
+            effective_use_mcp,
+        )
     };
 
-    let effective_provider =
-        ai_provider::resolve_effective_provider(&settings, provider_override.as_deref());
     let effective_model = ai_provider::resolve_effective_model_for_provider(
         &settings,
         &effective_provider,
@@ -669,6 +695,7 @@ pub async fn run_native_rag_patrol(
             topics,
             effective_provider,
             effective_model,
+            effective_use_mcp,
             work_dir,
             cache_dir,
         )
@@ -696,6 +723,7 @@ async fn execute_patrol_task(
     topics: Vec<TrackedTopicRef>,
     effective_provider: String,
     effective_model: String,
+    effective_use_mcp: bool,
     work_dir: PathBuf,
     cache_dir: PathBuf,
 ) {
@@ -1073,13 +1101,13 @@ async fn execute_patrol_task(
         return;
     }
 
-    // Stage 2: Unified AI Synthesis (NO MCP, NO external search — strictly grounded on Stage 1!)
+    // Stage 2: Unified AI Synthesis (grounded on Stage 1; optionally enhanced with local Codex MCP)
     emit_status(
         &app,
         &run_id,
         &session_key,
         format!(
-            "Stage 2/2：Stage 1 已核验 {} 篇去重文献，正在调用 {} ({}) 进行深度排序与 WHY/HOW/WHAT 综述...",
+            "Stage 2/2：Stage 1 已核验 {} 篇去重文献，正在调用 {} ({}){} 进行深度排序与 WHY/HOW/WHAT 综述...",
             candidates.len(),
             if effective_provider == "custom_api" {
                 "自定义 API"
@@ -1088,17 +1116,27 @@ async fn execute_patrol_task(
             } else {
                 "Codex CLI"
             },
-            effective_model
+            effective_model,
+            if effective_use_mcp {
+                " + Local MCP"
+            } else {
+                ""
+            }
         ),
     );
 
-    let prompt = build_rag_synthesis_prompt(
+    let mut prompt = build_rag_synthesis_prompt(
         &since_date,
         &scholars,
         &topics,
         &settings.research_topics_keywords,
         &candidates,
     );
+    if effective_use_mcp {
+        prompt.push_str(
+            "\n\n[Optional Local MCP Enabled] You may additionally invoke configured local Codex MCP tools (e.g. academic search / Zotero / Scopus) if helpful to cross-verify details or enrich your markdown briefing, while still outputting strictly valid JSON matching the schema and grounding candidateIndex entries on the Stage 1 list.",
+        );
+    }
 
     let ai_result = if effective_provider == "custom_api" {
         let req = CustomApiChatRequest {
@@ -1140,7 +1178,7 @@ async fn execute_patrol_task(
             work_dir,
             model: effective_model.clone(),
             reasoning_effort: settings.codex_effort.clone(),
-            use_mcp: false,
+            use_mcp: effective_use_mcp,
             enable_search: false,
             ephemeral: true,
             resume_thread_id: None,

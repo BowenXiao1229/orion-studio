@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
-import { motion } from "motion/react";
 import {
   BookOpen,
   Check,
@@ -54,11 +53,11 @@ import {
 import type { ContrastPreference } from "../components/ThemeContext";
 import { useI18n } from "../components/I18nContext";
 import {
+  ActivePill,
   AnimatedNumber,
   AnimatedProgressBar,
   CheckBounce,
   MotionCollapse,
-  ORION_SPRING_PILL,
   SpringModal,
   StaggerItem,
 } from "../components/Motion";
@@ -1005,18 +1004,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 <button
                   key={tab.id}
                   type="button"
-                  data-ripple="true"
+                  data-active={active}
+                  data-motion-pill="true"
                   onClick={() => setStatusTab(tab.id)}
-                  className="orion-segment-item relative inline-flex items-center gap-1.5"
-                  style={{
-                    color: active ? "var(--text-primary)" : undefined,
-                    fontWeight: active ? 500 : undefined,
-                  }}
+                  className="orion-segment-item inline-flex items-center gap-1.5"
                 >
                   {active && (
-                    <motion.span
-                      layoutId="ideas-status-tab"
-                      transition={ORION_SPRING_PILL}
+                    <ActivePill
+                      layoutId="ideas-status-pill"
                       className="pointer-events-none absolute inset-0 rounded-[6px]"
                       style={{
                         backgroundColor: "var(--bg-elevated)",
@@ -1037,18 +1032,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
           <div className="orion-segment max-w-full overflow-x-auto">
             <button
               type="button"
-              data-ripple="true"
+              data-active={selectedLine === "__all__"}
+              data-motion-pill="true"
               onClick={() => setSelectedLine("__all__")}
-              className="orion-segment-item relative"
-              style={{
-                color: selectedLine === "__all__" ? "var(--text-primary)" : undefined,
-                fontWeight: selectedLine === "__all__" ? 500 : undefined,
-              }}
+              className="orion-segment-item"
             >
               {selectedLine === "__all__" && (
-                <motion.span
-                  layoutId="ideas-line-tab"
-                  transition={ORION_SPRING_PILL}
+                <ActivePill
+                  layoutId="ideas-line-pill"
                   className="pointer-events-none absolute inset-0 rounded-[6px]"
                   style={{
                     backgroundColor: "var(--bg-elevated)",
@@ -1064,18 +1055,14 @@ export default function IdeasPage({ onNavigate, navContext }: PageProps) {
                 <button
                   key={line}
                   type="button"
-                  data-ripple="true"
+                  data-active={active}
+                  data-motion-pill="true"
                   onClick={() => setSelectedLine(line)}
-                  className="orion-segment-item relative"
-                  style={{
-                    color: active ? "var(--text-primary)" : undefined,
-                    fontWeight: active ? 500 : undefined,
-                  }}
+                  className="orion-segment-item"
                 >
                   {active && (
-                    <motion.span
-                      layoutId="ideas-line-tab"
-                      transition={ORION_SPRING_PILL}
+                    <ActivePill
+                      layoutId="ideas-line-pill"
                       className="pointer-events-none absolute inset-0 rounded-[6px]"
                       style={{
                         backgroundColor: "var(--bg-elevated)",

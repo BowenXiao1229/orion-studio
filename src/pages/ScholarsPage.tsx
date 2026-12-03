@@ -1944,21 +1944,21 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-                    {scholarCards.map(({ scholar, rank, stats }) => {
+                    {scholarCards.map(({ scholar, rank, stats }, idx) => {
                       const active = selectedScholarId === scholar.id;
                       const yearTotal = stats.series.reduce((a, b) => a + b, 0);
                       return (
-                        <div
-                          key={scholar.id}
-                          onClick={() =>
-                            setSelectedScholarId(active ? null : scholar.id)
-                          }
-                          className={`group cursor-pointer rounded-xl border p-4 transition-all ${
-                            active
-                              ? "border-[var(--accent)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
-                          }`}
-                        >
+                        <StaggerItem key={scholar.id} index={idx}>
+                          <div
+                            onClick={() =>
+                              setSelectedScholarId(active ? null : scholar.id)
+                            }
+                            className={`orion-card-interactive group h-full cursor-pointer rounded-xl border p-4 ${
+                              active
+                                ? "border-[var(--accent)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                            }`}
+                          >
                           {/* Top row: Real Avatar + Name/Affiliation + #Rank */}
                           <div className="flex items-start gap-3">
                             <div className="relative shrink-0">
@@ -2102,7 +2102,8 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
                               </span>
                             ))}
                           </div>
-                        </div>
+                          </div>
+                        </StaggerItem>
                       );
                     })}
                   </div>

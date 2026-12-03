@@ -151,10 +151,29 @@ pub fn parse_zotero_prefs_js(content: &str) -> (bool, Option<String>) {
 }
 
 /// Detects local Zotero data directory from Zotero profile `prefs.js`, falling back to
-/// `%USERPROFILE%\Zotero` (or empty string if home dir cannot be resolved).
+/// `~/Zotero` (or empty string if home dir cannot be resolved).
 pub fn detect_default_zotero_dir() -> String {
+    let mut profile_roots: Vec<PathBuf> = Vec::new();
     if let Some(config_dir) = dirs::config_dir() {
-        let profiles_root = config_dir.join("Zotero").join("Zotero").join("Profiles");
+        #[cfg(target_os = "macos")]
+        {
+            // macOS stores Zotero profiles in ~/Library/Application Support/Zotero/Profiles
+            profile_roots.push(config_dir.join("Zotero").join("Profiles"));
+            profile_roots.push(config_dir.join("Zotero").join("Zotero").join("Profiles"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // Windows uses %APPDATA%\Zotero\Zotero\Profiles
+            profile_roots.push(config_dir.join("Zotero").join("Zotero").join("Profiles"));
+            profile_roots.push(config_dir.join("Zotero").join("Profiles"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(home) = dirs::home_dir() {
+        profile_roots.push(home.join(".zotero").join("zotero"));
+    }
+
+    for profiles_root in profile_roots {
         if let Ok(entries) = fs::read_dir(&profiles_root) {
             let mut profile_dirs: Vec<PathBuf> = entries
                 .flatten()
@@ -196,25 +215,48 @@ pub fn detect_default_zotero_dir() -> String {
     String::new()
 }
 
-/// Detects `codex` binary across standard Windows/npm install locations and `PATH`.
+/// Detects `codex` binary across standard Windows/macOS/npm/Homebrew install locations and `PATH`.
 pub fn detect_default_codex_path() -> String {
-    if let Some(local) = dirs::data_local_dir() {
-        let candidate = local
-            .join("Programs")
-            .join("OpenAI")
-            .join("Codex")
-            .join("bin")
-            .join("codex.exe");
-        if candidate.exists() {
-            return candidate.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        if let Some(local) = dirs::data_local_dir() {
+            let candidate = local
+                .join("Programs")
+                .join("OpenAI")
+                .join("Codex")
+                .join("bin")
+                .join("codex.exe");
+            if candidate.exists() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+
+        if let Some(roaming) = dirs::config_dir() {
+            for name in ["codex.cmd", "codex.exe"] {
+                let npm_candidate = roaming.join("npm").join(name);
+                if npm_candidate.exists() {
+                    return npm_candidate.to_string_lossy().into_owned();
+                }
+            }
         }
     }
 
-    if let Some(roaming) = dirs::config_dir() {
-        for name in ["codex.cmd", "codex.exe"] {
-            let npm_candidate = roaming.join("npm").join(name);
-            if npm_candidate.exists() {
-                return npm_candidate.to_string_lossy().into_owned();
+    #[cfg(not(windows))]
+    {
+        let mut unix_candidates: Vec<PathBuf> = vec![
+            PathBuf::from("/opt/homebrew/bin/codex"),
+            PathBuf::from("/usr/local/bin/codex"),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            unix_candidates.push(home.join(".npm-global").join("bin").join("codex"));
+            unix_candidates.push(home.join(".local").join("bin").join("codex"));
+            unix_candidates.push(home.join(".volta").join("bin").join("codex"));
+            unix_candidates.push(home.join(".asdf").join("shims").join("codex"));
+            unix_candidates.push(home.join(".fnm").join("current").join("bin").join("codex"));
+        }
+        for candidate in unix_candidates {
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
             }
         }
     }
@@ -342,6 +384,13 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // v1.6 migration: add lab_daily_notes.images_json if upgrading from v1.5.x DB
+    if !table_has_column(conn, "lab_daily_notes", "images_json")? {
+        conn.execute(
+            "ALTER TABLE lab_daily_notes ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -373,6 +422,23 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
         params![key, value, now],
     )?;
     Ok(())
+}
+
+/// Best-effort deletion tombstone recorder for Google Drive cross-device Smart Merge.
+/// Ensures deleted records propagate across devices instead of resurrecting on next sync.
+pub fn record_sync_tombstone(conn: &Connection, table_name: &str, record_id: &str) {
+    let table = table_name.trim();
+    let id = record_id.trim();
+    if table.is_empty() || id.is_empty() {
+        return;
+    }
+    let now = now_iso();
+    let _ = conn.execute(
+        "INSERT INTO sync_tombstones (table_name, record_id, deleted_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(table_name, record_id) DO UPDATE SET deleted_at = excluded.deleted_at",
+        params![table, id, now],
+    );
 }
 
 pub fn get_all_settings_map(conn: &Connection) -> Result<HashMap<String, String>> {
@@ -735,6 +801,7 @@ CREATE TABLE IF NOT EXISTS lab_daily_notes (
   date TEXT NOT NULL,
   content TEXT NOT NULL DEFAULT '',
   mentions_json TEXT NOT NULL DEFAULT '[]',
+  images_json TEXT NOT NULL DEFAULT '[]',
   research_line TEXT NOT NULL DEFAULT '',
   mood_tag TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -798,6 +865,17 @@ CREATE INDEX IF NOT EXISTS idx_expenses_research_line ON expenses(research_line)
 CREATE INDEX IF NOT EXISTS idx_expenses_purchase_date ON expenses(purchase_date DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category);
 CREATE INDEX IF NOT EXISTS idx_expenses_status ON expenses(status);
+
+-- ============================================================
+-- MODULE 8: CLOUD SYNC TOMBSTONES (跨设备删除墓碑)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+  table_name TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  deleted_at TEXT NOT NULL,
+  PRIMARY KEY (table_name, record_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at ON sync_tombstones(deleted_at DESC);
 "#;
 
 #[cfg(test)]
@@ -818,7 +896,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 15, "Expected exactly 15 tables");
+        assert_eq!(table_count, 16, "Expected exactly 16 tables");
 
         let wet_count: i64 = conn
             .query_row(
@@ -1226,5 +1304,61 @@ model = "should-ignore-section"
             )
             .unwrap();
         assert_eq!(persisted_dn, r"C:\data\media\expenses\dn_abc123.pdf");
+    }
+
+    #[test]
+    fn test_v16_lab_daily_notes_images_and_tombstones_migration_idempotent() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE lab_daily_notes (
+                    id TEXT PRIMARY KEY,
+                    date TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    mentions_json TEXT NOT NULL DEFAULT '[]',
+                    research_line TEXT NOT NULL DEFAULT '',
+                    mood_tag TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO lab_daily_notes (id, date, content, created_at, updated_at)
+                VALUES ('n1', '2026-12-01', 'Legacy quick note', '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z');",
+            )
+            .unwrap();
+
+        assert!(!table_has_column(&legacy, "lab_daily_notes", "images_json").unwrap());
+        init_db(&legacy).unwrap();
+        init_db(&legacy).unwrap();
+
+        assert!(table_has_column(&legacy, "lab_daily_notes", "images_json").unwrap());
+        let imgs: String = legacy
+            .query_row(
+                "SELECT images_json FROM lab_daily_notes WHERE id = 'n1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imgs, "[]");
+
+        let tomb_exists: i64 = legacy
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sync_tombstones'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tomb_exists, 1);
+
+        record_sync_tombstone(&legacy, "ideas", "idea-1");
+        record_sync_tombstone(&legacy, "ideas", "idea-1");
+        record_sync_tombstone(&legacy, "", "ignored");
+        let tomb_count: i64 = legacy
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'ideas' AND record_id = 'idea-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tomb_count, 1);
     }
 }

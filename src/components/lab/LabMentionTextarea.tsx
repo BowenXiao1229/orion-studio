@@ -4,10 +4,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { AtSign, BookOpen, FlaskConical, X } from "lucide-react";
+import { AtSign, BookOpen, FlaskConical, ImagePlus, X } from "lucide-react";
 import type { LabLog, LabMentionRef, LabSop } from "../../types/orion";
 import { useI18n } from "../I18nContext";
 import { FloatingToolbar } from "../Motion";
@@ -36,6 +38,8 @@ interface LabMentionTextareaProps {
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   onSubmitShortcut?: () => void;
   onClickMention?: (ref: LabMentionRef) => void;
+  onPasteImages?: (files: File[]) => void;
+  onDropImages?: (files: File[]) => void;
 }
 
 const LOG_STATUS_SHORT: Record<string, { zh: string; en: string }> = {
@@ -87,20 +91,24 @@ export function LabMentionTextarea({
   textareaRef,
   onSubmitShortcut,
   onClickMention,
+  onPasteImages,
+  onDropImages,
 }: LabMentionTextareaProps) {
   const { isEn, tr, fmtDate } = useI18n();
   const resolvedPlaceholder =
     placeholder ??
     tr(
-      "记录今日实验进展，输入 @ 直接关联今日实验或 SOP...",
-      "Log today's lab progress — type @ to reference an experiment or SOP...",
+      "记录今日实验进展，输入 @ 关联实验或 SOP，支持 Ctrl+V 粘贴图片...",
+      "Log today's lab progress — type @ to link an experiment/SOP, or Ctrl+V to paste images...",
     );
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const inputRef = textareaRef ?? internalRef;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dragDepthRef = useRef(0);
 
   const [trigger, setTrigger] = useState<ActiveMentionTrigger | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   const todayLogIds = useMemo(() => new Set(todayLogs.map((l) => l.id)), [todayLogs]);
 
@@ -271,6 +279,83 @@ export function LabMentionTextarea({
     );
   }
 
+  const handlePaste = useCallback(
+    (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (disabled || !onPasteImages) return;
+      const dt = e.clipboardData;
+      if (!dt) return;
+
+      const imageFiles: File[] = [];
+      if (dt.items && dt.items.length > 0) {
+        for (let i = 0; i < dt.items.length; i += 1) {
+          const item = dt.items[i];
+          if (item.kind === "file" && item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (file) imageFiles.push(file);
+          }
+        }
+      }
+      if (imageFiles.length === 0 && dt.files && dt.files.length > 0) {
+        for (let i = 0; i < dt.files.length; i += 1) {
+          const file = dt.files[i];
+          if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
+            imageFiles.push(file);
+          }
+        }
+      }
+
+      if (imageFiles.length === 0) return;
+
+      const plainText = dt.getData("text/plain") ?? "";
+      // Prevent broken placeholder / filename paste when clipboard only carries image data,
+      // while preserving normal text paste if clipboard genuinely has text too.
+      if (!plainText.trim()) {
+        e.preventDefault();
+      }
+      onPasteImages(imageFiles);
+    },
+    [disabled, onPasteImages],
+  );
+
+  const hasDraggedFiles = (e: DragEvent<HTMLDivElement>) =>
+    Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onDropImages || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onDropImages || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onDropImages) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onDropImages) return;
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const files = Array.from(e.dataTransfer?.files ?? []).filter(
+      (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name),
+    );
+    if (files.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onDropImages(files);
+  };
+
   const grouped = useMemo(() => {
     const sections: Array<{
       key: "today_log" | "sop" | "recent_log";
@@ -295,7 +380,14 @@ export function LabMentionTextarea({
   }, [candidates, tr]);
 
   return (
-    <div ref={containerRef} className="relative">
+    <div
+      ref={containerRef}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative"
+    >
       <textarea
         ref={inputRef}
         rows={rows}
@@ -325,8 +417,22 @@ export function LabMentionTextarea({
           syncTriggerFromDom(target.value, target.selectionStart);
         }}
         onKeyDown={handleKeyDown}
-        className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)]"
+        onPaste={handlePaste}
+        className={`w-full resize-none rounded-xl border bg-[var(--bg-canvas)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors ${
+          isDragOver
+            ? "border-dashed border-[var(--accent)] ring-2 ring-[var(--accent)]/25"
+            : "border-[var(--border-subtle)] focus:border-[var(--accent)]"
+        }`}
       />
+
+      {isDragOver && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-[var(--accent-soft)]/85 backdrop-blur-[1px]">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--accent)] shadow-sm">
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span>{tr("松开即可粘贴实验图片", "Drop images to attach")}</span>
+          </div>
+        </div>
+      )}
 
       <FloatingToolbar
         open={popupOpen}

@@ -572,13 +572,51 @@ pub async fn scholar_ai_search(
             }
         }
 
-        let oa_cands = match oa_res {
+        let mut oa_cands = match oa_res {
             Ok(list) => list,
             Err(e) => {
                 warnings.push(format!("OpenAlex: {e}"));
                 Vec::new()
             }
         };
+
+        // Enrich up to 2 ORCID-bearing PubMed candidates with their exact OpenAlex profile
+        // so verified scholars link accurately while PubMed-only scholars remain untouched.
+        if !pm_cands.is_empty() {
+            let mut seen_oa_orcids: std::collections::HashSet<String> = oa_cands
+                .iter()
+                .filter(|e| !e.candidate.orcid.is_empty())
+                .map(|e| e.candidate.orcid.to_ascii_uppercase())
+                .collect();
+            let mut seen_oa_ids: std::collections::HashSet<String> = oa_cands
+                .iter()
+                .map(|e| e.candidate.openalex_id.clone())
+                .collect();
+            let missing_orcids: Vec<(String, Option<String>)> = pm_cands
+                .iter()
+                .filter(|pm| !pm.orcid.is_empty())
+                .filter(|pm| seen_oa_orcids.insert(pm.orcid.to_ascii_uppercase()))
+                .take(2)
+                .map(|pm| {
+                    let aff = (!pm.affiliation.is_empty())
+                        .then(|| pm.affiliation.clone())
+                        .or_else(|| primary_inst.clone());
+                    (pm.orcid.clone(), aff)
+                })
+                .collect();
+            for (orcid, aff_hint) in missing_orcids {
+                if let Ok(found) =
+                    openalex::fetch_authors_by_orcid(&orcid, aff_hint.as_deref(), email.as_deref())
+                        .await
+                {
+                    if let Some(primary) = found.into_iter().next() {
+                        if seen_oa_ids.insert(primary.candidate.openalex_id.clone()) {
+                            oa_cands.push(primary);
+                        }
+                    }
+                }
+            }
+        }
 
         raw_candidates = pubmed::merge_pubmed_and_openalex(pm_cands, oa_cands);
     }

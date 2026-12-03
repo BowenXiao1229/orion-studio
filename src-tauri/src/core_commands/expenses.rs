@@ -599,7 +599,10 @@ pub fn expense_delete_inner(conn: &Connection, id: &str, media_dir: Option<&Path
         )
         .optional()?;
 
-    conn.execute("DELETE FROM expenses WHERE id = ?1", params![id])?;
+    let deleted = conn.execute("DELETE FROM expenses WHERE id = ?1", params![id])?;
+    if deleted > 0 {
+        db::record_sync_tombstone(conn, "expenses", id);
+    }
 
     if let (Some((prev_image, prev_delivery_note)), Some(dir)) = (old_media, media_dir) {
         if !prev_image.trim().is_empty() {

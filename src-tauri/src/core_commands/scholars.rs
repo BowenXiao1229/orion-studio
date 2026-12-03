@@ -254,7 +254,10 @@ pub fn scholar_upsert_inner(conn: &Connection, payload: ScholarInput) -> Result<
 }
 
 pub fn scholar_delete_inner(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM scholars WHERE id = ?1", params![id])?;
+    let deleted = conn.execute("DELETE FROM scholars WHERE id = ?1", params![id])?;
+    if deleted > 0 {
+        db::record_sync_tombstone(conn, "scholars", id);
+    }
     Ok(())
 }
 
@@ -339,7 +342,10 @@ pub fn topic_upsert_inner(conn: &Connection, payload: ResearchTopicInput) -> Res
 }
 
 pub fn topic_delete_inner(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM research_topics WHERE id = ?1", params![id])?;
+    let deleted = conn.execute("DELETE FROM research_topics WHERE id = ?1", params![id])?;
+    if deleted > 0 {
+        db::record_sync_tombstone(conn, "research_topics", id);
+    }
     Ok(())
 }
 
@@ -827,7 +833,11 @@ pub fn prune_mismatched_openalex_papers_for_scholar(
 
     let mut deleted = 0usize;
     for pid in to_delete {
-        deleted += conn.execute("DELETE FROM scholar_papers WHERE id = ?1", params![pid])?;
+        let rows = conn.execute("DELETE FROM scholar_papers WHERE id = ?1", params![&pid])?;
+        if rows > 0 {
+            db::record_sync_tombstone(conn, "scholar_papers", &pid);
+            deleted += rows;
+        }
     }
     Ok(deleted)
 }

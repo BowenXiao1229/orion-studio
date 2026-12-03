@@ -652,6 +652,17 @@ pub struct LabMentionRef {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LabNoteImage {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LabDailyNote {
@@ -659,6 +670,8 @@ pub struct LabDailyNote {
     pub date: String, // YYYY-MM-DD
     pub content: String,
     pub mentions: Vec<LabMentionRef>,
+    #[serde(default)]
+    pub images: Vec<LabNoteImage>,
     pub research_line: String,
     pub mood_tag: String,
     pub created_at: String,
@@ -671,6 +684,7 @@ pub struct LabDailyNoteInput {
     #[serde(default)]
     pub id: Option<String>,
     pub date: String, // YYYY-MM-DD
+    #[serde(default)]
     pub content: String,
     #[serde(default)]
     pub mentions: Option<Vec<LabMentionRef>>,
@@ -678,6 +692,57 @@ pub struct LabDailyNoteInput {
     pub research_line: Option<String>,
     #[serde(default)]
     pub mood_tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabDailyNoteUpsertPayload {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub date: String, // YYYY-MM-DD
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub mentions: Option<Vec<LabMentionRef>>,
+    #[serde(default)]
+    pub images: Option<Vec<LabNoteImage>>,
+    #[serde(default)]
+    pub research_line: Option<String>,
+    #[serde(default)]
+    pub mood_tag: Option<String>,
+}
+
+impl From<LabDailyNoteInput> for LabDailyNoteUpsertPayload {
+    fn from(v: LabDailyNoteInput) -> Self {
+        Self {
+            id: v.id,
+            date: v.date,
+            content: v.content,
+            mentions: v.mentions,
+            images: None,
+            research_line: v.research_line,
+            mood_tag: v.mood_tag,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabDailyNoteFilter {
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub date_from: Option<String>,
+    #[serde(default)]
+    pub date_to: Option<String>,
+    #[serde(default)]
+    pub research_line: Option<String>,
+    #[serde(default)]
+    pub mood_tag: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 // ============================================================

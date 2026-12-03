@@ -36,11 +36,11 @@ import {
 } from "../components/SharedUi";
 import { useI18n } from "../components/I18nContext";
 import {
+  ActivePill,
   AnimatePresence,
   AnimatedNumber,
   CheckBounce,
   EASE_OUT_EXPO,
-  ORION_SPRING_PILL,
   SPRING_FLOAT,
   StaggerItem,
   motion,
@@ -820,18 +820,14 @@ export default function TimelinePage(_props: PageProps) {
                 <button
                   key={tab.id}
                   type="button"
-                  data-ripple="true"
+                  data-active={active}
+                  data-motion-pill="true"
                   onClick={() => setSubTab(tab.id)}
-                  className="orion-segment-item relative"
-                  style={{
-                    color: active ? "var(--text-primary)" : undefined,
-                    fontWeight: active ? 500 : undefined,
-                  }}
+                  className="orion-segment-item"
                 >
                   {active && (
-                    <motion.span
-                      layoutId="timeline-subtab"
-                      transition={ORION_SPRING_PILL}
+                    <ActivePill
+                      layoutId="timeline-subtab-pill"
                       className="pointer-events-none absolute inset-0 rounded-[6px]"
                       style={{
                         backgroundColor: "var(--bg-elevated)",
@@ -998,18 +994,14 @@ export default function TimelinePage(_props: PageProps) {
             <div className="orion-segment">
               <button
                 type="button"
-                data-ripple="true"
+                data-active={selectedLine === "__all__"}
+                data-motion-pill="true"
                 onClick={() => setSelectedLine("__all__")}
-                className="orion-segment-item relative"
-                style={{
-                  color: selectedLine === "__all__" ? "var(--text-primary)" : undefined,
-                  fontWeight: selectedLine === "__all__" ? 500 : undefined,
-                }}
+                className="orion-segment-item"
               >
                 {selectedLine === "__all__" && (
-                  <motion.span
-                    layoutId="timeline-line-tab"
-                    transition={ORION_SPRING_PILL}
+                  <ActivePill
+                    layoutId="timeline-line-pill"
                     className="pointer-events-none absolute inset-0 rounded-[6px]"
                     style={{
                       backgroundColor: "var(--bg-elevated)",
@@ -1025,18 +1017,14 @@ export default function TimelinePage(_props: PageProps) {
                   <button
                     key={line}
                     type="button"
-                    data-ripple="true"
+                    data-active={active}
+                    data-motion-pill="true"
                     onClick={() => setSelectedLine(line)}
-                    className="orion-segment-item relative"
-                    style={{
-                      color: active ? "var(--text-primary)" : undefined,
-                      fontWeight: active ? 500 : undefined,
-                    }}
+                    className="orion-segment-item"
                   >
                     {active && (
-                      <motion.span
-                        layoutId="timeline-line-tab"
-                        transition={ORION_SPRING_PILL}
+                      <ActivePill
+                        layoutId="timeline-line-pill"
                         className="pointer-events-none absolute inset-0 rounded-[6px]"
                         style={{
                           backgroundColor: "var(--bg-elevated)",

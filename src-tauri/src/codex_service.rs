@@ -162,8 +162,11 @@ pub fn build_codex_args_with_images(req: &CodexExecRequest, image_paths: &[PathB
         // Note: `resume` does NOT accept `-C`, `-s`, `--color`; uses current_dir + `-c sandbox_mode="read-only"`
         args.push("exec".to_string());
         args.push("resume".to_string());
-        args.push("-c".to_string());
-        args.push(r#"windows.sandbox="unelevated""#.to_string());
+        #[cfg(windows)]
+        {
+            args.push("-c".to_string());
+            args.push(r#"windows.sandbox="unelevated""#.to_string());
+        }
         args.push("-c".to_string());
         args.push(format!(r#"model_reasoning_effort="{effort}""#));
         args.push("-c".to_string());
@@ -194,8 +197,11 @@ pub fn build_codex_args_with_images(req: &CodexExecRequest, image_paths: &[PathB
     } else {
         // Fresh `codex -a never exec ... --json -`
         args.push("exec".to_string());
-        args.push("-c".to_string());
-        args.push(r#"windows.sandbox="unelevated""#.to_string());
+        #[cfg(windows)]
+        {
+            args.push("-c".to_string());
+            args.push(r#"windows.sandbox="unelevated""#.to_string());
+        }
         args.push("-c".to_string());
         args.push(format!(r#"model_reasoning_effort="{effort}""#));
 
@@ -559,7 +565,19 @@ impl Drop for ActiveRunGuard {
             let _ = cmd.spawn();
         }
         #[cfg(not(windows))]
-        let _ = self.child_pid;
+        if let Some(p) = self.child_pid {
+            let pid_str = p.to_string();
+            let _ = std::process::Command::new("pkill")
+                .args(["-TERM", "-P", &pid_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
     }
 }
 
@@ -575,7 +593,23 @@ async fn kill_process_tree(pid: Option<u32>) {
         let _ = cmd.status().await;
     }
     #[cfg(not(windows))]
-    let _ = pid;
+    if let Some(p) = pid {
+        let pid_str = p.to_string();
+        let _ = Command::new("pkill")
+            .args(["-TERM", "-P", &pid_str])
+            .kill_on_drop(true)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .kill_on_drop(true)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
 }
 
 async fn run_hidden_command_capture(bin: &str, args: &[&str], timeout_secs: u64) -> Result<(i32, String)> {
@@ -644,6 +678,24 @@ pub fn codex_binary_available(binary_path: &str) -> bool {
                     if dir.join(name).is_file() {
                         return true;
                     }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let mut extra_dirs = vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ];
+            if let Some(home) = dirs::home_dir() {
+                extra_dirs.push(home.join(".npm-global").join("bin"));
+                extra_dirs.push(home.join(".local").join("bin"));
+                extra_dirs.push(home.join(".volta").join("bin"));
+                extra_dirs.push(home.join(".asdf").join("shims"));
+            }
+            for dir in extra_dirs {
+                if dir.join(trimmed).is_file() {
+                    return true;
                 }
             }
         }
@@ -1447,7 +1499,10 @@ mod tests {
         // `-a never` MUST precede `exec`
         assert_eq!(&args_fast[0..3], &["-a", "never", "exec"]);
         assert!(args_fast.contains(&"--ignore-user-config".to_string()));
+        #[cfg(windows)]
         assert!(args_fast.contains(&r#"windows.sandbox="unelevated""#.to_string()));
+        #[cfg(not(windows))]
+        assert!(!args_fast.contains(&r#"windows.sandbox="unelevated""#.to_string()));
         assert_eq!(args_fast.last().map(|s| s.as_str()), Some("-"));
 
         let mut mcp = fast.clone();

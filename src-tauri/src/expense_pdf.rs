@@ -1246,7 +1246,55 @@ pub fn detect_headless_browser() -> Option<(PathBuf, &'static str)> {
         None
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut mac_candidates: Vec<(PathBuf, &'static str)> = vec![
+            (
+                PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                "chrome",
+            ),
+            (
+                PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                "msedge",
+            ),
+            (
+                PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+                "chrome",
+            ),
+            (
+                PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+                "chrome",
+            ),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            mac_candidates.push((
+                home.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                "chrome",
+            ));
+            mac_candidates.push((
+                home.join("Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                "msedge",
+            ));
+            mac_candidates.push((
+                home.join("Applications/Chromium.app/Contents/MacOS/Chromium"),
+                "chrome",
+            ));
+        }
+        for (cand, engine) in mac_candidates {
+            if cand.is_file() {
+                return Some((cand, engine));
+            }
+        }
+        if let Some(found) = find_in_path(&["microsoft-edge", "microsoft-edge-stable"]) {
+            return Some((found, "msedge"));
+        }
+        if let Some(found) = find_in_path(&["google-chrome", "chromium", "chromium-browser"]) {
+            return Some((found, "chrome"));
+        }
+        None
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Some(found) = find_in_path(&["microsoft-edge", "microsoft-edge-stable"]) {
             return Some((found, "msedge"));
@@ -1506,7 +1554,9 @@ pub async fn expense_export_pdf_inner(
 // Safe Local File Open & CSV Export Helpers + Commands
 // ============================================================
 
-const ALLOWED_OPEN_EXTENSIONS: &[&str] = &["pdf", "csv", "png", "jpg", "jpeg", "webp", "gif"];
+const ALLOWED_OPEN_EXTENSIONS: &[&str] = &[
+    "pdf", "csv", "png", "jpg", "jpeg", "webp", "gif", "zip", "json", "md",
+];
 
 pub fn validate_open_path(raw_path: &str, reveal_in_folder: bool) -> Result<PathBuf> {
     let trimmed = raw_path.trim();
@@ -1592,7 +1642,24 @@ pub fn expense_open_path(
             return Ok(());
         }
 
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            if target.is_file() {
+                std::process::Command::new("open")
+                    .arg("-R")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| format!("Failed to reveal file in Finder: {e}"))?;
+                return Ok(());
+            }
+            std::process::Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("Failed to open folder in Finder: {e}"))?;
+            return Ok(());
+        }
+
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             let dir_target = if target.is_file() {
                 target.parent().unwrap_or(target.as_path()).to_path_buf()

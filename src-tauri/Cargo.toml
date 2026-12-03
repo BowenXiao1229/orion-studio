@@ -1,7 +1,7 @@
 [package]
 name = "orion-studio"
-version = "1.5.8"
-description = "Orion Studio — Native Windows Desktop Research Workbench"
+version = "1.6.0"
+description = "Orion Studio — Cross-Platform Desktop Research Workbench"
 authors = ["Orion Studio"]
 edition = "2021"
 
@@ -30,6 +30,11 @@ anyhow = "1"
 dirs = "5"
 base64 = "0.22"
 urlencoding = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+rand = "0.8"
+chacha20poly1305 = "0.10"
+hex = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

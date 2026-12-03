@@ -44,6 +44,8 @@ export function PatrolStreamDrawer({
 
   const [daysBack, setDaysBack] = useState<number>(14);
   const [selectedModel, setSelectedModel] = useState<string>("");
+  const [activeProvider, setActiveProvider] = useState<string>("codex_cli");
+  const [useMcp, setUseMcp] = useState<boolean>(false);
   const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
 
   const [running, setRunning] = useState(false);
@@ -66,6 +68,7 @@ export function PatrolStreamDrawer({
         .then((st) => {
           if (!active) return;
           setSelectedModel(st.activeModel || "");
+          setActiveProvider(st.activeProvider || "codex_cli");
         })
         .catch(() => {});
     };
@@ -194,7 +197,7 @@ export function PatrolStreamDrawer({
     try {
       const handle = await scholarRunCodexPatrol({
         daysBack,
-        useMcp: false,
+        useMcp: activeProvider === "codex_cli" ? useMcp : false,
         topicIds: selectedTopicIds.length > 0 ? selectedTopicIds : undefined,
         model: selectedModel || null,
       });
@@ -295,7 +298,7 @@ export function PatrolStreamDrawer({
             )}
           </div>
 
-          {/* Model Selector + Built-in Native RAG Badge Row */}
+          {/* Model Selector + Built-in Native RAG Badge & Optional Local Codex MCP Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-[var(--text-muted)]">{tr("巡检模型:", "Model:")}</span>
@@ -308,18 +311,39 @@ export function PatrolStreamDrawer({
               />
             </div>
 
-            <span
-              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium"
-              style={{
-                backgroundColor: "var(--emerald-soft)",
-                borderColor: "var(--emerald-border)",
-                color: "var(--emerald)",
-              }}
-              title="PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv"
-            >
-              <Database className="h-3 w-3 shrink-0" />
-              <span>{tr("Native RAG · 6 源", "Native RAG · 6 Sources")}</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {activeProvider === "codex_cli" && (
+                <label
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]"
+                  title={tr(
+                    "在内置 6 源 Native RAG 基础上，可选启用本地 Codex MCP（如 academic-search / Scopus / Zotero）辅助核验",
+                    "Optionally enable local Codex MCP tools (e.g., academic-search / Scopus / Zotero) alongside the built-in 6-source Native RAG",
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={running}
+                    checked={useMcp}
+                    onChange={(e) => setUseMcp(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span>{tr("启用本地 Codex MCP", "Local Codex MCP")}</span>
+                </label>
+              )}
+
+              <span
+                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                style={{
+                  backgroundColor: "var(--emerald-soft)",
+                  borderColor: "var(--emerald-border)",
+                  color: "var(--emerald)",
+                }}
+                title="PubMed · Europe PMC · OpenAlex · CrossRef · arXiv · bioRxiv"
+              >
+                <Database className="h-3 w-3 shrink-0" />
+                <span>{tr("Native RAG · 6 源", "Native RAG · 6 Sources")}</span>
+              </span>
+            </div>
           </div>
 
           {topics.length > 0 && (

@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/NewYunming/orion-studio/releases/latest";
+    "https://api.github.com/repos/BowenXiao1229/orion-studio/releases/latest";
 const GITHUB_RELEASES_FALLBACK_URL: &str =
-    "https://github.com/NewYunming/orion-studio/releases";
+    "https://github.com/BowenXiao1229/orion-studio/releases";
 const CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -205,32 +205,65 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-fn select_preferred_download_url(assets: &[GithubReleaseAsset], release_url: &str) -> String {
-    let valid_exe_assets: Vec<&GithubReleaseAsset> = assets
-        .iter()
-        .filter(|asset| {
-            let name = asset.name.trim().to_ascii_lowercase();
-            let url = asset.browser_download_url.trim();
-            name.ends_with(".exe") && !url.is_empty()
-        })
-        .collect();
+fn select_preferred_download_url_for_os(
+    assets: &[GithubReleaseAsset],
+    release_url: &str,
+    target_os: &str,
+) -> String {
+    if target_os.eq_ignore_ascii_case("macos") {
+        let valid_dmg_assets: Vec<&GithubReleaseAsset> = assets
+            .iter()
+            .filter(|asset| {
+                let name = asset.name.trim().to_ascii_lowercase();
+                let url = asset.browser_download_url.trim();
+                name.ends_with(".dmg") && !url.is_empty()
+            })
+            .collect();
 
-    if let Some(setup_x64) = valid_exe_assets.iter().find(|asset| {
-        let lower = asset.name.to_ascii_lowercase();
-        lower.contains("setup") && lower.contains("x64")
-    }) {
-        return setup_x64.browser_download_url.trim().to_string();
-    }
+        if let Some(arm_dmg) = valid_dmg_assets.iter().find(|asset| {
+            let lower = asset.name.to_ascii_lowercase();
+            lower.contains("aarch64") || lower.contains("arm64")
+        }) {
+            return arm_dmg.browser_download_url.trim().to_string();
+        }
 
-    if let Some(setup_exe) = valid_exe_assets
-        .iter()
-        .find(|asset| asset.name.to_ascii_lowercase().contains("setup"))
-    {
-        return setup_exe.browser_download_url.trim().to_string();
-    }
+        if let Some(universal_dmg) = valid_dmg_assets
+            .iter()
+            .find(|asset| asset.name.to_ascii_lowercase().contains("universal"))
+        {
+            return universal_dmg.browser_download_url.trim().to_string();
+        }
 
-    if let Some(first_exe) = valid_exe_assets.first() {
-        return first_exe.browser_download_url.trim().to_string();
+        if let Some(first_dmg) = valid_dmg_assets.first() {
+            return first_dmg.browser_download_url.trim().to_string();
+        }
+    } else if target_os.eq_ignore_ascii_case("windows") {
+        let valid_exe_assets: Vec<&GithubReleaseAsset> = assets
+            .iter()
+            .filter(|asset| {
+                let name = asset.name.trim().to_ascii_lowercase();
+                let url = asset.browser_download_url.trim();
+                name.ends_with(".exe") && !url.is_empty()
+            })
+            .collect();
+
+        if let Some(setup_x64) = valid_exe_assets.iter().find(|asset| {
+            let lower = asset.name.to_ascii_lowercase();
+            lower.contains("setup") && lower.contains("x64")
+        }) {
+            return setup_x64.browser_download_url.trim().to_string();
+        }
+
+        if let Some(setup_exe) = valid_exe_assets
+            .iter()
+            .find(|asset| asset.name.to_ascii_lowercase().contains("setup"))
+        {
+            return setup_exe.browser_download_url.trim().to_string();
+        }
+
+        if let Some(first_exe) = valid_exe_assets.first() {
+            return first_exe.browser_download_url.trim().to_string();
+        }
     }
 
     if !release_url.trim().is_empty() {
@@ -238,6 +271,10 @@ fn select_preferred_download_url(assets: &[GithubReleaseAsset], release_url: &st
     } else {
         GITHUB_RELEASES_FALLBACK_URL.to_string()
     }
+}
+
+fn select_preferred_download_url(assets: &[GithubReleaseAsset], release_url: &str) -> String {
+    select_preferred_download_url_for_os(assets, release_url, std::env::consts::OS)
 }
 
 fn build_update_info(current_version: &str, release: &GithubReleaseResponse) -> GithubUpdateInfo {
@@ -383,16 +420,24 @@ mod tests {
     }
 
     #[test]
-    fn select_download_url_prefers_windows_exe_installer() {
-        let release_url = "https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4";
+    fn select_download_url_prefers_platform_installer() {
+        let release_url = "https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.0";
         let assets = vec![
             GithubReleaseAsset {
-                name: "Orion Studio_1.5.4_x64.msi".to_string(),
+                name: "Orion Studio_1.6.0_x64.msi".to_string(),
                 browser_download_url: "https://example.com/app.msi".to_string(),
             },
             GithubReleaseAsset {
-                name: "Orion Studio_1.5.4_x64-setup.exe".to_string(),
+                name: "Orion Studio_1.6.0_x64-setup.exe".to_string(),
                 browser_download_url: "https://example.com/setup-x64.exe".to_string(),
+            },
+            GithubReleaseAsset {
+                name: "Orion Studio_1.6.0_x64.dmg".to_string(),
+                browser_download_url: "https://example.com/app-x64.dmg".to_string(),
+            },
+            GithubReleaseAsset {
+                name: "Orion Studio_1.6.0_aarch64.dmg".to_string(),
+                browser_download_url: "https://example.com/app-aarch64.dmg".to_string(),
             },
             GithubReleaseAsset {
                 name: "checksums.txt".to_string(),
@@ -401,16 +446,24 @@ mod tests {
         ];
 
         assert_eq!(
-            select_preferred_download_url(&assets, release_url),
+            select_preferred_download_url_for_os(&assets, release_url, "windows"),
             "https://example.com/setup-x64.exe"
         );
+        assert_eq!(
+            select_preferred_download_url_for_os(&assets, release_url, "macos"),
+            "https://example.com/app-aarch64.dmg"
+        );
 
-        let no_exe = vec![GithubReleaseAsset {
+        let no_installer = vec![GithubReleaseAsset {
             name: "source.tar.gz".to_string(),
             browser_download_url: "https://example.com/source.tar.gz".to_string(),
         }];
         assert_eq!(
-            select_preferred_download_url(&no_exe, release_url),
+            select_preferred_download_url_for_os(&no_installer, release_url, "windows"),
+            release_url
+        );
+        assert_eq!(
+            select_preferred_download_url_for_os(&no_installer, release_url, "macos"),
             release_url
         );
     }
@@ -418,34 +471,43 @@ mod tests {
     #[test]
     fn build_update_info_handles_release_flags_and_fields() {
         let release = GithubReleaseResponse {
-            tag_name: "v1.5.4".to_string(),
-            name: Some("Orion Studio v1.5.4".to_string()),
-            body: Some("- Fix tray icon".to_string()),
-            html_url: "https://github.com/NewYunming/orion-studio/releases/tag/v1.5.4".to_string(),
-            published_at: Some("2026-11-28T12:00:00Z".to_string()),
+            tag_name: "v1.6.0".to_string(),
+            name: Some("Orion Studio v1.6.0".to_string()),
+            body: Some("- Cross-platform release".to_string()),
+            html_url: "https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.0".to_string(),
+            published_at: Some("2026-12-03T12:00:00Z".to_string()),
             draft: false,
             prerelease: false,
-            assets: vec![GithubReleaseAsset {
-                name: "Orion Studio_1.5.4_x64-setup.exe".to_string(),
-                browser_download_url: "https://github.com/NewYunming/orion-studio/releases/download/v1.5.4/Orion.Studio_1.5.4_x64-setup.exe".to_string(),
-            }],
+            assets: vec![
+                GithubReleaseAsset {
+                    name: "Orion Studio_1.6.0_x64-setup.exe".to_string(),
+                    browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.6.0/Orion.Studio_1.6.0_x64-setup.exe".to_string(),
+                },
+                GithubReleaseAsset {
+                    name: "Orion Studio_1.6.0_aarch64.dmg".to_string(),
+                    browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.6.0/Orion.Studio_1.6.0_aarch64.dmg".to_string(),
+                },
+            ],
         };
 
-        let info = build_update_info("1.5.3", &release);
+        let info = build_update_info("1.5.8", &release);
         assert!(info.has_update);
-        assert_eq!(info.current_version, "1.5.3");
-        assert_eq!(info.latest_version, "1.5.4");
-        assert_eq!(info.release_name, "Orion Studio v1.5.4");
-        assert_eq!(info.release_notes, "- Fix tray icon");
+        assert_eq!(info.current_version, "1.5.8");
+        assert_eq!(info.latest_version, "1.6.0");
+        assert_eq!(info.release_name, "Orion Studio v1.6.0");
+        assert_eq!(info.release_notes, "- Cross-platform release");
+        #[cfg(target_os = "windows")]
         assert!(info.download_url.ends_with("-setup.exe"));
+        #[cfg(target_os = "macos")]
+        assert!(info.download_url.ends_with("_aarch64.dmg"));
 
         // Draft or prerelease flagged releases must never trigger auto-update banner
         let mut prerelease = release.clone();
         prerelease.prerelease = true;
-        assert!(!build_update_info("1.5.3", &prerelease).has_update);
+        assert!(!build_update_info("1.5.8", &prerelease).has_update);
 
         let mut draft = release;
         draft.draft = true;
-        assert!(!build_update_info("1.5.3", &draft).has_update);
+        assert!(!build_update_info("1.5.8", &draft).has_update);
     }
 }

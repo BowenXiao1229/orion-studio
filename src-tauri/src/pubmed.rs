@@ -2008,27 +2008,53 @@ pub fn cluster_scholars_from_works(
         let aff_display = clean_affiliation_display(&chosen.affiliation);
         let anchor = extract_institution_anchor(&chosen.affiliation);
         let name_key = normalize_alpha(&chosen.last_name);
+        let chosen_canonical =
+            if !chosen.last_name.trim().is_empty() && !chosen.fore_name.trim().is_empty() {
+                format!("{}, {}", chosen.last_name.trim(), chosen.fore_name.trim())
+            } else {
+                chosen.full_name.clone()
+            };
 
-        // Locate existing cluster to merge into (compare full affiliation text so hospital/department
-        // wording variations like "Sorbonne Université, Saint-Antoine" vs "Saint-Antoine Hospital, Sorbonne" merge cleanly)
+        let names_cluster_compatible = |cluster_name: &str| -> bool {
+            let m = openalex::match_author_names(cluster_name, &chosen_canonical)
+                .max(openalex::match_author_names(cluster_name, &chosen.full_name));
+            if openalex::is_full_latin_name(cluster_name)
+                && openalex::is_full_latin_name(&chosen_canonical)
+            {
+                m >= openalex::AuthorNameMatch::MiddleNameExpanded
+            } else {
+                m >= openalex::AuthorNameMatch::InitialOnly
+            }
+        };
+
+        let aff_match_score = |cluster_anchor: &str, incoming_aff: &str| -> f64 {
+            affiliation_similarity(cluster_anchor, incoming_aff)
+                .max(openalex::affiliation_overlap_score(cluster_anchor, incoming_aff))
+        };
+
+        // Locate existing cluster to merge into (never merge distinct full given names at the same
+        // institution, while still merging hospital/department wording variations cleanly)
         let target_idx = if !chosen.orcid.is_empty() {
             clusters.iter().position(|c| {
                 c.orcid.eq_ignore_ascii_case(&chosen.orcid)
                     || (c.orcid.is_empty()
                         && c.name_key == name_key
+                        && names_cluster_compatible(&c.best_name)
                         && !aff_full.is_empty()
-                        && affiliation_similarity(&c.anchor_text, &aff_full) >= 0.45)
+                        && aff_match_score(&c.anchor_text, &aff_full) >= 0.45)
             })
         } else if !aff_full.is_empty() {
             clusters.iter().position(|c| {
-                c.name_key == name_key && affiliation_similarity(&c.anchor_text, &aff_full) >= 0.40
+                c.name_key == name_key
+                    && names_cluster_compatible(&c.best_name)
+                    && aff_match_score(&c.anchor_text, &aff_full) >= 0.45
             })
         } else {
-            // Author entry without affiliation: attach to largest existing same-surname cluster if any
+            // Author entry without affiliation: attach to largest existing name-compatible cluster if any
             clusters
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.name_key == name_key)
+                .filter(|(_, c)| c.name_key == name_key && names_cluster_compatible(&c.best_name))
                 .max_by_key(|(_, c)| c.papers.len())
                 .map(|(i, _)| i)
         };
@@ -2908,13 +2934,50 @@ pub async fn search_unified_scholars(
             Vec::new()
         }
     };
-    let oa_list = match oa_res {
+    let mut oa_list = match oa_res {
         Ok(v) => v,
         Err(e) => {
             oa_err = Some(e);
             Vec::new()
         }
     };
+
+    // Enrich top PubMed candidates that carry a verified ORCID not yet present in `oa_list`
+    // so common-name scholars accurately link to their exact OpenAlex ID instead of homonyms.
+    if want_pubmed && want_openalex && !pm_list.is_empty() {
+        let mut seen_oa_orcids: HashSet<String> = oa_list
+            .iter()
+            .filter(|e| !e.candidate.orcid.is_empty())
+            .map(|e| e.candidate.orcid.to_ascii_uppercase())
+            .collect();
+        let mut seen_oa_ids: HashSet<String> = oa_list
+            .iter()
+            .map(|e| e.candidate.openalex_id.clone())
+            .collect();
+        let missing_orcids: Vec<(String, Option<String>)> = pm_list
+            .iter()
+            .filter(|pm| !pm.orcid.is_empty())
+            .filter(|pm| seen_oa_orcids.insert(pm.orcid.to_ascii_uppercase()))
+            .take(2)
+            .map(|pm| {
+                let aff = (!pm.affiliation.is_empty())
+                    .then(|| pm.affiliation.clone())
+                    .or_else(|| affiliation.map(String::from));
+                (pm.orcid.clone(), aff)
+            })
+            .collect();
+        for (orcid, aff_hint) in missing_orcids {
+            if let Ok(found) =
+                openalex::fetch_authors_by_orcid(&orcid, aff_hint.as_deref(), openalex_email).await
+            {
+                if let Some(primary) = found.into_iter().next() {
+                    if seen_oa_ids.insert(primary.candidate.openalex_id.clone()) {
+                        oa_list.push(primary);
+                    }
+                }
+            }
+        }
+    }
 
     if pm_list.is_empty() && oa_list.is_empty() {
         if want_pubmed && want_openalex {

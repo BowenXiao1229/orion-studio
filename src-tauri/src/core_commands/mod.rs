@@ -1,5 +1,6 @@
 pub mod dashboard;
 pub mod expenses;
+pub mod gdrive;
 pub mod ideas;
 pub mod lab;
 pub mod scholars;

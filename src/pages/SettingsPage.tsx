@@ -67,6 +67,7 @@ import {
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
 import { CustomApiConfigPanel } from "../components/CustomApiConfigPanel";
+import { GoogleDriveSyncPanel } from "../components/settings/GoogleDriveSyncPanel";
 import {
   ActivePill,
   AnimatedNumber,
@@ -370,8 +371,8 @@ export default function SettingsPage(_props: PageProps) {
       toast.success(
         next.autoStart
           ? tr(
-              "已开启开机自启：登录 Windows 时将自动启动 Orion Studio",
-              "Launch at startup enabled: Orion Studio will start on Windows sign-in",
+              "已开启开机自启：登录系统时将自动启动 Orion Studio",
+              "Launch at startup enabled: Orion Studio will start on system sign-in",
             )
           : tr("已关闭开机自启", "Launch at startup disabled"),
       );
@@ -495,10 +496,13 @@ export default function SettingsPage(_props: PageProps) {
     if (dir) setZoteroDir(dir);
   };
 
+  const isMacPlatform =
+    typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+
   const handlePickCodexBinary = async () => {
     const file = await pickFile({
       defaultPath: codexPath || undefined,
-      filters: [{ name: "Codex Executable", extensions: ["exe", "cmd"] }],
+      filters: isMacPlatform ? undefined : [{ name: "Codex Executable", extensions: ["exe", "cmd"] }],
     });
     if (file) setCodexPath(file);
   };
@@ -506,7 +510,9 @@ export default function SettingsPage(_props: PageProps) {
   const handlePickAgyBinary = async () => {
     const file = await pickFile({
       defaultPath: agyPath || undefined,
-      filters: [{ name: "Antigravity CLI Executable", extensions: ["exe", "cmd", "bat"] }],
+      filters: isMacPlatform
+        ? undefined
+        : [{ name: "Antigravity CLI Executable", extensions: ["exe", "cmd", "bat"] }],
     });
     if (file) setAgyPath(file);
   };
@@ -1799,8 +1805,8 @@ export default function SettingsPage(_props: PageProps) {
                       <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span>
                         {tr(
-                          "未检测到本机 agy 可执行文件。请先安装 Google Antigravity CLI（默认路径 %USERPROFILE%\\.gemini\\bin\\agy.exe），或在下方手动指定路径；也可切换到「自定义 API」使用 Google Gemini AI Studio API Key。",
-                          "Antigravity CLI (agy) was not detected. Install Google Antigravity CLI (default: %USERPROFILE%\\.gemini\\bin\\agy.exe), pick its path below, or switch to Custom API to use a Google Gemini API key.",
+                          "未检测到本机 agy 可执行文件。请先安装 Google Antigravity CLI（默认路径 ~/.gemini/bin/agy 或 PATH），或在下方手动指定路径；也可切换到「自定义 API」使用 Google Gemini AI Studio API Key。",
+                          "Antigravity CLI (agy) was not detected. Install Google Antigravity CLI (default: ~/.gemini/bin/agy or PATH), pick its path below, or switch to Custom API to use a Google Gemini API key.",
                         )}
                       </span>
                     </div>
@@ -1870,8 +1876,8 @@ export default function SettingsPage(_props: PageProps) {
                     style={{ color: "var(--text-secondary)" }}
                   >
                     {tr(
-                      "Antigravity CLI (agy) 路径（留空则自动检测 PATH 与 %USERPROFILE%\\.gemini\\bin\\agy.exe）",
-                      "Antigravity CLI (agy) Path (leave blank to auto-detect PATH & %USERPROFILE%\\.gemini\\bin\\agy.exe)",
+                      "Antigravity CLI (agy) 路径（留空则自动检测 PATH 与 ~/.gemini/bin/agy）",
+                      "Antigravity CLI (agy) Path (leave blank to auto-detect PATH & ~/.gemini/bin/agy)",
                     )}
                   </label>
                   <div className="flex gap-2">
@@ -1998,8 +2004,8 @@ export default function SettingsPage(_props: PageProps) {
                 </div>
                 <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                   {tr(
-                    "登录 Windows 系统时自动启动 Orion Studio（默认关闭）",
-                    "Automatically start Orion Studio when you sign in to Windows (off by default)",
+                    "登录系统时自动启动 Orion Studio（支持 Windows / macOS，默认关闭）",
+                    "Automatically start Orion Studio on system sign-in (Windows / macOS, off by default)",
                   )}
                 </p>
               </div>
@@ -2186,7 +2192,11 @@ export default function SettingsPage(_props: PageProps) {
                 type="text"
                 value={zoteroDir}
                 onChange={(e) => setZoteroDir(e.target.value)}
-                placeholder={tr("例如 C:\\Users\\YourName\\Zotero", "e.g., C:\\Users\\YourName\\Zotero")}
+                placeholder={
+                  isMacPlatform
+                    ? tr("例如 /Users/YourName/Zotero", "e.g., /Users/YourName/Zotero")
+                    : tr("例如 C:\\Users\\YourName\\Zotero", "e.g., C:\\Users\\YourName\\Zotero")
+                }
                 className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
               />
               <button
@@ -2448,6 +2458,9 @@ export default function SettingsPage(_props: PageProps) {
             </button>
           </div>
         </section>
+
+        {/* 7. Google Drive Cross-Platform Cloud Sync */}
+        <GoogleDriveSyncPanel onSynced={() => void loadAll()} />
       </div>
     </div>
   );

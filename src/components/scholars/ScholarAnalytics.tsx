@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef } from "react";
 import * as echarts from "echarts";
-import { motion } from "motion/react";
 import { Filter, Sparkles, X } from "lucide-react";
 import type { ResearchTopic, Scholar, ScholarPaper } from "../../types/orion";
 import { useI18n } from "../I18nContext";
-import { AnimatedNumber, ORION_SPRING_PILL } from "../Motion";
+import { ActivePill, AnimatedNumber } from "../Motion";
 import { getChartThemePalette } from "../SharedUi";
 import {
   extractMonthKey,
@@ -587,9 +586,8 @@ export function ScholarAnalytics({
                 }`}
               >
                 {active && (
-                  <motion.span
-                    layoutId="scholar-analytics-window"
-                    transition={ORION_SPRING_PILL}
+                  <ActivePill
+                    layoutId="analytics-time-pill"
                     className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
                   />
                 )}
@@ -631,25 +629,39 @@ export function ScholarAnalytics({
         <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
           <button
             type="button"
+            data-ripple="true"
             onClick={() => onRelevantOnlyChange(false)}
-            className={`rounded-md px-2.5 py-1 transition-colors ${
+            className={`relative rounded-md px-2.5 py-1 transition-colors ${
               !relevantOnly
-                ? "bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)]"
+                ? "font-medium text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {tr("全部", "All")}
+            {!relevantOnly && (
+              <ActivePill
+                layoutId="analytics-rel-pill"
+                className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
+              />
+            )}
+            <span className="relative z-10">{tr("全部", "All")}</span>
           </button>
           <button
             type="button"
+            data-ripple="true"
             onClick={() => onRelevantOnlyChange(true)}
-            className={`rounded-md px-2.5 py-1 transition-colors ${
+            className={`relative rounded-md px-2.5 py-1 transition-colors ${
               relevantOnly
-                ? "bg-orange-500/15 font-medium text-[var(--amber,#f97316)]"
+                ? "font-medium text-[var(--amber,#f97316)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {tr("触及我的课题", "Topic Hits")}
+            {relevantOnly && (
+              <ActivePill
+                layoutId="analytics-rel-pill"
+                className="pointer-events-none absolute inset-0 rounded-md bg-orange-500/15"
+              />
+            )}
+            <span className="relative z-10">{tr("触及我的课题", "Topic Hits")}</span>
           </button>
         </div>
 

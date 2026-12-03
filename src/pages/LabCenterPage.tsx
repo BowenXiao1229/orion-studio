@@ -48,6 +48,7 @@ import {
 import { LabNotebookView } from "../components/lab/LabNotebookView";
 import { LabCodexModal } from "../components/lab/LabCodexModal";
 import { LabDailyLogView } from "../components/lab/LabDailyLogView";
+import { LabExportModal } from "../components/lab/LabExportModal";
 import {
   ActivePill,
   AnimatedNumber,
@@ -229,6 +230,8 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
   const [newCategory, setNewCategory] = useState<LabCategory>("wet");
   const [rightMode, setRightMode] = useState<LabRightMode>("preview");
   const [codexOpen, setCodexOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportPresetDate, setExportPresetDate] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -583,6 +586,18 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            data-ripple=""
+            onClick={() => {
+              setExportPresetDate(null);
+              setExportOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {tr("导出实验记录", "Export Records")}
+          </button>
+          <button
+            type="button"
             onClick={() => window.dispatchEvent(new Event("orion:open-research-lines"))}
             className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
           >
@@ -620,6 +635,10 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
             onOpenSop={handleOpenSopFromDaily}
             onJumpTimeline={() => onNavigate("timeline")}
             onLogsMutated={() => void loadLogsForSop(selectedSopId)}
+            onOpenExport={(presetDate) => {
+              setExportPresetDate(presetDate ?? null);
+              setExportOpen(true);
+            }}
             showToast={showToast}
           />
         ) : (
@@ -1268,6 +1287,13 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
         open={codexOpen}
         sop={activeSop}
         onClose={() => setCodexOpen(false)}
+      />
+
+      <LabExportModal
+        open={exportOpen}
+        initialDate={exportPresetDate}
+        onClose={() => setExportOpen(false)}
+        onToast={showToast}
       />
     </div>
   );

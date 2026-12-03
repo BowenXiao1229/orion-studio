@@ -10,9 +10,12 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Download,
   Edit3,
   ExternalLink,
   FlaskConical,
+  Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Play,
   Plus,
@@ -21,9 +24,10 @@ import {
   Sparkles,
   Square,
   Trash2,
+  X,
+  ZoomIn,
 } from "lucide-react";
 import type {
-  LabDailyNote,
   LabLog,
   LabLogStatus,
   LabLogStepCheck,
@@ -35,10 +39,9 @@ import type {
 import {
   codexCancel,
   codexQuickPrompt,
+  convertAssetUrl,
   isTauriRuntime,
   labDailyNoteDelete,
-  labDailyNoteList,
-  labDailyNoteUpsert,
   labLogDelete,
   labLogList,
   labLogUpsert,
@@ -47,6 +50,17 @@ import {
   listenCodexEvent,
   topicList,
 } from "../../lib/tauri";
+import {
+  labDailyNoteListV2,
+  labDailyNoteUpsertV2,
+  labNoteDeleteOrphanImage,
+  labNoteSaveImage,
+  MAX_LAB_IMAGE_FILE_BYTES,
+  pickLabImageFiles,
+  readBlobAsDataUri,
+  type LabDailyNoteWithImages,
+  type LabNoteImage,
+} from "../../lib/labApi";
 import { AiModelSelector } from "../AiModelSelector";
 import { useI18n } from "../I18nContext";
 import { renderMarkdownHtml } from "../scholars/useOrionTheme";
@@ -60,6 +74,7 @@ import {
   RevealBox,
   StaggerItem,
 } from "../Motion";
+import { ImageLightbox } from "./ImageLightbox";
 import { LabMentionTextarea, RichMentionText } from "./LabMentionTextarea";
 import { formatSopGroupName } from "./SopEditorView";
 
@@ -71,6 +86,7 @@ interface LabDailyLogViewProps {
   onOpenSop: (sopId: string) => void;
   onJumpTimeline: () => void;
   onLogsMutated?: () => void;
+  onOpenExport?: (presetDate?: string) => void;
   showToast: (msg: string) => void;
 }
 
@@ -176,6 +192,7 @@ export function LabDailyLogView({
   onOpenSop,
   onJumpTimeline,
   onLogsMutated,
+  onOpenExport,
   showToast,
 }: LabDailyLogViewProps) {
   const { isEn, tr, fmtDate } = useI18n();
@@ -184,18 +201,27 @@ export function LabDailyLogView({
   const [selectedDate, setSelectedDate] = useState<string>(initialDate || todayIso());
   const [todayLogs, setTodayLogs] = useState<LabLog[]>([]);
   const [recentLogs, setRecentLogs] = useState<LabLog[]>([]);
-  const [dailyNotes, setDailyNotes] = useState<LabDailyNote[]>([]);
-  const [recentNotes, setRecentNotes] = useState<LabDailyNote[]>([]);
+  const [dailyNotes, setDailyNotes] = useState<LabDailyNoteWithImages[]>([]);
+  const [recentNotes, setRecentNotes] = useState<LabDailyNoteWithImages[]>([]);
   const [topics, setTopics] = useState<ResearchTopic[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteContent, setNoteContent] = useState("");
   const [noteMentions, setNoteMentions] = useState<LabMentionRef[]>([]);
+  const [noteImages, setNoteImages] = useState<LabNoteImage[]>([]);
+  const [uploadingImagesCount, setUploadingImagesCount] = useState(0);
   const [noteResearchLine, setNoteResearchLine] = useState("");
   const [noteMoodTag, setNoteMoodTag] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionUploadedPathsRef = useRef<Set<string>>(new Set());
+  const [lightbox, setLightbox] = useState<{
+    open: boolean;
+    images: LabNoteImage[];
+    initialIndex: number;
+  }>({ open: false, images: [], initialIndex: 0 });
 
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
   const [flashingLogId, setFlashingLogId] = useState<string | null>(null);
@@ -258,8 +284,8 @@ export function LabDailyLogView({
       const [logsForDay, allRecentLogs, notesForDay, allRecentNotes] = await Promise.all([
         labLogList({ date: targetDate }),
         labLogList().catch(() => [] as LabLog[]),
-        labDailyNoteList({ date: targetDate }),
-        labDailyNoteList({ limit: 40 }).catch(() => [] as LabDailyNote[]),
+        labDailyNoteListV2({ date: targetDate }),
+        labDailyNoteListV2({ limit: 40 }).catch(() => [] as LabDailyNoteWithImages[]),
       ]);
       setTodayLogs(logsForDay);
       setRecentLogs(allRecentLogs.slice(0, 30));
@@ -442,21 +468,186 @@ export function LabDailyLogView({
       .slice(0, 16);
   }, [sops, sopFilter, isEn]);
 
+  const cleanupUnsavedSessionImages = useCallback(() => {
+    const paths = Array.from(sessionUploadedPathsRef.current);
+    sessionUploadedPathsRef.current.clear();
+    if (!isTauriRuntime() || paths.length === 0) return;
+    for (const p of paths) {
+      void labNoteDeleteOrphanImage(p).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupUnsavedSessionImages();
+    };
+  }, [cleanupUnsavedSessionImages]);
+
+  function deriveInitialImageCaption(fileName?: string): string | null {
+    if (!fileName) return null;
+    const base = fileName.replace(/\.[^.]+$/, "").trim();
+    if (!base) return null;
+    const lower = base.toLowerCase();
+    // Skip generic clipboard screenshot names so captions stay clean
+    if (
+      lower === "image" ||
+      lower === "blob" ||
+      lower === "pasted-image" ||
+      lower === "clipboard" ||
+      /^image[-_\s]?\d*$/.test(lower)
+    ) {
+      return null;
+    }
+    return base.slice(0, 80);
+  }
+
+  async function handleAttachImageFiles(files: File[]) {
+    if (!files || files.length === 0) return;
+    if (!isTauriRuntime()) {
+      showToast(tr("图片粘贴仅在桌面端支持", "Image attachment requires the desktop app"));
+      return;
+    }
+
+    const validFiles: File[] = [];
+    for (const f of files) {
+      const isImg = f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name);
+      if (!isImg) continue;
+      if (f.size > MAX_LAB_IMAGE_FILE_BYTES) {
+        showToast(
+          tr("图片「{name}」超过 15MB 限制", 'Image "{name}" exceeds the 15MB limit', {
+            name: f.name || "image",
+          }),
+        );
+        continue;
+      }
+      validFiles.push(f);
+    }
+    if (validFiles.length === 0) return;
+
+    setUploadingImagesCount((c) => c + validFiles.length);
+    let savedCount = 0;
+    try {
+      for (const file of validFiles) {
+        try {
+          const dataUri = await readBlobAsDataUri(file);
+          const saved = await labNoteSaveImage({
+            dataUri,
+            caption: deriveInitialImageCaption(file.name),
+          });
+          sessionUploadedPathsRef.current.add(saved.path);
+          setNoteImages((prev) => [...prev, saved]);
+          savedCount += 1;
+        } catch (err) {
+          showToast(
+            tr("保存图片失败：{err}", "Failed to save image: {err}", {
+              err: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        } finally {
+          setUploadingImagesCount((c) => Math.max(0, c - 1));
+        }
+      }
+      if (savedCount > 0) {
+        showToast(
+          savedCount === 1
+            ? tr("已粘贴 1 张图片", "Attached 1 image")
+            : tr("已粘贴 {n} 张图片", "Attached {n} images", { n: savedCount }),
+        );
+      }
+    } catch {
+      setUploadingImagesCount(0);
+    }
+  }
+
+  async function handlePickImages() {
+    if (isTauriRuntime()) {
+      try {
+        const pickedPaths = await pickLabImageFiles(tr("图片文件", "Image Files"));
+        if (pickedPaths.length === 0) return;
+        setUploadingImagesCount((c) => c + pickedPaths.length);
+        let savedCount = 0;
+        for (const srcPath of pickedPaths) {
+          try {
+            const filename = srcPath.split(/[\\/]/).pop() ?? "";
+            const saved = await labNoteSaveImage({
+              sourcePath: srcPath,
+              caption: deriveInitialImageCaption(filename),
+            });
+            sessionUploadedPathsRef.current.add(saved.path);
+            setNoteImages((prev) => [...prev, saved]);
+            savedCount += 1;
+          } catch (err) {
+            showToast(
+              tr("添加图片失败：{err}", "Failed to attach image: {err}", {
+                err: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          } finally {
+            setUploadingImagesCount((c) => Math.max(0, c - 1));
+          }
+        }
+        if (savedCount > 0) {
+          showToast(
+            savedCount === 1
+              ? tr("已添加 1 张图片", "Added 1 image")
+              : tr("已添加 {n} 张图片", "Added {n} images", { n: savedCount }),
+          );
+        }
+      } catch (err) {
+        showToast(
+          tr("选择图片失败：{err}", "Failed to pick images: {err}", {
+            err: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      return;
+    }
+    imageInputRef.current?.click();
+  }
+
+  function handleRemoveComposerImage(img: LabNoteImage) {
+    setNoteImages((prev) => prev.filter((item) => item.id !== img.id));
+    if (sessionUploadedPathsRef.current.has(img.path)) {
+      sessionUploadedPathsRef.current.delete(img.path);
+      if (isTauriRuntime()) {
+        void labNoteDeleteOrphanImage(img.path).catch(() => {});
+      }
+    }
+  }
+
+  function handleUpdateComposerImageCaption(imgId: string, nextCaption: string) {
+    setNoteImages((prev) =>
+      prev.map((item) =>
+        item.id === imgId ? { ...item, caption: nextCaption || null } : item,
+      ),
+    );
+  }
+
+  function handleOpenLightbox(images: LabNoteImage[], initialIndex = 0) {
+    if (images.length === 0) return;
+    setLightbox({ open: true, images, initialIndex });
+  }
+
   async function handleSaveNote() {
-    if (!noteContent.trim() || savingNote) return;
+    if ((!noteContent.trim() && noteImages.length === 0) || savingNote || uploadingImagesCount > 0) {
+      return;
+    }
     setSavingNote(true);
     try {
-      await labDailyNoteUpsert({
+      await labDailyNoteUpsertV2({
         id: editingNoteId,
         date: selectedDate,
         content: noteContent.trim(),
         mentions: noteMentions,
+        images: noteImages,
         researchLine: noteResearchLine.trim(),
         moodTag: noteMoodTag,
       });
+      sessionUploadedPathsRef.current.clear();
       setEditingNoteId(null);
       setNoteContent("");
       setNoteMentions([]);
+      setNoteImages([]);
       setNoteMoodTag("");
       await loadDateData(selectedDate);
       onLogsMutated?.();
@@ -472,23 +663,32 @@ export function LabDailyLogView({
     }
   }
 
-  function handleStartEditNote(note: LabDailyNote) {
+  function handleStartEditNote(note: LabDailyNoteWithImages) {
+    cleanupUnsavedSessionImages();
     setEditingNoteId(note.id);
     setNoteContent(note.content);
     setNoteMentions(note.mentions);
+    setNoteImages(note.images ?? []);
     setNoteResearchLine(note.researchLine);
     setNoteMoodTag(note.moodTag);
     composerRef.current?.focus();
     composerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
+  function handleCancelEditNote() {
+    cleanupUnsavedSessionImages();
+    setEditingNoteId(null);
+    setNoteContent("");
+    setNoteMentions([]);
+    setNoteImages([]);
+    setNoteMoodTag("");
+  }
+
   async function handleDeleteNote(id: string) {
     try {
       await labDailyNoteDelete(id);
       if (editingNoteId === id) {
-        setEditingNoteId(null);
-        setNoteContent("");
-        setNoteMentions([]);
+        handleCancelEditNote();
       }
       await loadDateData(selectedDate);
       showToast(tr("已删除随手记", "Note deleted"));
@@ -775,7 +975,13 @@ export function LabDailyLogView({
     const notesSummary = dailyNotes
       .map(
         (n) =>
-          `- [${formatTimeHm(n.createdAt)}]${n.moodTag ? ` [${formatMoodTag(n.moodTag, isEn)}]` : ""}${n.researchLine ? ` (${n.researchLine})` : ""} ${n.content}`,
+          `- [${formatTimeHm(n.createdAt)}]${n.moodTag ? ` [${formatMoodTag(n.moodTag, isEn)}]` : ""}${n.researchLine ? ` (${n.researchLine})` : ""} ${n.content}${
+            n.images.length > 0
+              ? isEn
+                ? ` [${n.images.length} image(s) attached]`
+                : ` [附图 ${n.images.length} 张]`
+              : ""
+          }`,
       )
       .join("\n");
 
@@ -835,10 +1041,11 @@ ${notesSummary || "无"}`;
   async function handleSaveSummaryAsNote() {
     if (!aiOutput.trim()) return;
     try {
-      await labDailyNoteUpsert({
+      await labDailyNoteUpsertV2({
         date: selectedDate,
         content: aiOutput.trim(),
         mentions: todayLogs.map((l) => ({ kind: "log", id: l.id, title: l.title })),
+        images: [],
         researchLine: noteResearchLine,
         moodTag: "日报小结",
       });
@@ -857,6 +1064,19 @@ ${notesSummary || "无"}`;
 
   return (
     <div className="flex flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-6">
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (picked.length > 0) void handleAttachImageFiles(picked);
+        }}
+        className="hidden"
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
@@ -961,6 +1181,20 @@ ${notesSummary || "无"}`;
               </div>
             </>
           )}
+          {onOpenExport && (
+            <>
+              <div className="h-3 w-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                onClick={() => onOpenExport(selectedDate)}
+                title={tr("导出全部或选定范围的实验记录", "Export all or filtered lab records")}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                <Download className="h-3 w-3" />
+                {tr("导出记录", "Export")}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1032,10 +1266,65 @@ ${notesSummary || "无"}`;
               rows={3}
               onSubmitShortcut={() => void handleSaveNote()}
               onClickMention={handleClickMention}
+              onPasteImages={(files) => void handleAttachImageFiles(files)}
+              onDropImages={(files) => void handleAttachImageFiles(files)}
             />
 
+            {(noteImages.length > 0 || uploadingImagesCount > 0) && (
+              <div className="mt-2.5 flex flex-wrap items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2">
+                {noteImages.map((img, idx) => (
+                  <div
+                    key={img.id}
+                    className="group/thumb flex w-28 flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xs transition-colors hover:border-[var(--accent)]/60"
+                  >
+                    <div className="relative h-20 w-full overflow-hidden bg-black/10">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenLightbox(noteImages, idx)}
+                        title={tr("点击查看大图", "Click to view full size")}
+                        className="block h-full w-full cursor-zoom-in"
+                      >
+                        <img
+                          src={convertAssetUrl(img.path)}
+                          alt={img.caption?.trim() || `#${idx + 1}`}
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover/thumb:scale-105"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveComposerImage(img)}
+                        title={tr("移除图片", "Remove image")}
+                        aria-label={tr("移除图片", "Remove image")}
+                        className="absolute top-1 right-1 rounded-full bg-black/65 p-0.5 text-white opacity-90 transition-all hover:bg-red-500 hover:opacity-100"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={img.caption ?? ""}
+                      onChange={(e) => handleUpdateComposerImageCaption(img.id, e.target.value)}
+                      placeholder={tr("图片备注...", "Caption...")}
+                      maxLength={80}
+                      className="h-6 w-full border-t border-[var(--border-subtle)] bg-transparent px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:bg-[var(--bg-canvas)]"
+                    />
+                  </div>
+                ))}
+
+                {Array.from({ length: uploadingImagesCount }).map((_, i) => (
+                  <div
+                    key={`uploading-${i}`}
+                    className="flex h-[104px] w-28 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--accent)]/50 bg-[var(--accent-soft)]/30 text-[10px] text-[var(--accent)]"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>{tr("保存中...", "Saving...")}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleInsertAtTrigger}
@@ -1044,8 +1333,22 @@ ${notesSummary || "无"}`;
                   <AtSign className="h-3 w-3" />
                   {tr("引用实验 / SOP", "Link Experiment / SOP")}
                 </button>
+                <button
+                  type="button"
+                  disabled={savingNote}
+                  onClick={() => void handlePickImages()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                >
+                  <ImagePlus className="h-3 w-3" />
+                  {tr("添加图片", "Add Image")}
+                  {noteImages.length > 0 && (
+                    <span className="ml-0.5 rounded bg-[var(--accent-soft)] px-1 text-[10px] font-semibold tabular-nums text-[var(--accent)]">
+                      {noteImages.length}
+                    </span>
+                  )}
+                </button>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  {tr("Ctrl+Enter 保存", "Ctrl+Enter to save")}
+                  {tr("Ctrl+V 粘贴图片 · Ctrl+Enter 保存", "Ctrl+V paste image · Ctrl+Enter save")}
                 </span>
               </div>
 
@@ -1053,12 +1356,7 @@ ${notesSummary || "无"}`;
                 {editingNoteId && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingNoteId(null);
-                      setNoteContent("");
-                      setNoteMentions([]);
-                      setNoteMoodTag("");
-                    }}
+                    onClick={handleCancelEditNote}
                     className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   >
                     {tr("取消", "Cancel")}
@@ -1067,7 +1365,11 @@ ${notesSummary || "无"}`;
                 <button
                   type="button"
                   data-ripple=""
-                  disabled={!noteContent.trim() || savingNote}
+                  disabled={
+                    (!noteContent.trim() && noteImages.length === 0) ||
+                    savingNote ||
+                    uploadingImagesCount > 0
+                  }
                   onClick={() => void handleSaveNote()}
                   className="orion-btn-primary h-7.5 rounded-lg px-3.5 text-xs font-semibold disabled:opacity-45"
                 >
@@ -1108,6 +1410,12 @@ ${notesSummary || "无"}`;
                               {note.researchLine}
                             </span>
                           )}
+                          {note.images.length > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
+                              <ImageIcon className="h-2.5 w-2.5" />
+                              {note.images.length}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                           <button
@@ -1130,11 +1438,55 @@ ${notesSummary || "无"}`;
                           </button>
                         </div>
                       </div>
-                      <RichMentionText
-                        content={note.content}
-                        mentions={note.mentions}
-                        onClickMention={handleClickMention}
-                      />
+                      {(note.content.trim().length > 0 || note.mentions.length > 0) && (
+                        <RichMentionText
+                          content={note.content}
+                          mentions={note.mentions}
+                          onClickMention={handleClickMention}
+                        />
+                      )}
+                      {note.images.length > 0 && (
+                        <div
+                          className={
+                            note.images.length === 1
+                              ? "mt-2 flex flex-wrap gap-2"
+                              : "mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4"
+                          }
+                        >
+                          {note.images.map((img, imgIdx) => (
+                            <button
+                              key={img.id || `${img.path}-${imgIdx}`}
+                              type="button"
+                              onClick={() => handleOpenLightbox(note.images, imgIdx)}
+                              title={img.caption?.trim() || tr("点击放大查看", "Click to inspect")}
+                              className={`group/img relative overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-all hover:border-[var(--accent)]/65 ${
+                                note.images.length === 1
+                                  ? "max-h-56 max-w-sm"
+                                  : "h-28 w-full"
+                              }`}
+                            >
+                              <img
+                                src={convertAssetUrl(img.path)}
+                                alt={img.caption?.trim() || `#${imgIdx + 1}`}
+                                loading="lazy"
+                                className={
+                                  note.images.length === 1
+                                    ? "max-h-56 w-auto max-w-full object-contain transition-transform duration-200 group-hover/img:scale-[1.02]"
+                                    : "h-full w-full object-cover transition-transform duration-200 group-hover/img:scale-105"
+                                }
+                              />
+                              <div className="pointer-events-none absolute top-1.5 right-1.5 rounded-md bg-black/55 p-1 text-white opacity-0 transition-opacity group-hover/img:opacity-100">
+                                <ZoomIn className="h-3 w-3" />
+                              </div>
+                              {img.caption?.trim() && (
+                                <div className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 via-black/45 to-transparent px-2 pt-3 pb-1 text-[10px] text-white/95">
+                                  {img.caption.trim()}
+                                </div>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </StaggerItem>
                 ))}
@@ -1745,6 +2097,13 @@ ${notesSummary || "无"}`;
           </section>
         </div>
       </div>
+
+      <ImageLightbox
+        open={lightbox.open}
+        images={lightbox.images}
+        initialIndex={lightbox.initialIndex}
+        onClose={() => setLightbox((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

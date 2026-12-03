@@ -11,7 +11,10 @@ pub mod custom_api;
 pub mod db;
 pub mod expense_media;
 pub mod expense_pdf;
+pub mod gdrive_sync;
 pub mod journal_metrics;
+pub mod lab_export;
+pub mod lab_media;
 pub mod lab_seed_sops;
 pub mod oa_pdf;
 pub mod openalex;
@@ -96,7 +99,7 @@ pub fn run() {
             core_commands::timeline::timeline_list,
             core_commands::timeline::timeline_upsert,
             core_commands::timeline::timeline_delete,
-            // Lab SOPs, Experiment Logs & Daily Notes (11)
+            // Lab SOPs, Experiment Logs, Daily Notes, Images & Export (17)
             core_commands::lab::lab_sop_list,
             core_commands::lab::lab_sop_upsert,
             core_commands::lab::lab_sop_delete,
@@ -108,6 +111,21 @@ pub fn run() {
             core_commands::lab::lab_daily_note_list,
             core_commands::lab::lab_daily_note_upsert,
             core_commands::lab::lab_daily_note_delete,
+            core_commands::lab::lab_note_save_image,
+            core_commands::lab::lab_note_delete_orphan_image,
+            lab_export::lab_export_summary,
+            lab_export::lab_export_all_records,
+            lab_export::lab_export_preview_html,
+            lab_export::lab_export_open_path,
+            // Google Drive Cross-Platform Cloud Sync (8)
+            core_commands::gdrive::gdrive_get_status,
+            core_commands::gdrive::gdrive_save_credentials,
+            core_commands::gdrive::gdrive_connect,
+            core_commands::gdrive::gdrive_cancel_connect,
+            core_commands::gdrive::gdrive_disconnect,
+            core_commands::gdrive::gdrive_sync_now,
+            core_commands::gdrive::gdrive_list_backups,
+            core_commands::gdrive::gdrive_open_drive_folder,
             // Accounting / Expense Tracking (10)
             core_commands::expenses::expense_list,
             core_commands::expenses::expense_upsert,
@@ -170,6 +188,10 @@ pub fn run() {
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             tray::cleanup_tray(app_handle);
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            tray::restore_main_window(app_handle);
         }
     });
 }

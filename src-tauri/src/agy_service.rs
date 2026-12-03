@@ -173,6 +173,25 @@ pub fn resolve_agy_binary_path_with(
         return found.to_string_lossy().into_owned();
     }
 
+    // 3b. macOS/Unix standard GUI-app paths (Finder/Dock launches often omit Homebrew from PATH)
+    #[cfg(not(windows))]
+    {
+        for candidate in [
+            PathBuf::from("/opt/homebrew/bin/agy"),
+            PathBuf::from("/usr/local/bin/agy"),
+        ] {
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        if let Some(home) = home_dir {
+            let local_bin = home.join(".local").join("bin").join("agy");
+            if local_bin.is_file() {
+                return local_bin.to_string_lossy().into_owned();
+            }
+        }
+    }
+
     // 4. Fallback
     if !is_default_alias {
         trimmed.to_string()
@@ -988,7 +1007,19 @@ impl Drop for ActiveRunGuard {
             let _ = cmd.spawn();
         }
         #[cfg(not(windows))]
-        let _ = self.child_pid;
+        if let Some(p) = self.child_pid {
+            let pid_str = p.to_string();
+            let _ = std::process::Command::new("pkill")
+                .args(["-TERM", "-P", &pid_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
     }
 }
 
@@ -1004,7 +1035,23 @@ async fn kill_process_tree(pid: Option<u32>) {
         let _ = cmd.status().await;
     }
     #[cfg(not(windows))]
-    let _ = pid;
+    if let Some(p) = pid {
+        let pid_str = p.to_string();
+        let _ = Command::new("pkill")
+            .args(["-TERM", "-P", &pid_str])
+            .kill_on_drop(true)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .kill_on_drop(true)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
 }
 
 async fn run_hidden_capture_split(
@@ -1204,7 +1251,33 @@ pub fn launch_agy_login(configured_path: Option<&str>) -> Result<String> {
         )
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let escaped_sh = binary_path.replace('\'', "'\\''");
+        let shell_line = format!(
+            "echo '=== Orion Studio -> Google Antigravity Login ==='; '{}' acp --login",
+            escaped_sh
+        );
+        let escaped_apple = shell_line.replace('\\', "\\\\").replace('"', "\\\"");
+        let apple_script = format!(
+            "tell application \"Terminal\"\nactivate\ndo script \"{escaped_apple}\"\nend tell"
+        );
+        if std::process::Command::new("osascript")
+            .args(["-e", &apple_script])
+            .spawn()
+            .is_ok()
+        {
+            return Ok(
+                "已在 macOS 终端启动官方 `agy acp --login` 登录流程，请在浏览器完成 Google 登录并点击「刷新诊断」。"
+                    .to_string(),
+            );
+        }
+        Ok(format!(
+            "请在终端手动运行 `{binary_path} acp --login` 完成官方 Google 登录，然后返回点击「刷新诊断」。"
+        ))
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         Ok(format!(
             "请在终端手动运行 `{binary_path} acp --login` 完成官方 Google 登录，然后返回点击「刷新诊断」。"

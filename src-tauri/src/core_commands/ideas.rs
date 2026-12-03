@@ -215,7 +215,10 @@ pub fn idea_update_inner(conn: &Connection, id: &str, payload: IdeaPatch) -> Res
 }
 
 pub fn idea_delete_inner(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM ideas WHERE id = ?1", params![id])?;
+    let deleted = conn.execute("DELETE FROM ideas WHERE id = ?1", params![id])?;
+    if deleted > 0 {
+        db::record_sync_tombstone(conn, "ideas", id);
+    }
     Ok(())
 }
 

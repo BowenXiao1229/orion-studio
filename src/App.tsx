@@ -8,6 +8,7 @@ import {
   topicList,
   zoteroGetStatus,
 } from "./lib/tauri";
+import { runStartupGoogleDriveAutoSync } from "./lib/gdrive";
 import { ThemeProvider } from "./components/ThemeContext";
 import { ToastProvider } from "./components/ToastContext";
 import { Layout } from "./components/Layout";
@@ -93,6 +94,7 @@ function OrionAppShell() {
     refreshPendingWrites();
     refreshResearchLineCount();
     refreshProfileAndAi(true);
+    void runStartupGoogleDriveAutoSync();
 
     const onZoteroChanged = () => refreshPendingWrites();
     const onSettingsChanged = () => refreshProfileAndAi(false);

@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{anyhow, Result};
 
 pub const AUTOSTART_VALUE_NAME: &str = "Orion Studio";
+pub const MACOS_LAUNCH_AGENT_LABEL: &str = "com.orionstudio.app";
 
 #[cfg(windows)]
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -10,6 +11,53 @@ const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const STARTUP_APPROVED_RUN_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+fn escape_xml_text(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Builds a standard macOS `LaunchAgents` plist (`~/Library/LaunchAgents/com.orionstudio.app.plist`).
+pub fn build_macos_launch_agent_plist(exe_path: &Path) -> Result<String> {
+    let raw = exe_path.to_string_lossy();
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return Err(anyhow!("Executable path for macOS LaunchAgent cannot be empty"));
+    }
+    let escaped_exe = escape_xml_text(clean);
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{MACOS_LAUNCH_AGENT_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{escaped_exe}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+</dict>
+</plist>
+"#
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_plist_path() -> Result<std::path::PathBuf> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| anyhow!("无法获取 macOS 用户主目录以配置开机自启"))?;
+    Ok(home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")))
+}
 
 /// Formats an executable path into a safely quoted Windows `Run` registry command string.
 /// Strips the extended verbatim `\\?\` prefix when present and wraps the path in double quotes so
@@ -97,7 +145,16 @@ impl AutoStartBackend for SystemAutoStart {
             }
             Ok(true)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let plist_path = macos_launch_agent_plist_path()?;
+            match std::fs::metadata(&plist_path) {
+                Ok(meta) => Ok(meta.is_file() && meta.len() > 0),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(anyhow!("无法读取 macOS LaunchAgent 配置: {e}")),
+            }
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             Ok(false)
         }
@@ -137,10 +194,34 @@ impl AutoStartBackend for SystemAutoStart {
                 Ok(())
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let plist_path = macos_launch_agent_plist_path()?;
+            if enabled {
+                let exe_path = std::env::current_exe()
+                    .map_err(|e| anyhow!("无法获取当前可执行文件路径: {e}"))?;
+                let plist_content = build_macos_launch_agent_plist(&exe_path)?;
+                if let Some(parent) = plist_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| anyhow!("无法创建 LaunchAgents 目录: {e}"))?;
+                }
+                std::fs::write(&plist_path, plist_content.as_bytes())
+                    .map_err(|e| anyhow!("写入 macOS 开机自启 LaunchAgent 失败: {e}"))?;
+                Ok(())
+            } else {
+                match std::fs::remove_file(&plist_path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(anyhow!("移除 macOS 开机自启 LaunchAgent 失败: {e}")),
+                }
+            }
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             if enabled {
-                Err(anyhow!("Launch at startup is only supported on Windows in this build"))
+                Err(anyhow!(
+                    "Launch at startup is currently supported on Windows and macOS"
+                ))
             } else {
                 Ok(())
             }
@@ -251,5 +332,22 @@ mod tests {
         backend.set_enabled(false).unwrap();
         backend.set_enabled(false).unwrap();
         assert!(!backend.is_enabled().unwrap());
+    }
+
+    #[test]
+    fn test_build_macos_launch_agent_plist() {
+        let plist = build_macos_launch_agent_plist(Path::new(
+            "/Applications/Orion Studio.app/Contents/MacOS/Orion Studio",
+        ))
+        .unwrap();
+        assert!(plist.contains("<string>com.orionstudio.app</string>"));
+        assert!(plist.contains(
+            "<string>/Applications/Orion Studio.app/Contents/MacOS/Orion Studio</string>"
+        ));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+
+        let escaped = build_macos_launch_agent_plist(Path::new("/tmp/A&B<App>/Orion")).unwrap();
+        assert!(escaped.contains("/tmp/A&amp;B&lt;App&gt;/Orion"));
+        assert!(build_macos_launch_agent_plist(Path::new("   ")).is_err());
     }
 }

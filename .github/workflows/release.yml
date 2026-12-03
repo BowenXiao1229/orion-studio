@@ -1,0 +1,124 @@
+name: Release Orion Studio
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (leave blank to use v<version> from tauri.conf.json)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and ensure GitHub Release exists
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            {
+              echo "## Orion Studio ${TAG}"
+              echo ""
+              echo "### Installers"
+              echo "- **Windows (x64)**: \`Orion Studio_${VERSION}_x64-setup.exe\` (NSIS installer, per-machine & per-user modes, embedded WebView2 bootstrapper)"
+              echo "- **macOS (Apple Silicon / M1–M4)**: \`Orion Studio_${VERSION}_aarch64.dmg\` (minimum macOS 11.0)"
+              echo ""
+              echo "### Installation Notes"
+              echo "- **Windows SmartScreen**: This open-source build is not commercially code-signed. If SmartScreen appears, click **More info → Run anyway**."
+              echo "- **macOS Gatekeeper**: Because this open-source build is not notarized with an Apple Developer certificate, after dragging **Orion Studio.app** to \`/Applications\`, run:"
+              echo '  ```bash'
+              echo '  xattr -cr "/Applications/Orion Studio.app"'
+              echo '  ```'
+              echo "  or open **System Settings → Privacy & Security → Open Anyway**."
+            } > release-notes.md
+            gh release create "${TAG}" \
+              --title "Orion Studio ${TAG}" \
+              --notes-file release-notes.md \
+              --target "${GITHUB_SHA}"
+          fi
+
+  build-release:
+    needs: prepare-release
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - platform: macos-latest
+            rust_target: aarch64-apple-darwin
+            tauri_args: --target aarch64-apple-darwin --bundles dmg
+          - platform: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            tauri_args: --bundles nsis
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check frontend
+        run: npx tsc --noEmit
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Build Tauri bundle and upload to GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseName: 'Orion Studio ${{ needs.prepare-release.outputs.tag }}'
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.tauri_args }}

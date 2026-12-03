@@ -896,7 +896,7 @@ ${logsSummary}`;
             type="button"
             data-ripple="true"
             onClick={() => onNavigate("scholars")}
-            className="orion-card orion-card-hover flex h-full w-full flex-col items-start p-4 text-left"
+            className="orion-card orion-card-interactive flex h-full w-full flex-col items-start p-4 text-left"
           >
             <div className="flex w-full items-center justify-between">
               <span
@@ -927,7 +927,7 @@ ${logsSummary}`;
                 (overview?.unreadPaperCount ?? 0) > 0 ? { scholarsUnreadOnly: true } : undefined,
               )
             }
-            className="orion-card orion-card-hover flex h-full w-full flex-col items-start p-4 text-left"
+            className="orion-card orion-card-interactive flex h-full w-full flex-col items-start p-4 text-left"
           >
             <div className="flex w-full items-center justify-between">
               <span
@@ -953,7 +953,7 @@ ${logsSummary}`;
             type="button"
             data-ripple="true"
             onClick={() => onNavigate("ideas")}
-            className="orion-card orion-card-hover flex h-full w-full flex-col items-start p-4 text-left"
+            className="orion-card orion-card-interactive flex h-full w-full flex-col items-start p-4 text-left"
           >
             <div className="flex w-full items-center justify-between">
               <span
@@ -987,7 +987,7 @@ ${logsSummary}`;
             type="button"
             data-ripple="true"
             onClick={() => onNavigate("timeline")}
-            className="orion-card orion-card-hover flex h-full w-full flex-col items-start p-4 text-left"
+            className="orion-card orion-card-interactive flex h-full w-full flex-col items-start p-4 text-left"
             style={{
               borderColor:
                 nearestDays !== null && nearestDays <= 14
@@ -1038,7 +1038,7 @@ ${logsSummary}`;
             type="button"
             data-ripple="true"
             onClick={() => onNavigate("lab")}
-            className="orion-card orion-card-hover flex h-full w-full flex-col items-start p-4 text-left"
+            className="orion-card orion-card-interactive flex h-full w-full flex-col items-start p-4 text-left"
           >
             <div className="flex w-full items-center justify-between gap-2">
               <div className="flex items-baseline gap-1.5">
@@ -1307,11 +1307,27 @@ ${logsSummary}`;
                           size="xs"
                           className="min-w-[68px] justify-center tabular-nums"
                         >
-                          {d < 0
-                            ? tr("逾期 {n} 天", "{n}d overdue", { n: Math.abs(d) })
-                            : d === 0
-                              ? tr("就是今天", "Today")
-                              : tr("剩 {n} 天", "{n}d left", { n: d })}
+                          {d < 0 ? (
+                            isEn ? (
+                              <>
+                                <AnimatedNumber value={Math.abs(d)} />d overdue
+                              </>
+                            ) : (
+                              <>
+                                逾期 <AnimatedNumber value={Math.abs(d)} /> 天
+                              </>
+                            )
+                          ) : d === 0 ? (
+                            tr("就是今天", "Today")
+                          ) : isEn ? (
+                            <>
+                              <AnimatedNumber value={d} />d left
+                            </>
+                          ) : (
+                            <>
+                              剩 <AnimatedNumber value={d} /> 天
+                            </>
+                          )}
                         </Badge>
                       </div>
                     </button>
