@@ -15,6 +15,7 @@ import {
   Keyboard,
   Languages,
   Lightbulb,
+  Loader2,
   Minus,
   Moon,
   PanelLeftClose,
@@ -30,18 +31,28 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import type { AiProviderStatus, GithubUpdateInfo, NavTab } from "../types/orion";
+import type {
+  AiProviderStatus,
+  GithubUpdateInfo,
+  NavTab,
+  UpdateProgressEvent,
+} from "../types/orion";
 import {
+  appCancelUpdate,
   appCheckGithubUpdate,
+  appStartUpdate,
   isTauriRuntime,
+  listenAppUpdateProgress,
   openExternalUrl,
+  openPath,
   settingsUpdate,
 } from "../lib/tauri";
 import { useTheme } from "./ThemeContext";
 import { useI18n } from "./I18nContext";
 import { useToast } from "./ToastContext";
+import { AppUpdateModal } from "./AppUpdateModal";
 import { OrionLogo } from "./OrionLogo";
-import { Badge, cn } from "./SharedUi";
+import { Badge, cn, getErrorMessage } from "./SharedUi";
 import {
   AnimatePresence,
   AnimatedNumber,
@@ -164,12 +175,15 @@ export function Layout({
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.6.1");
+  const [appVersion, setAppVersion] = useState("1.6.2");
   const isMac =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
   const [updateInfo, setUpdateInfo] = useState<GithubUpdateInfo | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateMinimized, setUpdateMinimized] = useState(false);
 
   const dragGuardRef = useRef(false);
   const persistTimerRef = useRef<number | null>(null);
@@ -217,7 +231,123 @@ export function Layout({
     };
   }, []);
 
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void listenAppUpdateProgress((ev) => {
+      if (disposed) return;
+      if (ev.phase === "cancelled") {
+        setUpdateModalOpen(false);
+        setUpdateMinimized(false);
+        setUpdateProgress(null);
+        toast.info(tr("已取消更新下载", "Update download cancelled"));
+        return;
+      }
+
+      setUpdateProgress(ev);
+      if (
+        ev.phase === "verifying" ||
+        ev.phase === "installing" ||
+        ev.phase === "restarting" ||
+        ev.phase === "error" ||
+        ev.phase === "manual_required"
+      ) {
+        setOpenMenu(null);
+        setUpdateMinimized(false);
+        setUpdateModalOpen(true);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [toast, tr]);
+
+  const isUpdating = Boolean(
+    updateProgress &&
+      (updateProgress.phase === "downloading" ||
+        updateProgress.phase === "verifying" ||
+        updateProgress.phase === "installing" ||
+        updateProgress.phase === "restarting"),
+  );
+
+  const handleStartDirectUpdate = useCallback(() => {
+    if (!updateInfo) return;
+    setOpenMenu(null);
+    if (!updateInfo.canDirectInstall) {
+      void openExternalUrl(updateInfo.releaseUrl || updateInfo.downloadUrl);
+      return;
+    }
+
+    setUpdateProgress({
+      phase: "downloading",
+      currentVersion: updateInfo.currentVersion || appVersion,
+      targetVersion: updateInfo.latestVersion,
+      assetName: updateInfo.assetName,
+      downloadedBytes: 0,
+      totalBytes: updateInfo.assetSize,
+      percent: 0,
+      speedBytesPerSec: 0,
+      message: tr("正在连接 GitHub Release 下载源…", "Connecting to GitHub Release…"),
+      localPath: null,
+    });
+    setUpdateMinimized(false);
+    setUpdateModalOpen(true);
+
+    void appStartUpdate({
+      targetVersion: updateInfo.latestVersion,
+      downloadUrl: updateInfo.downloadUrl,
+      assetName: updateInfo.assetName,
+      expectedSize: updateInfo.assetSize,
+      expectedSha256: updateInfo.assetSha256 ?? null,
+    }).catch((err) => {
+      const msg = getErrorMessage(err);
+      setUpdateProgress((prev) => ({
+        phase: "error",
+        currentVersion: prev?.currentVersion || updateInfo.currentVersion || appVersion,
+        targetVersion: prev?.targetVersion || updateInfo.latestVersion,
+        assetName: prev?.assetName || updateInfo.assetName,
+        downloadedBytes: prev?.downloadedBytes ?? 0,
+        totalBytes: prev?.totalBytes ?? updateInfo.assetSize,
+        percent: prev?.percent ?? 0,
+        speedBytesPerSec: 0,
+        message: msg,
+        localPath: prev?.localPath ?? null,
+      }));
+      setUpdateMinimized(false);
+      setUpdateModalOpen(true);
+    });
+  }, [appVersion, tr, updateInfo]);
+
+  const handleCancelDirectUpdate = useCallback(() => {
+    void appCancelUpdate()
+      .then((hadActive) => {
+        if (!hadActive) {
+          setUpdateModalOpen(false);
+          setUpdateMinimized(false);
+          setUpdateProgress(null);
+        }
+      })
+      .catch(() => {
+        setUpdateModalOpen(false);
+        setUpdateMinimized(false);
+        setUpdateProgress(null);
+      });
+  }, []);
+
   const handleManualCheckUpdate = useCallback(async () => {
+    if (isUpdating) {
+      setOpenMenu(null);
+      setUpdateMinimized(false);
+      setUpdateModalOpen(true);
+      return;
+    }
     if (!isTauriRuntime() || checkingUpdate) return;
     setCheckingUpdate(true);
     try {
@@ -594,9 +724,11 @@ export function Layout({
                       className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")}
                       style={{ color: updateInfo?.hasUpdate ? "var(--accent)" : undefined }}
                     />
-                    {checkingUpdate
-                      ? tr("正在检查更新…", "Checking for Updates…")
-                      : tr("检查更新", "Check for Updates")}
+                    {isUpdating
+                      ? tr("查看更新进度…", "View Update Progress…")
+                      : checkingUpdate
+                        ? tr("正在检查更新…", "Checking for Updates…")
+                        : tr("检查更新", "Check for Updates")}
                   </span>
                   {updateInfo?.hasUpdate && !checkingUpdate && (
                     <Badge variant="accent" size="xs" className="font-mono">
@@ -815,7 +947,46 @@ export function Layout({
           {/* GitHub Update Status-Bar Button & Details Popover */}
           <div ref={updateMenuRef} className="relative flex h-full items-center">
             <AnimatePresence>
-              {updateInfo?.hasUpdate &&
+              {updateMinimized && updateProgress?.phase === "downloading" ? (
+                <motion.button
+                  key="update-downloading-pill"
+                  type="button"
+                  data-no-ripple="true"
+                  initial={{ opacity: 0, scale: 0.92, y: -2 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={SPRING_SNAPPY}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setUpdateMinimized(false);
+                    setUpdateModalOpen(true);
+                  }}
+                  title={tr("点击展开更新进度", "Click to expand update progress")}
+                  className="relative mr-2 inline-flex h-[22px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border px-2 text-[10.5px] font-medium transition-colors hover:brightness-110"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    borderColor: "var(--accent-border)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <span
+                    className="pointer-events-none absolute inset-y-0 left-0 opacity-25 transition-[width] duration-150"
+                    style={{
+                      width: `${Math.max(4, Math.min(100, Math.round(updateProgress.percent)))}%`,
+                      backgroundColor: "var(--accent)",
+                    }}
+                  />
+                  <Loader2 className="relative z-10 h-3 w-3 shrink-0 animate-spin" />
+                  <span className="relative z-10 tabular-nums whitespace-nowrap">
+                    {updateProgress.totalBytes > 0
+                      ? tr("更新中 {pct}%", "Updating {pct}%", {
+                          pct: Math.round(updateProgress.percent),
+                        })
+                      : tr("正在下载更新…", "Updating…")}
+                  </span>
+                </motion.button>
+              ) : (
+                updateInfo?.hasUpdate &&
                 dismissedUpdateVersion !== updateInfo.latestVersion && (
                   <motion.button
                     key={updateInfo.latestVersion}
@@ -825,7 +996,15 @@ export function Layout({
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.9 }}
                     transition={SPRING_SNAPPY}
-                    onClick={() => setOpenMenu((m) => (m === "update" ? null : "update"))}
+                    onClick={() => {
+                      if (isUpdating) {
+                        setOpenMenu(null);
+                        setUpdateMinimized(false);
+                        setUpdateModalOpen(true);
+                      } else {
+                        setOpenMenu((m) => (m === "update" ? null : "update"));
+                      }
+                    }}
                     title={tr(
                       "发现新版本 v{version}，点击查看更新详情",
                       "New version v{version} available — click for details",
@@ -846,7 +1025,8 @@ export function Layout({
                       })}
                     </span>
                   </motion.button>
-                )}
+                )
+              )}
             </AnimatePresence>
 
             <MotionPopover
@@ -923,21 +1103,40 @@ export function Layout({
                       )}
                   </div>
 
+                  {!updateInfo.canDirectInstall && (
+                    <div
+                      className="mt-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                      style={{
+                        backgroundColor: "var(--amber-soft)",
+                        borderColor: "var(--amber-border)",
+                        color: "var(--amber)",
+                      }}
+                    >
+                      {tr(
+                        "当前平台安装包正在构建或尚未上传，可点击下方按钮前往 Release 页面查看。",
+                        "Installer for this platform is not attached yet — visit the Release page to check.",
+                      )}
+                    </div>
+                  )}
+
                   <div className="mt-3 flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        void openExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl);
-                      }}
+                      onClick={handleStartDirectUpdate}
                       className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-opacity hover:opacity-90"
                       style={{
                         backgroundColor: "var(--accent)",
                         color: "#ffffff",
                       }}
                     >
-                      <Download className="h-3.5 w-3.5 shrink-0" />
-                      {tr("下载安装包", "Download Installer")}
+                      {updateInfo.canDirectInstall ? (
+                        <Download className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      {updateInfo.canDirectInstall
+                        ? tr("立即更新", "Update Now")
+                        : tr("前往下载页", "Open Release Page")}
                     </button>
                     <button
                       type="button"
@@ -1373,6 +1572,34 @@ export function Layout({
           {children}
         </main>
       </div>
+
+      <AppUpdateModal
+        open={updateModalOpen}
+        progress={updateProgress}
+        updateInfo={updateInfo}
+        appVersion={appVersion}
+        onMinimize={() => {
+          setUpdateMinimized(true);
+          setUpdateModalOpen(false);
+        }}
+        onCancel={handleCancelDirectUpdate}
+        onRetry={handleStartDirectUpdate}
+        onFallbackBrowserDownload={() => {
+          setUpdateModalOpen(false);
+          setUpdateMinimized(false);
+          if (updateInfo) {
+            void openExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl);
+          }
+        }}
+        onRevealLocalFile={(path) => {
+          void openPath(path, true);
+        }}
+        onClose={() => {
+          setUpdateModalOpen(false);
+          setUpdateMinimized(false);
+          setUpdateProgress(null);
+        }}
+      />
     </div>
   );
 }

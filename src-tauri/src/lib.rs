@@ -63,6 +63,8 @@ pub fn run() {
             tray::app_quit,
             tray::tray_set_language,
             update_check::app_check_github_update,
+            update_check::app_start_update,
+            update_check::app_cancel_update,
             // Dashboard & Settings (6)
             core_commands::dashboard::dashboard_get_overview,
             core_commands::settings::settings_get_all,

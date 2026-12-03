@@ -81,6 +81,7 @@ import type {
   ScholarPaper,
   ScholarPaperFilter,
   ScholarSearchCandidate,
+  StartUpdateInput,
   TimelineEvent,
   TimelineEventInput,
   TimelineEventType,
@@ -88,6 +89,7 @@ import type {
   TranslateAbstractInput,
   TranslateAbstractResponse,
   UpdateAnnotationInput,
+  UpdateProgressEvent,
   ZoteroAnnotation,
   ZoteroCollection,
   ZoteroFlushResult,
@@ -245,6 +247,15 @@ export async function listenOrionNavigate(
   return listen<string>("orion:navigate", (event) => handler(event.payload));
 }
 
+export async function listenAppUpdateProgress(
+  handler: (payload: UpdateProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<UpdateProgressEvent>("orion:update-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
 // ============================================================
 // Desktop App & Tray
 // ============================================================
@@ -268,6 +279,14 @@ export function appCheckGithubUpdate(force?: boolean): Promise<GithubUpdateInfo>
   return assertTauri<GithubUpdateInfo>("app_check_github_update", {
     force: force ?? false,
   });
+}
+
+export function appStartUpdate(input: StartUpdateInput): Promise<void> {
+  return assertTauri<void>("app_start_update", { input });
+}
+
+export function appCancelUpdate(): Promise<boolean> {
+  return assertTauri<boolean>("app_cancel_update");
 }
 
 // ============================================================

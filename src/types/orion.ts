@@ -345,6 +345,40 @@ export interface GithubUpdateInfo {
   releaseUrl: string;
   downloadUrl: string;
   publishedAt: string;
+  assetName: string;
+  assetSize: number;
+  assetSha256?: string | null;
+  canDirectInstall: boolean;
+}
+
+export type AppUpdatePhase =
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "restarting"
+  | "manual_required"
+  | "cancelled"
+  | "error";
+
+export interface StartUpdateInput {
+  targetVersion: string;
+  downloadUrl: string;
+  assetName: string;
+  expectedSize: number;
+  expectedSha256?: string | null;
+}
+
+export interface UpdateProgressEvent {
+  phase: AppUpdatePhase;
+  currentVersion: string;
+  targetVersion: string;
+  assetName: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBytesPerSec: number;
+  message: string;
+  localPath?: string | null;
 }
 
 export interface AppSettings {

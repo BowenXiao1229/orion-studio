@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ============================================================
-   Orion Studio v1.6.1 Design Tokens — Vesper Dark + Light + Contrast
+   Orion Studio v1.6.2 Design Tokens — Vesper Dark + Light + Contrast
    ============================================================ */
 :root,
 :root[data-theme="dark"] {
@@ -945,6 +945,50 @@
   animation: orion-highlight-flash 1.5s var(--ease-out-expo);
 }
 
+@keyframes orion-progress-sweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.orion-progress-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.orion-progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 100%
+  );
+  will-change: transform;
+  animation: orion-progress-sweep 1.35s var(--ease-out-expo) infinite;
+}
+
+@keyframes orion-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.orion-progress-indeterminate {
+  width: 35%;
+  will-change: transform;
+  animation: orion-progress-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* Respect OS / User Reduced Motion Preference */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -974,7 +1018,9 @@
   }
 
   .orion-ripple-layer,
-  .orion-pulse-ring {
+  .orion-pulse-ring,
+  .orion-progress-shimmer::after,
+  .orion-progress-indeterminate {
     display: none !important;
   }
 }
