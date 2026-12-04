@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.4-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
+[![Release](https://img.shields.io/badge/release-v1.6.5-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -20,7 +20,13 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.6.4`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste & full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, in-app direct download & auto-restart updates, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.6.5`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste & full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned category-navigated **Settings**, hardened stack/UTF-8 crash protection, in-app direct download & auto-restart updates, and native Windows + macOS Apple Silicon builds.
+
+### What's New in `v1.6.5`
+
+- **Fixed Windows `0xc00000fd` stack overflow crash in AI Scholar Search**: Removed the blocking 4-way avatar join from `scholar_ai_search` (relying on lazy background avatar resolution), heap-boxed heavy async Tauri commands and AI/avatar futures via `Box::pin`, heap-allocated the 64 KB update verifier buffer, and increased the Windows MSVC main-thread stack reserve to 4 MB.
+- **Fixed 4 UTF-8 / string-slicing panic bugs & added root React `ErrorBoundary`**: Hardened `pubmed::extract_orcid` (safe for Chinese/multi-byte queries), `openalex::extract_arxiv_id`, `lab_export::format_time_hm`, and `db::parse_codex_config_model` with unit tests, and wrapped the root React tree in a theme-aware bilingual `ErrorBoundary`.
+- **Redesigned Settings UX**: Added a 6-category one-click navigation rail (+ **All** view & Dashboard deep-linking), unified card, button, input, and toggle aesthetics via `SettingsPrimitives`, and simplified verbose bilingual descriptions across Settings and embedded configuration panels.
 
 ---
 
@@ -88,16 +94,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.6.4)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4):
+Download the latest installers from [GitHub Releases (v1.6.5)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5):
 
 ### Windows (`x64`)
 
-- Installer: `Orion Studio_1.6.4_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion Studio_1.6.5_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion Studio_1.6.4_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion Studio_1.6.5_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned open-source build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

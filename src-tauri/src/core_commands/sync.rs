@@ -37,11 +37,14 @@ pub async fn sync_now(
     state: State<'_, AppState>,
     mode: Option<String>,
 ) -> Result<FolderSyncResult, String> {
-    let parsed_mode = SyncMode::parse(mode.as_deref().unwrap_or("smart_merge"))
-        .map_err(|e| e.to_string())?;
-    folder_sync::sync_now(&app, &state, parsed_mode)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let parsed_mode = SyncMode::parse(mode.as_deref().unwrap_or("smart_merge"))
+            .map_err(|e| e.to_string())?;
+        folder_sync::sync_now(&app, &state, parsed_mode)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -100,18 +103,24 @@ pub async fn sync_webdav_verify(
     config: WebDavConfigInput,
     save_on_success: Option<bool>,
 ) -> Result<WebDavVerifyResult, String> {
-    webdav_sync::webdav_verify_inner(&state, config, save_on_success.unwrap_or(true))
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        webdav_sync::webdav_verify_inner(&state, config, save_on_success.unwrap_or(true))
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn sync_webdav_inspect_remote(
     state: State<'_, AppState>,
 ) -> Result<WebDavRemotePackageInfo, String> {
-    webdav_sync::webdav_inspect_remote_inner(&state)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        webdav_sync::webdav_inspect_remote_inner(&state)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -120,11 +129,14 @@ pub async fn sync_webdav_sync_now(
     state: State<'_, AppState>,
     mode: Option<String>,
 ) -> Result<WebDavSyncResult, String> {
-    let parsed_mode = SyncMode::parse(mode.as_deref().unwrap_or("smart_merge"))
-        .map_err(|e| e.to_string())?;
-    webdav_sync::sync_webdav_now(&app, &state, parsed_mode)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let parsed_mode = SyncMode::parse(mode.as_deref().unwrap_or("smart_merge"))
+            .map_err(|e| e.to_string())?;
+        webdav_sync::sync_webdav_now(&app, &state, parsed_mode)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]

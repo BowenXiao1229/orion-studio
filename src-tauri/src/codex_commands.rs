@@ -443,9 +443,12 @@ pub fn agy_launch_login(
 
 #[tauri::command]
 pub async fn ai_get_status(state: State<'_, AppState>) -> Result<AiProviderStatus, String> {
-    ai_provider::get_unified_ai_status(&state)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        ai_provider::get_unified_ai_status(&state)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -455,14 +458,17 @@ pub async fn ai_list_models(
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<AiModelsResponse, String> {
-    ai_provider::list_models_for_provider(
-        &state,
-        provider.as_deref(),
-        base_url.as_deref(),
-        api_key.as_deref(),
-    )
+    Box::pin(async move {
+        ai_provider::list_models_for_provider(
+            &state,
+            provider.as_deref(),
+            base_url.as_deref(),
+            api_key.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())
+    })
     .await
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -475,46 +481,49 @@ pub async fn ai_test_custom_api(
     state: State<'_, AppState>,
     payload: Option<CustomApiTestInput>,
 ) -> Result<CustomApiTestResponse, String> {
-    let draft = payload.unwrap_or_default();
-    let (settings, saved_key) = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        let st = db::load_app_settings(&conn).map_err(|e| e.to_string())?;
-        let key = db::get_secret_setting(&conn, "custom_api_key").map_err(|e| e.to_string())?;
-        (st, key)
-    };
+    Box::pin(async move {
+        let draft = payload.unwrap_or_default();
+        let (settings, saved_key) = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            let st = db::load_app_settings(&conn).map_err(|e| e.to_string())?;
+            let key = db::get_secret_setting(&conn, "custom_api_key").map_err(|e| e.to_string())?;
+            (st, key)
+        };
 
-    let base_url = draft
-        .base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(settings.custom_api_base_url.as_str())
-        .to_string();
-    let effective_key = draft
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .or(saved_key);
-    let model = draft
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .or_else(|| {
-            let m = settings.custom_api_model.trim();
-            (!m.is_empty()).then(|| m.to_string())
-        });
+        let base_url = draft
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(settings.custom_api_base_url.as_str())
+            .to_string();
+        let effective_key = draft
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or(saved_key);
+        let model = draft
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                let m = settings.custom_api_model.trim();
+                (!m.is_empty()).then(|| m.to_string())
+            });
 
-    Ok(custom_api::test_custom_api_connection(
-        &base_url,
-        effective_key.as_deref(),
-        model.as_deref(),
-        &settings.custom_api_saved_models,
-    )
-    .await)
+        Ok(custom_api::test_custom_api_connection(
+            &base_url,
+            effective_key.as_deref(),
+            model.as_deref(),
+            &settings.custom_api_saved_models,
+        )
+        .await)
+    })
+    .await
 }
 
 // ============================================================
@@ -526,8 +535,11 @@ pub async fn academic_search_papers(
     state: State<'_, AppState>,
     payload: AcademicSearchInput,
 ) -> Result<AcademicSearchResponse, String> {
-    let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
-    Ok(academic_search::search_academic_papers(payload, &creds).await)
+    Box::pin(async move {
+        let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
+        Ok(academic_search::search_academic_papers(payload, &creds).await)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -536,10 +548,13 @@ pub async fn academic_lookup_mesh(
     term: String,
     limit: Option<u32>,
 ) -> Result<Vec<MeshTermEntry>, String> {
-    let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
-    academic_search::lookup_mesh_terms(&term, limit, &creds)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
+        academic_search::lookup_mesh_terms(&term, limit, &creds)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -548,10 +563,13 @@ pub async fn academic_get_paper_by_id(
     identifier: String,
     expected_title: Option<String>,
 ) -> Result<PaperLookupResult, String> {
-    let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
-    academic_search::get_paper_by_id(&identifier, expected_title.as_deref(), &creds)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
+        academic_search::get_paper_by_id(&identifier, expected_title.as_deref(), &creds)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -559,10 +577,13 @@ pub async fn academic_convert_ids(
     state: State<'_, AppState>,
     ids: Vec<String>,
 ) -> Result<Vec<ConvertedArticleId>, String> {
-    let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
-    academic_search::convert_article_ids(ids, &creds)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let creds = SearchApiCredentials::load(&state).map_err(|e| e.to_string())?;
+        academic_search::convert_article_ids(ids, &creds)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -570,14 +591,17 @@ pub async fn academic_resolve_oa_pdf(
     state: State<'_, AppState>,
     payload: ResolveOaPdfInput,
 ) -> Result<OaPdfResolveResult, String> {
-    let mailto = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        db::get_setting(&conn, "openalex_email")
-            .map_err(|e| e.to_string())?
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    Ok(oa_pdf::resolve_oa_pdf(&payload, mailto.as_deref()).await)
+    Box::pin(async move {
+        let mailto = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            db::get_setting(&conn, "openalex_email")
+                .map_err(|e| e.to_string())?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        Ok(oa_pdf::resolve_oa_pdf(&payload, mailto.as_deref()).await)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -585,17 +609,20 @@ pub async fn academic_download_oa_pdf(
     state: State<'_, AppState>,
     payload: DownloadOaPdfInput,
 ) -> Result<OaPdfDownloadResult, String> {
-    let mailto = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        db::get_setting(&conn, "openalex_email")
-            .map_err(|e| e.to_string())?
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    let default_dir = state.cache_dir.join("oa_pdfs");
-    oa_pdf::download_oa_pdf(&payload, &default_dir, mailto.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let mailto = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            db::get_setting(&conn, "openalex_email")
+                .map_err(|e| e.to_string())?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let default_dir = state.cache_dir.join("oa_pdfs");
+        oa_pdf::download_oa_pdf(&payload, &default_dir, mailto.as_deref())
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -603,16 +630,19 @@ pub async fn academic_export_citation(
     state: State<'_, AppState>,
     payload: CitationExportInput,
 ) -> Result<CitationExportResponse, String> {
-    let mailto = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        db::get_setting(&conn, "openalex_email")
-            .map_err(|e| e.to_string())?
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    citation_export::export_citation(&payload, mailto.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let mailto = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            db::get_setting(&conn, "openalex_email")
+                .map_err(|e| e.to_string())?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        citation_export::export_citation(&payload, mailto.as_deref())
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 // ============================================================
@@ -743,6 +773,14 @@ pub fn codex_reset_paper_session(
 pub async fn codex_send_paper_message(
     app: AppHandle,
     state: State<'_, AppState>,
+    payload: PaperChatInput,
+) -> Result<CodexRunHandle, String> {
+    Box::pin(codex_send_paper_message_inner(app, state.inner(), payload)).await
+}
+
+async fn codex_send_paper_message_inner(
+    app: AppHandle,
+    state: &AppState,
     payload: PaperChatInput,
 ) -> Result<CodexRunHandle, String> {
     let raw_image = payload
@@ -1196,9 +1234,12 @@ pub async fn scholar_run_codex_patrol(
     model: Option<String>,
     provider: Option<String>,
 ) -> Result<CodexRunHandle, String> {
-    patrol_engine::run_native_rag_patrol(
-        app, &state, days_back, use_mcp, topic_ids, model, provider,
-    )
+    Box::pin(async move {
+        patrol_engine::run_native_rag_patrol(
+            app, &state, days_back, use_mcp, topic_ids, model, provider,
+        )
+        .await
+    })
     .await
 }
 
@@ -1207,6 +1248,25 @@ pub async fn scholar_run_codex_patrol(
 pub async fn idea_ai_organize(
     app: AppHandle,
     state: State<'_, AppState>,
+    idea_id: String,
+    instruction: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+) -> Result<CodexRunHandle, String> {
+    Box::pin(idea_ai_organize_inner(
+        app,
+        state.inner(),
+        idea_id,
+        instruction,
+        model,
+        provider,
+    ))
+    .await
+}
+
+async fn idea_ai_organize_inner(
+    app: AppHandle,
+    state: &AppState,
     idea_id: String,
     instruction: Option<String>,
     model: Option<String>,
@@ -1407,6 +1467,14 @@ pub async fn codex_quick_prompt(
     state: State<'_, AppState>,
     payload: CodexQuickPromptInput,
 ) -> Result<CodexRunHandle, String> {
+    Box::pin(codex_quick_prompt_inner(app, state.inner(), payload)).await
+}
+
+async fn codex_quick_prompt_inner(
+    app: AppHandle,
+    state: &AppState,
+    payload: CodexQuickPromptInput,
+) -> Result<CodexRunHandle, String> {
     if payload.prompt.trim().is_empty() {
         return Err("Prompt 不能为空".to_string());
     }
@@ -1522,6 +1590,14 @@ pub async fn codex_quick_prompt(
 pub async fn scholar_translate_abstract(
     app: AppHandle,
     state: State<'_, AppState>,
+    payload: TranslateAbstractInput,
+) -> Result<TranslateAbstractResponse, String> {
+    Box::pin(scholar_translate_abstract_inner(app, state.inner(), payload)).await
+}
+
+pub(crate) async fn scholar_translate_abstract_inner(
+    app: AppHandle,
+    state: &AppState,
     payload: TranslateAbstractInput,
 ) -> Result<TranslateAbstractResponse, String> {
     let abstract_text = payload.abstract_text.trim();
@@ -1706,5 +1782,72 @@ mod tests {
         );
         assert!(img_msgs[3].content.contains("PDF 第 4 页鼠标框选区域图像"));
         assert!(img_msgs[3].content.contains("解释图2"));
+    }
+
+    #[test]
+    fn test_heavy_codex_command_future_sizes_are_small() {
+        fn size_of_2<A, B, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        fn size_of_3<A, B, C, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        fn size_of_7<A, B, C, D, E, G, H, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C, D, E, G, H) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        let translate_sz = size_of_3(
+            |a: AppHandle, s: State<'static, AppState>, p: TranslateAbstractInput| {
+                scholar_translate_abstract(a, s, p)
+            },
+        );
+        let patrol_sz = size_of_7(
+            |a: AppHandle,
+             s: State<'static, AppState>,
+             d: Option<u32>,
+             m: Option<bool>,
+             t: Option<Vec<String>>,
+             mo: Option<String>,
+             pr: Option<String>| scholar_run_codex_patrol(a, s, d, m, t, mo, pr),
+        );
+        let chat_sz = size_of_3(
+            |a: AppHandle, s: State<'static, AppState>, p: PaperChatInput| {
+                codex_send_paper_message(a, s, p)
+            },
+        );
+        let search_sz = size_of_2(
+            |s: State<'static, AppState>, p: AcademicSearchInput| academic_search_papers(s, p),
+        );
+
+        assert!(
+            translate_sz <= 2048,
+            "scholar_translate_abstract future size {translate_sz} bytes exceeds 2048"
+        );
+        assert!(
+            patrol_sz <= 2048,
+            "scholar_run_codex_patrol future size {patrol_sz} bytes exceeds 2048"
+        );
+        assert!(
+            chat_sz <= 2048,
+            "codex_send_paper_message future size {chat_sz} bytes exceeds 2048"
+        );
+        assert!(
+            search_sz <= 2048,
+            "academic_search_papers future size {search_sz} bytes exceeds 2048"
+        );
     }
 }

@@ -315,8 +315,7 @@ pub fn extract_orcid(input: &str) -> Option<String> {
         return None;
     }
     for start in 0..=bytes.len() - 19 {
-        let slice = &input[start..start + 19];
-        let b = slice.as_bytes();
+        let b = &bytes[start..start + 19];
         if b[4] == b'-'
             && b[9] == b'-'
             && b[14] == b'-'
@@ -326,9 +325,11 @@ pub fn extract_orcid(input: &str) -> Option<String> {
             && b[15..18].iter().all(|c| c.is_ascii_digit())
             && (b[18].is_ascii_digit() || b[18] == b'X' || b[18] == b'x')
         {
-            let upper = slice.to_ascii_uppercase();
-            if upper != "0000-0000-0000-0000" {
-                return Some(upper);
+            if let Ok(slice) = std::str::from_utf8(b) {
+                let upper = slice.to_ascii_uppercase();
+                if upper != "0000-0000-0000-0000" {
+                    return Some(upper);
+                }
             }
         }
     }
@@ -2402,14 +2403,14 @@ pub async fn fetch_scholar_works(
 
     let limit = max_results.clamp(1, 50);
     let (pm_res, epmc_res) = tokio::join!(
-        search_pubmed_papers(&pm_term, Some(from_date), limit, opts),
-        async {
+        Box::pin(search_pubmed_papers(&pm_term, Some(from_date), limit, opts)),
+        Box::pin(async {
             if epmc_query.is_empty() {
                 Ok((0, Vec::new()))
             } else {
                 search_europepmc_papers(&epmc_query, Some(from_date), limit, Some("P_PDATE_D desc"), opts).await
             }
-        }
+        })
     );
 
     let mut works = Vec::new();
@@ -2611,14 +2612,14 @@ pub async fn search_scholars_by_raw_query(
         .map(String::from);
 
     let (pm_res, epmc_res) = tokio::join!(
-        search_pubmed_papers(pm_term, None, 20, opts),
-        async {
+        Box::pin(search_pubmed_papers(pm_term, None, 20, opts)),
+        Box::pin(async {
             if let Some(ref q) = epmc_q {
                 search_europepmc_papers(q, None, 20, Some("CITED desc"), opts).await
             } else {
                 Ok((0, Vec::new()))
             }
-        }
+        })
     );
 
     let mut combined_works = Vec::new();
@@ -2832,6 +2833,23 @@ pub async fn search_unified_scholars(
     openalex_email: Option<&str>,
     opts: &PubMedOptions,
 ) -> Result<Vec<ScholarSearchCandidate>> {
+    Box::pin(search_unified_scholars_inner(
+        query,
+        sources,
+        affiliation,
+        openalex_email,
+        opts,
+    ))
+    .await
+}
+
+async fn search_unified_scholars_inner(
+    query: &str,
+    sources: Option<&[String]>,
+    affiliation: Option<&str>,
+    openalex_email: Option<&str>,
+    opts: &PubMedOptions,
+) -> Result<Vec<ScholarSearchCandidate>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -2908,20 +2926,20 @@ pub async fn search_unified_scholars(
     }
 
     let (pm_res, oa_res) = tokio::join!(
-        async {
+        Box::pin(async {
             if want_pubmed {
                 search_scholars(trimmed, affiliation, opts).await
             } else {
                 Ok(Vec::new())
             }
-        },
-        async {
+        }),
+        Box::pin(async {
             if want_openalex {
                 openalex::search_authors_enhanced(trimmed, affiliation, openalex_email).await
             } else {
                 Ok(Vec::new())
             }
-        }
+        })
     );
 
     let mut pm_err: Option<anyhow::Error> = None;
@@ -3582,5 +3600,38 @@ mod tests {
             Some("0000-0002-5000-1189"),
             pac_aff,
         ));
+    }
+
+    #[test]
+    fn test_extract_orcid_utf8_cjk_and_accented_safe() {
+        // Long CJK strings (>= 19 UTF-8 bytes) must never panic on non-char-boundary slicing
+        assert_eq!(extract_orcid("清华大学 人工智能 朱军"), None);
+        assert_eq!(extract_orcid("北京协和医院神经内科主任医师教授"), None);
+        // Accented Latin names >= 19 bytes
+        assert_eq!(
+            extract_orcid("José García-López Universidad Autónoma de Madrid"),
+            None
+        );
+        // Valid ORCID embedded after multi-byte CJK text
+        assert_eq!(
+            extract_orcid("清华大学朱军 ORCID: 0000-0002-7181-803x 人工智能"),
+            Some("0000-0002-7181-803X".to_string())
+        );
+        assert_eq!(
+            extract_orcid("https://orcid.org/0000-0002-5000-1189"),
+            Some("0000-0002-5000-1189".to_string())
+        );
+        assert_eq!(extract_orcid("0000-0000-0000-0000"), None);
+    }
+
+    #[test]
+    fn test_search_unified_scholars_future_size_is_small() {
+        let opts = PubMedOptions::new(None, None);
+        let fut = search_unified_scholars("Jun Zhu", None, None, None, &opts);
+        let size = std::mem::size_of_val(&fut);
+        assert!(
+            size <= 2048,
+            "search_unified_scholars future size {size} bytes exceeds 2048 bytes"
+        );
     }
 }

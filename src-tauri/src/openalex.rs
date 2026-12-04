@@ -2662,7 +2662,7 @@ pub fn extract_doi(input: &str) -> Option<String> {
 
 /// Detects an arXiv identifier in a URL or string (e.g. `2405.12345` or `2405.12345v2`).
 pub fn extract_arxiv_id(input: &str) -> Option<String> {
-    let lower = input.to_lowercase();
+    let lower = input.to_ascii_lowercase();
     for marker in ["arxiv.org/abs/", "arxiv.org/pdf/", "arxiv:"] {
         if let Some(pos) = lower.find(marker) {
             let start = pos + marker.len();
@@ -3384,5 +3384,24 @@ mod tests {
             ..valid_latin_no_orcid
         };
         assert!(!verify_openalex_profile_for_scholar(&wrong_cjk, &cjk_ctx, true));
+    }
+
+    #[test]
+    fn test_extract_arxiv_id_unicode_casefold_safe() {
+        // Characters whose Unicode `.to_lowercase()` changes UTF-8 byte length:
+        // 'İ' (U+0130, 2 bytes -> 3 bytes), 'ẞ' (U+1E9E, 3 bytes -> 2 bytes), 'K' (U+212A, 3 bytes -> 1 byte)
+        assert_eq!(
+            extract_arxiv_id("İ arXiv:2401.12345"),
+            Some("2401.12345".to_string())
+        );
+        assert_eq!(
+            extract_arxiv_id("ẞ https://ARXIV.ORG/abs/2405.98765v2"),
+            Some("2405.98765v2".to_string())
+        );
+        assert_eq!(
+            extract_arxiv_id("K https://arxiv.org/pdf/2311.00123.pdf"),
+            Some("2311.00123".to_string())
+        );
+        assert_eq!(extract_arxiv_id("İẞK no arxiv link here"), None);
     }
 }

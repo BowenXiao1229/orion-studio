@@ -872,15 +872,18 @@ pub async fn scholar_search_openalex_authors(
     state: State<'_, AppState>,
     query: String,
 ) -> Result<Vec<OpenAlexAuthorCandidate>, String> {
-    let email = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        db::get_setting(&conn, "openalex_email")
-            .map_err(|e| e.to_string())?
-            .filter(|s| !s.trim().is_empty())
-    };
-    openalex::search_authors(&query, email.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        let email = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            db::get_setting(&conn, "openalex_email")
+                .map_err(|e| e.to_string())?
+                .filter(|s| !s.trim().is_empty())
+        };
+        openalex::search_authors(&query, email.as_deref())
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -890,41 +893,53 @@ pub async fn scholar_search_authors(
     sources: Option<Vec<String>>,
     affiliation: Option<String>,
 ) -> Result<Vec<ScholarSearchCandidate>, String> {
-    let trimmed = query.trim().to_string();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
+    Box::pin(async move {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
 
-    let (email, ncbi_key) = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        let email = db::get_setting(&conn, "openalex_email")
-            .map_err(|e| e.to_string())?
-            .filter(|s| !s.trim().is_empty());
-        let ncbi = db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
-        (email, ncbi)
-    };
+        let (email, ncbi_key) = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            let email = db::get_setting(&conn, "openalex_email")
+                .map_err(|e| e.to_string())?
+                .filter(|s| !s.trim().is_empty());
+            let ncbi =
+                db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
+            (email, ncbi)
+        };
 
-    let aff_clean = affiliation
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
+        let aff_clean = affiliation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
 
-    pubmed::search_unified_scholars(
-        &trimmed,
-        sources.as_deref(),
-        aff_clean.as_deref(),
-        email.as_deref(),
-        &pm_opts,
-    )
+        pubmed::search_unified_scholars(
+            &trimmed,
+            sources.as_deref(),
+            aff_clean.as_deref(),
+            email.as_deref(),
+            &pm_opts,
+        )
+        .await
+        .map_err(|e| e.to_string())
+    })
     .await
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn scholar_sync_openalex(
     state: State<'_, AppState>,
+    scholar_ids: Option<Vec<String>>,
+    days_back: Option<u32>,
+) -> Result<PatrolRun, String> {
+    Box::pin(scholar_sync_openalex_inner(state.inner(), scholar_ids, days_back)).await
+}
+
+pub(crate) async fn scholar_sync_openalex_inner(
+    state: &AppState,
     scholar_ids: Option<Vec<String>>,
     days_back: Option<u32>,
 ) -> Result<PatrolRun, String> {
@@ -1290,35 +1305,41 @@ pub async fn scholar_capture_paper(
     state: State<'_, AppState>,
     payload: CapturePaperInput,
 ) -> Result<ScholarPaper, String> {
-    let (email, ncbi_key) = {
+    Box::pin(async move {
+        let (email, ncbi_key) = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            let mail = db::get_setting(&conn, "openalex_email")
+                .map_err(|e| e.to_string())?
+                .filter(|s| !s.trim().is_empty());
+            let ncbi =
+                db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
+            (mail, ncbi)
+        };
+        let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
+
+        let is_pubmed_ref = pubmed::extract_pmid(&payload.url_or_title).is_some()
+            || pubmed::extract_pmcid(&payload.url_or_title).is_some();
+
+        let lookup = if is_pubmed_ref {
+            match pubmed::lookup_paper_by_input(&payload.url_or_title, &pm_opts).await {
+                Some(rec) => Some(rec.into_work_record()),
+                None => {
+                    openalex::lookup_paper_by_input(&payload.url_or_title, email.as_deref()).await
+                }
+            }
+        } else {
+            match openalex::lookup_paper_by_input(&payload.url_or_title, email.as_deref()).await {
+                Some(rec) => Some(rec),
+                None => pubmed::lookup_paper_by_input(&payload.url_or_title, &pm_opts)
+                    .await
+                    .map(|rec| rec.into_work_record()),
+            }
+        };
+
         let conn = state.lock_db().map_err(|e| e.to_string())?;
-        let mail = db::get_setting(&conn, "openalex_email")
-            .map_err(|e| e.to_string())?
-            .filter(|s| !s.trim().is_empty());
-        let ncbi = db::get_secret_setting(&conn, "ncbi_api_key").map_err(|e| e.to_string())?;
-        (mail, ncbi)
-    };
-    let pm_opts = PubMedOptions::new(ncbi_key, email.clone());
-
-    let is_pubmed_ref = pubmed::extract_pmid(&payload.url_or_title).is_some()
-        || pubmed::extract_pmcid(&payload.url_or_title).is_some();
-
-    let lookup = if is_pubmed_ref {
-        match pubmed::lookup_paper_by_input(&payload.url_or_title, &pm_opts).await {
-            Some(rec) => Some(rec.into_work_record()),
-            None => openalex::lookup_paper_by_input(&payload.url_or_title, email.as_deref()).await,
-        }
-    } else {
-        match openalex::lookup_paper_by_input(&payload.url_or_title, email.as_deref()).await {
-            Some(rec) => Some(rec),
-            None => pubmed::lookup_paper_by_input(&payload.url_or_title, &pm_opts)
-                .await
-                .map(|rec| rec.into_work_record()),
-        }
-    };
-
-    let conn = state.lock_db().map_err(|e| e.to_string())?;
-    insert_captured_paper_inner(&conn, payload, lookup).map_err(|e| e.to_string())
+        insert_captured_paper_inner(&conn, payload, lookup).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1855,5 +1876,60 @@ mod tests {
         .unwrap();
         assert_eq!(rem_mixed.len(), 1);
         assert_eq!(rem_mixed[0].external_id, "W8000004");
+    }
+
+    #[test]
+    fn test_heavy_scholar_command_future_sizes_are_small() {
+        fn size_of_2<A, B, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        fn size_of_3<A, B, C, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        fn size_of_4<A, B, C, D, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C, D) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        let search_sz = size_of_4(
+            |s: State<'static, AppState>,
+             q: String,
+             srcs: Option<Vec<String>>,
+             aff: Option<String>| scholar_search_authors(s, q, srcs, aff),
+        );
+        let sync_sz = size_of_3(
+            |s: State<'static, AppState>, ids: Option<Vec<String>>, days: Option<u32>| {
+                scholar_sync_openalex(s, ids, days)
+            },
+        );
+        let capture_sz = size_of_2(
+            |s: State<'static, AppState>, p: CapturePaperInput| scholar_capture_paper(s, p),
+        );
+
+        assert!(
+            search_sz <= 2048,
+            "scholar_search_authors future size {search_sz} bytes exceeds 2048"
+        );
+        assert!(
+            sync_sz <= 2048,
+            "scholar_sync_openalex future size {sync_sz} bytes exceeds 2048"
+        );
+        assert!(
+            capture_sz <= 2048,
+            "scholar_capture_paper future size {capture_sz} bytes exceeds 2048"
+        );
     }
 }

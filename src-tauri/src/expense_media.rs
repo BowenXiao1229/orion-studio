@@ -1432,6 +1432,13 @@ pub async fn expense_fetch_product_meta(
     state: State<'_, AppState>,
     payload: ExpenseFetchMetaInput,
 ) -> Result<ExpenseProductMetaResult, String> {
+    Box::pin(expense_fetch_product_meta_inner(state.inner(), payload)).await
+}
+
+async fn expense_fetch_product_meta_inner(
+    state: &AppState,
+    payload: ExpenseFetchMetaInput,
+) -> Result<ExpenseProductMetaResult, String> {
     let parsed_url = match parse_http_url(&payload.url) {
         Ok(u) => u,
         Err(err) => {

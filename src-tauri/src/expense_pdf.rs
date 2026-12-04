@@ -1690,15 +1690,19 @@ pub async fn expense_export_pdf(
     state: State<'_, AppState>,
     payload: ExpensePdfExportInput,
 ) -> Result<ExpensePdfExportResult, String> {
-    let (expenses, summary) = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        let rows = expense_list_inner(&conn, payload.filter.as_ref()).map_err(|e| e.to_string())?;
-        let sum =
-            expense_get_summary_inner(&conn, payload.filter.as_ref()).map_err(|e| e.to_string())?;
-        (rows, sum)
-    };
+    Box::pin(async move {
+        let (expenses, summary) = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            let rows =
+                expense_list_inner(&conn, payload.filter.as_ref()).map_err(|e| e.to_string())?;
+            let sum = expense_get_summary_inner(&conn, payload.filter.as_ref())
+                .map_err(|e| e.to_string())?;
+            (rows, sum)
+        };
 
-    Ok(expense_export_pdf_inner(&expenses, &summary, &state.cache_dir, &payload).await)
+        Ok(expense_export_pdf_inner(&expenses, &summary, &state.cache_dir, &payload).await)
+    })
+    .await
 }
 
 #[cfg(test)]

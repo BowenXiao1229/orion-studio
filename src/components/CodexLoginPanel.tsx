@@ -32,6 +32,11 @@ import { Badge, cn, getErrorMessage } from "./SharedUi";
 import { MotionCollapse } from "./Motion";
 import { useToast } from "./ToastContext";
 import { useI18n } from "./I18nContext";
+import {
+  SETTINGS_INPUT_MONO_CLASS,
+  SettingsButton,
+  SettingsNotice,
+} from "./settings/SettingsPrimitives";
 
 export interface CodexLoginPanelProps {
   status: CodexStatus | null;
@@ -370,31 +375,27 @@ export function CodexLoginPanel({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
+          <SettingsButton
+            variant="ghost"
+            size="xs"
             disabled={checking || isLoggingIn}
             onClick={() => void handleRefreshStatus()}
             title={tr("重新检测 Codex CLI 与登录状态", "Re-check Codex CLI and sign-in status")}
-            className="orion-btn-ghost px-2 py-1 text-[11.5px]"
+            icon={<RefreshCw className={cn("h-3 w-3", checking && "animate-spin")} />}
           >
-            <RefreshCw className={cn("h-3 w-3", checking && "animate-spin")} />
-            {tr("刷新状态", "Refresh")}
-          </button>
+            {tr("刷新", "Refresh")}
+          </SettingsButton>
 
           {status?.binaryExists && status.authenticated && !isLoggingIn && (
-            <button
-              type="button"
-              disabled={loggingOut}
+            <SettingsButton
+              variant="danger"
+              size="xs"
+              loading={loggingOut}
               onClick={() => void handleLogout()}
-              className="orion-btn-danger px-2.5 py-1 text-[11.5px]"
+              icon={<LogOut className="h-3 w-3" />}
             >
-              {loggingOut ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <LogOut className="h-3 w-3" />
-              )}
               {tr("退出登录", "Sign Out")}
-            </button>
+            </SettingsButton>
           )}
         </div>
       </div>
@@ -409,7 +410,7 @@ export function CodexLoginPanel({
       {/* Missing Codex Binary Guidance */}
       <MotionCollapse open={Boolean(status && !status.binaryExists)}>
         <div
-          className="space-y-3 rounded-xl border p-3.5"
+          className="space-y-2.5 rounded-xl border p-3.5"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--amber-border)",
@@ -419,19 +420,19 @@ export function CodexLoginPanel({
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
               <div className="font-semibold">
-                {tr("未检测到本机 Codex CLI", "Local Codex CLI not found")}
+                {tr("未检测到 Codex CLI", "Codex CLI not found")}
               </div>
               <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                 {tr(
-                  "安装 Codex CLI（需 Node.js 18+）或切换为「自定义 API」。",
-                  "Install Codex CLI (requires Node.js 18+) or switch to Custom API.",
+                  "需 Node.js 18+，安装后刷新或改用自定义 API。",
+                  "Requires Node.js 18+. Install it or switch to Custom API.",
                 )}
               </p>
             </div>
           </div>
 
           <div
-            className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-[12px]"
+            className="flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 font-mono text-[12px]"
             style={{
               backgroundColor: "var(--bg-input)",
               borderColor: "var(--border-subtle)",
@@ -439,43 +440,40 @@ export function CodexLoginPanel({
             }}
           >
             <code className="truncate">{INSTALL_CMD}</code>
-            <button
-              type="button"
+            <SettingsButton
+              variant="secondary"
+              size="xs"
               onClick={() => void copyText(INSTALL_CMD, "install")}
-              className="orion-btn-secondary shrink-0 px-2 py-1 text-[11px]"
-            >
-              {copiedInstallCmd ? (
-                <>
+              icon={
+                copiedInstallCmd ? (
                   <Check className="h-3 w-3" style={{ color: "var(--emerald)" }} />
-                  {tr("已复制", "Copied")}
-                </>
-              ) : (
-                <>
+                ) : (
                   <Copy className="h-3 w-3" />
-                  {tr("复制命令", "Copy")}
-                </>
-              )}
-            </button>
+                )
+              }
+            >
+              {copiedInstallCmd ? tr("已复制", "Copied") : tr("复制", "Copy")}
+            </SettingsButton>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <SettingsButton
+              variant="secondary"
+              size="sm"
               onClick={() => void openExternalUrl("https://github.com/openai/codex")}
-              className="orion-btn-secondary px-2.5 py-1.5 text-[12px]"
+              icon={<ExternalLink className="h-3.5 w-3.5" />}
             >
-              <ExternalLink className="h-3.5 w-3.5" />
               {tr("安装文档", "Install Docs")}
-            </button>
+            </SettingsButton>
             {onSwitchToCustomApi && (
-              <button
-                type="button"
+              <SettingsButton
+                variant="primary"
+                size="sm"
                 onClick={onSwitchToCustomApi}
-                className="orion-btn-primary px-3 py-1.5 text-[12px]"
+                icon={<Globe className="h-3.5 w-3.5" />}
               >
-                <Globe className="h-3.5 w-3.5" />
-                {tr("一键切换至自定义 API 模式", "Switch to Custom API")}
-              </button>
+                {tr("改用自定义 API", "Use Custom API")}
+              </SettingsButton>
             )}
           </div>
         </div>
@@ -492,21 +490,21 @@ export function CodexLoginPanel({
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[12.5px] font-medium" style={{ color: "var(--accent)" }}>
-              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               <span>
                 {loggingInMode === "device"
-                  ? tr("设备码登录等待授权中...", "Waiting for device authorization...")
-                  : tr("浏览器 ChatGPT OAuth 登录中...", "Signing in via browser OAuth...")}
+                  ? tr("等待设备授权...", "Waiting for device authorization...")
+                  : tr("正在浏览器登录...", "Signing in via browser...")}
               </span>
             </div>
-            <button
-              type="button"
+            <SettingsButton
+              variant="secondary"
+              size="xs"
               onClick={() => void handleCancelLogin()}
-              className="orion-btn-secondary px-2.5 py-1 text-[11.5px]"
+              icon={<X className="h-3 w-3" />}
             >
-              <X className="h-3 w-3" />
-              {tr("取消登录", "Cancel")}
-            </button>
+              {tr("取消", "Cancel")}
+            </SettingsButton>
           </div>
 
           {authStageMessage && (
@@ -528,7 +526,7 @@ export function CodexLoginPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {tr("一次性设备验证码 (User Code)", "One-Time Device Code")}
+                      {tr("设备验证码", "Device Code")}
                     </div>
                     <div
                       className="mt-1 inline-flex items-center rounded-lg border px-3.5 py-1.5 font-mono text-[20px] font-bold tracking-[0.18em]"
@@ -541,23 +539,20 @@ export function CodexLoginPanel({
                       {userCode}
                     </div>
                   </div>
-                  <button
-                    type="button"
+                  <SettingsButton
+                    variant="primary"
+                    size="sm"
                     onClick={() => void copyText(userCode, "code")}
-                    className="orion-btn-primary px-3 py-1.5 text-[12px]"
-                  >
-                    {copiedCode ? (
-                      <>
+                    icon={
+                      copiedCode ? (
                         <Check className="h-3.5 w-3.5" />
-                        {tr("已复制", "Copied")}
-                      </>
-                    ) : (
-                      <>
+                      ) : (
                         <Copy className="h-3.5 w-3.5" />
-                        {tr("复制验证码", "Copy Code")}
-                      </>
-                    )}
-                  </button>
+                      )
+                    }
+                  >
+                    {copiedCode ? tr("已复制", "Copied") : tr("复制验证码", "Copy Code")}
+                  </SettingsButton>
                 </div>
               )}
 
@@ -565,7 +560,7 @@ export function CodexLoginPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="min-w-0 flex-1">
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {tr("授权验证页面", "Verification Page")}
+                      {tr("授权验证页", "Verification Page")}
                     </div>
                     <button
                       type="button"
@@ -577,14 +572,14 @@ export function CodexLoginPanel({
                       <ExternalLink className="h-3 w-3 shrink-0" />
                     </button>
                   </div>
-                  <button
-                    type="button"
+                  <SettingsButton
+                    variant="secondary"
+                    size="xs"
                     onClick={() => void openExternalUrl(verificationUrl)}
-                    className="orion-btn-secondary shrink-0 px-2.5 py-1 text-[11.5px]"
+                    icon={<ExternalLink className="h-3 w-3" />}
                   >
-                    <ExternalLink className="h-3 w-3" />
-                    {tr("打开验证页", "Open Page")}
-                  </button>
+                    {tr("打开页面", "Open Page")}
+                  </SettingsButton>
                 </div>
               )}
             </div>
@@ -594,64 +589,53 @@ export function CodexLoginPanel({
 
       {/* Auth Error Banner */}
       <MotionCollapse open={Boolean(authError)}>
-        <div
-          className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-[12px]"
-          style={{
-            backgroundColor: "var(--danger-soft)",
-            borderColor: "var(--danger-border)",
-            color: "var(--danger)",
-          }}
+        <SettingsNotice
+          tone="danger"
+          icon={<AlertCircle className="h-3.5 w-3.5" />}
+          onDismiss={() => setAuthError(null)}
+          dismissLabel={tr("关闭提示", "Dismiss")}
         >
-          <span className="flex items-start gap-1.5">
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{authError}</span>
-          </span>
-          <button type="button" onClick={() => setAuthError(null)} className="p-0.5 opacity-80 hover:opacity-100">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          {authError}
+        </SettingsNotice>
       </MotionCollapse>
 
       {/* Login Action Buttons (shown when binary exists and not currently mid-login) */}
       {status?.binaryExists && !isLoggingIn && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <SettingsButton
+              variant={status.authenticated ? "secondary" : "primary"}
+              size="sm"
               onClick={() => void handleStartLogin("browser")}
-              className={cn(
-                status.authenticated ? "orion-btn-secondary" : "orion-btn-primary",
-                "px-3 py-1.5 text-[12px]",
-              )}
+              icon={<Globe className="h-3.5 w-3.5" />}
             >
-              <Globe className="h-3.5 w-3.5" />
               {status.authenticated
-                ? tr("切换账号（浏览器登录）", "Switch Account (Browser)")
+                ? tr("切换账号", "Switch Account")
                 : tr("浏览器登录 ChatGPT", "Sign in with ChatGPT")}
-            </button>
+            </SettingsButton>
 
-            <button
-              type="button"
+            <SettingsButton
+              variant="secondary"
+              size="sm"
               onClick={() => void handleStartLogin("device")}
-              className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+              icon={<Smartphone className="h-3.5 w-3.5" />}
             >
-              <Smartphone className="h-3.5 w-3.5" />
-              {tr("设备码登录 (Device Auth)", "Device Code Sign-In")}
-            </button>
+              {tr("设备码登录", "Device Code")}
+            </SettingsButton>
 
-            <button
-              type="button"
+            <SettingsButton
+              variant="ghost"
+              size="sm"
               onClick={() => setApiKeyOpen((v) => !v)}
-              className="orion-btn-ghost px-2.5 py-1.5 text-[12px]"
+              icon={<KeyRound className="h-3.5 w-3.5" />}
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              {tr("OpenAI API Key 登录", "Sign in with API Key")}
+              {tr("API Key 登录", "API Key")}
               {apiKeyOpen ? (
                 <ChevronUp className="h-3 w-3" />
               ) : (
                 <ChevronDown className="h-3 w-3" />
               )}
-            </button>
+            </SettingsButton>
           </div>
 
           {/* Collapsible API Key Login for Codex */}
@@ -664,11 +648,8 @@ export function CodexLoginPanel({
                 borderColor: "var(--border-subtle)",
               }}
             >
-              <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                {tr(
-                  "通过 `codex login --with-api-key` 认证，密钥由 Codex 本地托管。",
-                  "Authenticates via `codex login --with-api-key`; credentials are stored locally by Codex.",
-                )}
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {tr("密钥由本地 Codex CLI 托管。", "Stored locally by Codex CLI.")}
               </div>
               <div className="flex gap-2">
                 <input
@@ -677,20 +658,18 @@ export function CodexLoginPanel({
                   onChange={(e) => setApiKeyInput(e.target.value)}
                   autoComplete="new-password"
                   placeholder="sk-..."
-                  className="orion-input flex-1 px-3 py-1.5 font-mono text-[12.5px]"
+                  className={cn(SETTINGS_INPUT_MONO_CLASS, "flex-1")}
                 />
-                <button
+                <SettingsButton
                   type="submit"
-                  disabled={submittingApiKey || !apiKeyInput.trim()}
-                  className="orion-btn-primary shrink-0 px-3 py-1.5 text-[12px]"
+                  variant="primary"
+                  size="md"
+                  loading={submittingApiKey}
+                  disabled={!apiKeyInput.trim()}
+                  icon={<KeyRound className="h-3.5 w-3.5" />}
                 >
-                  {submittingApiKey ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <KeyRound className="h-3.5 w-3.5" />
-                  )}
-                  {tr("认证登录", "Sign In")}
-                </button>
+                  {tr("登录", "Sign In")}
+                </SettingsButton>
               </div>
             </form>
           </MotionCollapse>

@@ -11,13 +11,11 @@ use uuid::Uuid;
 use crate::ai_provider;
 use crate::codex_service::CodexExecRequest;
 use crate::core_models::{
-    ScholarAiQueryPlan, ScholarAiSearchInput, ScholarAiSearchResponse, ScholarAvatarResolveInput,
-    ScholarSearchCandidate,
+    ScholarAiQueryPlan, ScholarAiSearchInput, ScholarAiSearchResponse, ScholarSearchCandidate,
 };
 use crate::db;
 use crate::openalex;
 use crate::pubmed::{self, PubMedOptions};
-use crate::scholar_avatar;
 use crate::state::AppState;
 
 const SCHOLAR_AI_PLAN_SCHEMA_JSON: &str = r#"{
@@ -373,6 +371,14 @@ pub async fn scholar_ai_search(
     state: State<'_, AppState>,
     payload: ScholarAiSearchInput,
 ) -> Result<ScholarAiSearchResponse, String> {
+    Box::pin(scholar_ai_search_inner(app, state.inner(), payload)).await
+}
+
+pub(crate) async fn scholar_ai_search_inner(
+    app: AppHandle,
+    state: &AppState,
+    payload: ScholarAiSearchInput,
+) -> Result<ScholarAiSearchResponse, String> {
     let started = Instant::now();
     let original_query = payload.query.trim().to_string();
     if original_query.is_empty() {
@@ -418,7 +424,7 @@ pub async fn scholar_ai_search(
         session_key: session_key.clone(),
         prompt,
         binary_path: settings.codex_path.clone(),
-        work_dir: resolve_work_dir(&state),
+        work_dir: resolve_work_dir(state),
         model: effective_model.clone(),
         reasoning_effort: "low".to_string(),
         use_mcp: false,
@@ -515,7 +521,7 @@ pub async fn scholar_ai_search(
         sources_queried.push("openalex".to_string());
 
         let (pm_primary_res, oa_res) = tokio::join!(
-            async {
+            Box::pin(async {
                 if !first_pm_query.trim().is_empty() {
                     pubmed::search_scholars_by_raw_query(
                         &first_pm_query,
@@ -530,15 +536,15 @@ pub async fn scholar_ai_search(
                 } else {
                     Ok(Vec::new())
                 }
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !oa_name.trim().is_empty() {
                     openalex::search_authors_enhanced(&oa_name, oa_inst.as_deref(), email.as_deref())
                         .await
                 } else {
                     Ok(Vec::new())
                 }
-            }
+            })
         );
 
         let mut pm_cands = match pm_primary_res {
@@ -623,79 +629,11 @@ pub async fn scholar_ai_search(
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 20) as usize;
     let deduped = dedupe_search_candidates(raw_candidates);
-    let mut ranked = rank_and_annotate_candidates(deduped, &plan, limit);
+    let ranked = rank_and_annotate_candidates(deduped, &plan, limit);
 
-    let portrait_count = ranked.len().min(4);
-    let mut avatar_tasks: Vec<ScholarAvatarResolveInput> = Vec::with_capacity(portrait_count);
-    for c in ranked.iter().take(portrait_count) {
-        let aff_for_avatar = if !plan.institution_zh.trim().is_empty() && !c.chinese_name.is_empty() {
-            Some(plan.institution_zh.clone())
-        } else if !c.affiliation.is_empty() {
-            Some(c.affiliation.clone())
-        } else {
-            None
-        };
-        let focus_for_avatar = if !plan.department_or_field_zh.trim().is_empty()
-            && !c.chinese_name.is_empty()
-        {
-            Some(plan.department_or_field_zh.clone())
-        } else if !c.topics.is_empty() {
-            Some(c.topics.iter().take(2).cloned().collect::<Vec<_>>().join(" "))
-        } else {
-            None
-        };
-        avatar_tasks.push(ScholarAvatarResolveInput {
-            scholar_id: None,
-            name: c.display_name.clone(),
-            chinese_name: (!c.chinese_name.is_empty()).then(|| c.chinese_name.clone()),
-            affiliation: aff_for_avatar,
-            research_focus: focus_for_avatar,
-            orcid: (!c.orcid.is_empty()).then(|| c.orcid.clone()),
-            openalex_id: (!c.openalex_id.is_empty()).then(|| c.openalex_id.clone()),
-            homepage_url: None,
-            use_ai_verify: Some(false),
-            force_refresh: Some(false),
-        });
-    }
-
-    let (r0, r1, r2, r3) = tokio::join!(
-        async {
-            if let Some(inp) = avatar_tasks.first() {
-                scholar_avatar::resolve_avatar_internal(None, &state, inp).await.ok()
-            } else {
-                None
-            }
-        },
-        async {
-            if let Some(inp) = avatar_tasks.get(1) {
-                scholar_avatar::resolve_avatar_internal(None, &state, inp).await.ok()
-            } else {
-                None
-            }
-        },
-        async {
-            if let Some(inp) = avatar_tasks.get(2) {
-                scholar_avatar::resolve_avatar_internal(None, &state, inp).await.ok()
-            } else {
-                None
-            }
-        },
-        async {
-            if let Some(inp) = avatar_tasks.get(3) {
-                scholar_avatar::resolve_avatar_internal(None, &state, inp).await.ok()
-            } else {
-                None
-            }
-        },
-    );
-
-    for (idx, maybe_res) in [r0, r1, r2, r3].into_iter().enumerate() {
-        if let (Some(cand), Some(res)) = (ranked.get_mut(idx), maybe_res) {
-            if let Some(path) = res.avatar_path {
-                cand.avatar_url = path;
-            }
-        }
-    }
+    // Candidate avatars are resolved lazily in the background by the frontend
+    // (`resolveCandidateAvatarsInBg` via `scholar_resolve_avatar`), avoiding blocking
+    // AI search responses and preventing 4x avatar-resolver Future inflation on the UI stack.
 
     Ok(ScholarAiSearchResponse {
         original_query,
@@ -855,5 +793,36 @@ mod tests {
         assert_eq!(ranked[0].openalex_id, "");
         assert_eq!(ranked[0].chinese_name, "陈新");
         assert!(ranked[0].match_reason.contains("太平洋综合医院"));
+    }
+
+    #[test]
+    fn test_scholar_ai_search_command_future_size_is_small() {
+        fn future_size_of<A, B, C, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        let cmd_size = future_size_of(
+            |a: AppHandle, s: State<'static, AppState>, p: ScholarAiSearchInput| {
+                scholar_ai_search(a, s, p)
+            },
+        );
+        assert!(
+            cmd_size <= 2048,
+            "scholar_ai_search command future size {cmd_size} bytes exceeds 2048 bytes"
+        );
+
+        let inner_size = future_size_of(
+            |a: AppHandle, s: &'static AppState, p: ScholarAiSearchInput| {
+                scholar_ai_search_inner(a, s, p)
+            },
+        );
+        assert!(
+            inner_size <= 8192,
+            "scholar_ai_search_inner future size {inner_size} bytes exceeds 8192 bytes"
+        );
     }
 }

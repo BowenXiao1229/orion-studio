@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.4-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4)
+[![Release](https://img.shields.io/badge/release-v1.6.5-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -20,7 +20,13 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.6.4`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）** 与 **后台自动同步**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.6.5`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）** 与 **后台自动同步**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、分类直达的全新 **设置页体验**、全面加固的栈溢出与 UTF-8 崩溃防护、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+
+### `v1.6.5` 更新亮点
+
+- **修复 Windows AI 学者搜索 `0xc00000fd` 栈溢出崩溃**：移除 `scholar_ai_search` 中阻塞式的 4 路头像并发 `join`（改由后台异步懒加载），通过 `Box::pin` 对重型异步 Tauri 命令及 AI/头像 Future 进行堆装箱，将更新包完整性校验的 64 KB 缓冲区迁移至堆分配，并将 Windows MSVC 主线程栈保留空间提升至 4 MB。
+- **修复 4 处 UTF-8 / 字符串切片 Panic 并新增根级 React `ErrorBoundary`**：全面加固 `pubmed::extract_orcid`（安全处理中文及多字节查询）、`openalex::extract_arxiv_id`、`lab_export::format_time_hm` 与 `db::parse_codex_config_model` 并补齐单元测试，同时为前端根组件包裹支持主题自适应与中英双语的 `ErrorBoundary`。
+- **重设计设置页交互与视觉体验**：新增 6 大分类一键直达导航栏（支持「全部」视图与首页总看板直达跳转），通过 `SettingsPrimitives` 统一按钮、卡片、输入框与开关控件样式，并大幅精简设置页及内嵌配置面板中的冗长中英说明文案。
 
 ---
 
@@ -88,16 +94,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.6.4)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.4) 下载对应平台安装包：
+前往 [GitHub Releases (v1.6.5)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion Studio_1.6.4_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion Studio_1.6.5_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion Studio_1.6.4_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion Studio_1.6.5_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

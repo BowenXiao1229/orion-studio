@@ -24,7 +24,6 @@ import {
   Server,
   ShieldCheck,
   Unlink2,
-  X,
 } from "lucide-react";
 import {
   type AutoSyncRuntimeState,
@@ -66,6 +65,16 @@ import { Badge, ConfirmDialog, cn, getErrorMessage } from "../SharedUi";
 import { AnimatedNumber, AnimatedProgressBar, MotionCollapse, PulseDot } from "../Motion";
 import { useI18n } from "../I18nContext";
 import { useToast } from "../ToastContext";
+import {
+  SETTINGS_INPUT_CLASS,
+  SETTINGS_INPUT_MONO_CLASS,
+  SETTINGS_SELECT_CLASS,
+  SettingsButton,
+  SettingsCard,
+  SettingsNotice,
+  SettingsStatTile,
+  SettingsToggle,
+} from "./SettingsPrimitives";
 
 export interface FolderSyncPanelProps {
   /** Optional callback triggered after a sync completes (e.g. to refresh Settings page state). */
@@ -752,7 +761,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         <Badge variant="emerald" size="xs" dot>
           {tr("监听中", "Watching")}
         </Badge>
-        <span>{tr("后台监听中 · 退出前自动保存同步", "Watching · Flushes on quit")}</span>
+        <span>{tr("监听中 · 退出前自动同步", "Watching · Syncs on quit")}</span>
       </div>
     );
   };
@@ -851,44 +860,34 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
   };
 
   return (
-    <section className={cn("orion-card p-5", className)}>
-      {/* Header, Mode Switcher & Status Badge */}
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            {isWebdav ? (
-              <Cloud className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-            ) : (
-              <FolderSync className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-            )}
-            <h2
-              className="text-[15px] font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {tr("跨设备同步", "Cross-Device Sync")}
-            </h2>
-            {renderStatusBadge()}
-            {syncingMode && <PulseDot color="var(--accent)" size={6} />}
-          </div>
-          <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-            {isWebdav
-              ? tr(
-                  "参考 Zotero WebDAV 同步方式：直接连接坚果云、Nextcloud、InfiniCLOUD 或群晖 NAS WebDAV，在远端自动维护 /orion-studio/ 同步包，无需本地网盘客户端。",
-                  "Zotero-style WebDAV sync: connect directly to Nutstore, Nextcloud, InfiniCLOUD, or Synology NAS WebDAV under /orion-studio/ with zero local cloud-drive client required.",
-                )
-              : tr(
-                  "无需账号或 API 密钥：选择一个由 OneDrive / iCloud Drive / Dropbox / 坚果云 / Syncthing 同步的本地文件夹，即可在 Windows 与 macOS 之间安全同步全部研究数据与图片附件。",
-                  "No accounts or API keys required: pick any local folder synced by OneDrive, iCloud Drive, Dropbox, Nutstore, or Syncthing to safely sync all research data and image attachments between Windows & macOS.",
-                )}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+    <SettingsCard
+      className={className}
+      icon={isWebdav ? <Cloud className="h-4 w-4" /> : <FolderSync className="h-4 w-4" />}
+      title={tr("跨设备同步", "Cross-Device Sync")}
+      description={
+        isWebdav
+          ? tr(
+              "直连坚果云、Nextcloud 或 NAS WebDAV，自动维护 /orion-studio/ 同步包。",
+              "Connect directly to Nutstore, Nextcloud, or NAS WebDAV under /orion-studio/.",
+            )
+          : tr(
+              "通过 OneDrive、iCloud 或坚果云本地目录，在 Win / Mac 间安全同步数据。",
+              "Sync research data and media across devices via OneDrive, iCloud, or Dropbox.",
+            )
+      }
+      badge={
+        <>
+          {renderStatusBadge()}
+          {syncingMode && <PulseDot color="var(--accent)" size={6} />}
+        </>
+      }
+      actions={
+        <>
           {/* Provider Switcher */}
           <div
-            className="inline-flex items-center rounded-lg border p-0.5"
+            className="inline-flex h-8 items-center rounded-lg border p-0.5"
             style={{
-              backgroundColor: "var(--bg-elevated)",
+              backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--border-subtle)",
             }}
             role="tablist"
@@ -901,7 +900,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               disabled={isBusy}
               onClick={() => void handleSwitchProvider("folder")}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors",
+                "inline-flex h-full cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors",
                 !isWebdav
                   ? "bg-[var(--accent)] text-white shadow-xs"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
@@ -917,7 +916,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               disabled={isBusy}
               onClick={() => void handleSwitchProvider("webdav")}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors",
+                "inline-flex h-full cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors",
                 isWebdav
                   ? "bg-[var(--accent)] text-white shadow-xs"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
@@ -929,18 +928,19 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
           </div>
 
           {!isWebdav && canSyncFolder && (
-            <button
-              type="button"
+            <SettingsButton
+              variant="secondary"
+              size="sm"
               disabled={isBusy}
               onClick={() => void handleOpenFolder()}
-              className="orion-btn-secondary px-2.5 py-1.5 text-[12px]"
+              icon={<ExternalLink className="h-3.5 w-3.5" />}
             >
-              <ExternalLink className="h-3.5 w-3.5" />
               {tr("打开目录", "Open Folder")}
-            </button>
+            </SettingsButton>
           )}
-          <button
-            type="button"
+          <SettingsButton
+            variant="secondary"
+            size="sm"
             disabled={loading || isBusy || inspectingRemote}
             onClick={() => {
               if (isWebdav && webdavStatus?.configured) {
@@ -950,22 +950,23 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               }
             }}
             title={tr("重新检查同步状态", "Refresh sync status")}
-            className="orion-btn-secondary px-2.5 py-1.5 text-[12px]"
+            icon={
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", (loading || inspectingRemote) && "animate-spin")}
+              />
+            }
           >
-            <RefreshCw
-              className={cn("h-3.5 w-3.5", (loading || inspectingRemote) && "animate-spin")}
-            />
             {tr("刷新", "Refresh")}
-          </button>
-        </div>
-      </div>
-
+          </SettingsButton>
+        </>
+      }
+    >
       {/* ============================================================ */}
       {/* Mode A: Local Sync Folder Configuration                      */}
       {/* ============================================================ */}
       {!isWebdav && (
         <div
-          className="mb-4 space-y-3 rounded-xl border p-4"
+          className="space-y-3 rounded-xl border p-4"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-subtle)",
@@ -977,27 +978,17 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               style={{ color: "var(--text-primary)" }}
             >
               <FolderOpen className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              {tr("同步文件夹路径", "Sync Folder Location")}
+              {tr("同步目录", "Sync Folder")}
             </div>
-            <span
-              className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]"
-              style={{
-                backgroundColor: "var(--emerald-soft)",
-                borderColor: "var(--emerald-border)",
-                color: "var(--emerald)",
-              }}
-            >
+            <Badge variant="emerald" size="xs">
               <ShieldCheck className="h-3 w-3 shrink-0" />
-              {tr(
-                "自动隔离 API Key 与本机路径 · 原子写入防损坏",
-                "Isolates API keys & local paths · Atomic writes",
-              )}
-            </span>
+              {tr("隔离密钥 · 原子写入", "Secrets isolated · Atomic writes")}
+            </Badge>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div
-              className="min-w-[220px] flex-1 truncate rounded-lg border px-3 py-2 font-mono text-[12px]"
+              className="flex h-9 min-w-[220px] flex-1 items-center truncate rounded-lg border px-3 font-mono text-[12px]"
               style={{
                 backgroundColor: "var(--bg-input)",
                 borderColor: "var(--border-subtle)",
@@ -1005,39 +996,39 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               }}
               title={status?.folderPath || ""}
             >
-              {status?.folderPath ||
-                tr(
-                  "尚未选择同步文件夹（推荐在网盘中新建专用目录，如 OneDrive/OrionStudioSync）",
-                  "No folder selected yet (create a dedicated folder such as iCloud Drive/OrionStudioSync)",
-                )}
+              <span className="truncate">
+                {status?.folderPath ||
+                  tr(
+                    "尚未选择目录（建议新建网盘专用目录）",
+                    "No folder selected (use a dedicated cloud folder)",
+                  )}
+              </span>
             </div>
 
-            <button
-              type="button"
+            <SettingsButton
+              variant="primary"
+              size="md"
+              loading={savingFolder}
               disabled={isBusy}
               onClick={() => void handleChooseFolder()}
-              className="orion-btn-primary shrink-0 px-3.5 py-2 text-[12px]"
+              icon={<FolderOpen className="h-3.5 w-3.5" />}
             >
-              {savingFolder ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FolderOpen className="h-3.5 w-3.5" />
-              )}
               {status?.configured
-                ? tr("更换文件夹", "Change Folder")
-                : tr("选择同步文件夹", "Select Sync Folder")}
-            </button>
+                ? tr("更换目录", "Change Folder")
+                : tr("选择目录", "Select Folder")}
+            </SettingsButton>
 
             {status?.configured && (
-              <button
-                type="button"
+              <SettingsButton
+                variant="ghost"
+                size="md"
                 disabled={isBusy}
                 onClick={() => setConfirmMode("unlink")}
-                className="orion-btn-ghost shrink-0 px-2.5 py-2 text-[12px] hover:text-[var(--danger)]"
+                className="hover:text-[var(--danger)]"
+                icon={<Unlink2 className="h-3.5 w-3.5" />}
               >
-                <Unlink2 className="h-3.5 w-3.5" />
                 {tr("取消关联", "Unlink")}
-              </button>
+              </SettingsButton>
             )}
           </div>
 
@@ -1045,78 +1036,56 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
           {status?.configured && pkg && (
             <>
               {!pkg.exists || !pkg.accessible ? (
-                <div
-                  className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--danger-soft)",
-                    borderColor: "var(--danger-border)",
-                    color: "var(--danger)",
-                  }}
+                <SettingsNotice
+                  tone="danger"
+                  icon={<AlertCircle className="h-3.5 w-3.5" />}
                 >
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <div className="space-y-0.5">
-                    <div className="font-medium">
-                      {tr(
-                        "同步文件夹当前未挂载或不可访问，已禁止写入与拉取，本机数据完全不受影响。",
-                        "Sync folder is unmounted or inaccessible. Sync is blocked and your local data remains completely safe.",
-                      )}
-                    </div>
-                    {pkg.integrityError && <div className="opacity-90">{pkg.integrityError}</div>}
-                  </div>
-                </div>
-              ) : pkg.integrityError ? (
-                <div
-                  className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--amber-soft)",
-                    borderColor: "var(--amber-border)",
-                    color: "var(--amber)",
-                  }}
-                >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{pkg.integrityError}</span>
-                </div>
-              ) : pkg.activeLock ? (
-                <div
-                  className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--amber-soft)",
-                    borderColor: "var(--amber-border)",
-                    color: "var(--amber)",
-                  }}
-                >
-                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
+                  <div className="font-medium">
                     {tr(
-                      "检测到活跃同步锁（设备：{host}，时间：{time}）。请等待对方同步完成并等待网盘同步完 .orion-sync.lock 后再操作。",
-                      "Active sync lock detected (host: {host}, acquired: {time}). Wait for the other device to finish syncing.",
-                      {
-                        host: pkg.activeLock.hostName || pkg.activeLock.deviceId,
-                        time: pkg.activeLock.acquiredAt
-                          ? fmtDateTime(pkg.activeLock.acquiredAt)
-                          : "-",
-                      },
+                      "同步目录不可访问，已暂停同步，本机数据安全。",
+                      "Folder unavailable. Sync paused; local data is safe.",
                     )}
-                  </span>
-                </div>
-              ) : pkg.hasSyncPackage && pkg.manifestValid ? (
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--emerald-soft)",
-                    borderColor: "var(--emerald-border)",
-                    color: "var(--text-primary)",
-                  }}
+                  </div>
+                  {pkg.integrityError && <div className="mt-0.5 opacity-90">{pkg.integrityError}</div>}
+                </SettingsNotice>
+              ) : pkg.integrityError ? (
+                <SettingsNotice
+                  tone="warning"
+                  icon={<AlertTriangle className="h-3.5 w-3.5" />}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
+                  {pkg.integrityError}
+                </SettingsNotice>
+              ) : pkg.activeLock ? (
+                <SettingsNotice
+                  tone="warning"
+                  icon={<Lock className="h-3.5 w-3.5" />}
+                >
+                  {tr(
+                    "其他设备正在同步（{host} · {time}），请稍候再试。",
+                    "Locked by {host} ({time}). Wait for the other device to finish.",
+                    {
+                      host: pkg.activeLock.hostName || pkg.activeLock.deviceId,
+                      time: pkg.activeLock.acquiredAt
+                        ? fmtDateTime(pkg.activeLock.acquiredAt)
+                        : "-",
+                    },
+                  )}
+                </SettingsNotice>
+              ) : pkg.hasSyncPackage && pkg.manifestValid ? (
+                <SettingsNotice
+                  tone="success"
+                  icon={
                     <CheckCircle2
-                      className="h-3.5 w-3.5 shrink-0"
+                      className="h-3.5 w-3.5"
                       style={{ color: "var(--emerald)" }}
                     />
+                  }
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span>
                       {tr(
-                        "已检测到有效同步包：{records} 条记录 · {media} 个附件",
-                        "Valid sync package found: {records} records · {media} media files",
+                        "同步包就绪：{records} 条记录 · {media} 个附件",
+                        "Package ready: {records} records · {media} media",
                         {
                           records: pkg.totalRecords ?? 0,
                           media: pkg.mediaCount ?? 0,
@@ -1124,35 +1093,28 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                       )}
                       {pkg.dataSizeBytes ? ` (${formatSyncBytes(pkg.dataSizeBytes)})` : ""}
                     </span>
+                    <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      {pkg.updatedAt
+                        ? tr("更新于 {time}", "Updated {time}", {
+                            time: fmtDateTime(pkg.updatedAt),
+                          })
+                        : ""}
+                      {pkg.lastDeviceOs || pkg.lastDeviceName
+                        ? ` · ${[pkg.lastDeviceOs, pkg.lastDeviceName].filter(Boolean).join(" / ")}`
+                        : ""}
+                    </span>
                   </div>
-                  <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    {pkg.updatedAt
-                      ? tr("更新于 {time}", "Updated {time}", {
-                          time: fmtDateTime(pkg.updatedAt),
-                        })
-                      : ""}
-                    {pkg.lastDeviceOs || pkg.lastDeviceName
-                      ? ` · ${[pkg.lastDeviceOs, pkg.lastDeviceName].filter(Boolean).join(" / ")}`
-                      : ""}
-                  </span>
-                </div>
+                </SettingsNotice>
               ) : (
-                <div
-                  className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-secondary)",
-                  }}
+                <SettingsNotice
+                  tone="neutral"
+                  icon={<FolderSync className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />}
                 >
-                  <FolderSync className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
-                  <span>
-                    {tr(
-                      "该目录尚未包含 Orion Studio 同步包。点击下方「立即双向同步」或「推送覆盖目录」将在其中生成 manifest.json、orion-sync-data.json 与 media/。",
-                      "No Orion Studio sync package in this folder yet. Click Smart Sync Now or Push to initialize manifest.json, orion-sync-data.json, and media/.",
-                    )}
-                  </span>
-                </div>
+                  {tr(
+                    "目录尚未初始化，点击「立即同步」或「推送」即可创建同步包。",
+                    "No sync package yet. Click Smart Sync or Push to initialize.",
+                  )}
+                </SettingsNotice>
               )}
             </>
           )}
@@ -1174,26 +1136,26 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                 >
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   {tr(
-                    "检测到 {count} 个网盘冲突副本或未下载云占位文件",
-                    "Detected {count} cloud-drive conflict copies or placeholders",
+                    "发现 {count} 个冲突副本或云占位文件",
+                    "{count} conflict copies or cloud placeholders found",
                     { count: conflicts.length },
                   )}
                 </div>
                 {canSyncFolder && (
-                  <button
-                    type="button"
+                  <SettingsButton
+                    variant="secondary"
+                    size="xs"
                     onClick={() => void handleOpenFolder()}
-                    className="orion-btn-secondary px-2 py-0.5 text-[11px]"
+                    icon={<FolderOpen className="h-3 w-3" />}
                   >
-                    <FolderOpen className="h-3 w-3" />
-                    {tr("打开目录检查", "Inspect Folder")}
-                  </button>
+                    {tr("检查目录", "Inspect")}
+                  </SettingsButton>
                 )}
               </div>
               <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
                 {tr(
-                  "Orion 仅读写标准主文件，冲突副本不会损坏本地数据库。若包含 .icloud 占位符，请先在 Finder 中选择「保持下载」；其余旧冲突副本确认无误后可手动清理。",
-                  "Orion only reads standard primary files, so conflict copies will not corrupt your database. For .icloud placeholders, click Keep Downloaded in Finder; old conflict copies can be safely removed after verification.",
+                  "冲突副本不影响本地数据；.icloud 文件请在 Finder 选「保持下载」。",
+                  "Conflict copies won't corrupt local data; click Keep Downloaded for .icloud files.",
                 )}
               </p>
               <ul className="max-h-28 list-disc space-y-0.5 overflow-y-auto pl-4 font-mono text-[11px]">
@@ -1220,7 +1182,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       {/* ============================================================ */}
       {isWebdav && (
         <div
-          className="mb-4 space-y-3.5 rounded-xl border p-4"
+          className="space-y-3.5 rounded-xl border p-4"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-subtle)",
@@ -1232,22 +1194,12 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               style={{ color: "var(--text-primary)" }}
             >
               <Server className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              {tr("WebDAV 服务器配置", "WebDAV Server Settings")}
+              {tr("WebDAV 服务器", "WebDAV Server")}
             </div>
-            <span
-              className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]"
-              style={{
-                backgroundColor: "var(--emerald-soft)",
-                borderColor: "var(--emerald-border)",
-                color: "var(--emerald)",
-              }}
-            >
+            <Badge variant="emerald" size="xs">
               <ShieldCheck className="h-3 w-3 shrink-0" />
-              {tr(
-                "凭据与 API Key 仅存本机 · 远端同步包格式与文件夹模式互通",
-                "Credentials stay local · Compatible with Sync Folder bundle",
-              )}
-            </span>
+              {tr("凭据仅存本机 · 格式互通", "Credentials local · Format compatible")}
+            </Badge>
           </div>
 
           {/* Zotero-inspired form grid */}
@@ -1255,17 +1207,17 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
             {/* URL Row: [https v] :// [dav.jianguoyun.com/dav] /orion-studio/ */}
             <div className="grid grid-cols-1 items-center gap-1.5 sm:grid-cols-[84px_1fr]">
               <label
-                className="text-[12px] font-medium sm:text-right sm:pr-2"
+                className="text-[12px] font-medium sm:pr-2 sm:text-right"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {tr("网址：", "URL:")}
+                {tr("地址", "URL")}
               </label>
               <div className="flex flex-wrap items-center gap-1.5">
                 <select
                   value={davScheme}
                   disabled={isBusy}
                   onChange={(e) => setDavScheme(e.target.value === "http" ? "http" : "https")}
-                  className="orion-input w-24 shrink-0 px-2.5 py-1.5 text-[12px] font-mono"
+                  className="orion-input h-9 w-24 shrink-0 px-2.5 font-mono text-[12px]"
                   aria-label={tr("WebDAV 协议", "WebDAV Scheme")}
                 >
                   <option value="https">https</option>
@@ -1284,18 +1236,18 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                   onChange={(e) => handleDavUrlChange(e.target.value)}
                   onBlur={handleDavUrlBlur}
                   placeholder="dav.jianguoyun.com/dav"
-                  className="orion-input min-w-[200px] flex-1 px-3 py-1.5 font-mono text-[12px]"
+                  className={cn(SETTINGS_INPUT_MONO_CLASS, "min-w-[200px] flex-1")}
                 />
                 <span
-                  className="rounded-md border px-2 py-1 font-mono text-[11.5px] select-all"
+                  className="inline-flex h-9 items-center rounded-lg border px-2.5 font-mono text-[11.5px] select-all"
                   style={{
                     backgroundColor: "var(--bg-canvas)",
                     borderColor: "var(--border-subtle)",
                     color: "var(--text-secondary)",
                   }}
                   title={tr(
-                    "Orion Studio 会在该路径下自动维护独立子目录",
-                    "Orion Studio manages this dedicated subdirectory automatically",
+                    "自动维护的远端同步目录",
+                    "Dedicated subdirectory managed automatically",
                   )}
                 >
                   {WEBDAV_SUBDIR_SUFFIX}
@@ -1306,10 +1258,10 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
             {/* Username Row */}
             <div className="grid grid-cols-1 items-center gap-1.5 sm:grid-cols-[84px_1fr]">
               <label
-                className="text-[12px] font-medium sm:text-right sm:pr-2"
+                className="text-[12px] font-medium sm:pr-2 sm:text-right"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {tr("用户名：", "Username:")}
+                {tr("用户名", "Username")}
               </label>
               <input
                 type="text"
@@ -1318,17 +1270,17 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                 onChange={(e) => setDavUsername(e.target.value)}
                 placeholder="name@example.com"
                 autoComplete="username"
-                className="orion-input w-full max-w-sm px-3 py-1.5 text-[12px]"
+                className={cn(SETTINGS_INPUT_CLASS, "max-w-sm")}
               />
             </div>
 
             {/* Password Row */}
             <div className="grid grid-cols-1 items-center gap-1.5 sm:grid-cols-[84px_1fr]">
               <label
-                className="text-[12px] font-medium sm:text-right sm:pr-2"
+                className="text-[12px] font-medium sm:pr-2 sm:text-right"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {tr("密码：", "Password:")}
+                {tr("密码", "Password")}
               </label>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative w-full max-w-sm">
@@ -1339,16 +1291,16 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                     onChange={(e) => setDavPassword(e.target.value)}
                     placeholder={
                       webdavStatus?.passwordSet
-                        ? tr("已保存密码（留空则保持不变）", "Saved (leave blank to keep)")
-                        : tr("请输入密码或坚果云应用密码", "Enter password or App Password")
+                        ? tr("已保存，留空不变", "Saved (leave blank to keep)")
+                        : tr("密码或应用专用密码", "Password or App Password")
                     }
                     autoComplete="current-password"
-                    className="orion-input w-full py-1.5 pr-9 pl-3 text-[12px]"
+                    className={cn(SETTINGS_INPUT_CLASS, "pr-9")}
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute inset-y-0 right-1.5 flex items-center px-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    className="absolute inset-y-0 right-1.5 flex cursor-pointer items-center px-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     aria-label={
                       showPassword ? tr("隐藏密码", "Hide password") : tr("显示密码", "Show password")
                     }
@@ -1361,21 +1313,18 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                   </button>
                 </div>
                 <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {tr(
-                    "坚果云请在网页端「安全选项 → 第三方应用管理」生成应用密码",
-                    "Nutstore requires a dedicated App Password from Account Security settings",
-                  )}
+                  {tr("坚果云请使用网页端应用密码", "Use an App Password for Nutstore")}
                 </span>
               </div>
             </div>
 
-            {/* Attachment Strategy Row (Zotero "下载文件" equivalent) */}
+            {/* Attachment Strategy Row */}
             <div className="grid grid-cols-1 items-center gap-1.5 sm:grid-cols-[84px_1fr]">
               <label
-                className="text-[12px] font-medium sm:text-right sm:pr-2"
+                className="text-[12px] font-medium sm:pr-2 sm:text-right"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {tr("附件同步：", "Attachments:")}
+                {tr("附件", "Media")}
               </label>
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -1386,72 +1335,58 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                       e.target.value === "database_only" ? "database_only" : "during_sync",
                     )
                   }
-                  className="orion-input px-2.5 py-1.5 text-[12px]"
+                  className={cn(SETTINGS_SELECT_CLASS, "h-9")}
                 >
                   <option value="during_sync">
-                    {tr(
-                      "在同步时（SHA-256 增量去重）",
-                      "During sync (SHA-256 incremental)",
-                    )}
+                    {tr("随同步增量上传", "Sync incrementally (SHA-256)")}
                   </option>
                   <option value="database_only">
-                    {tr(
-                      "仅同步数据库（不同步附件）",
-                      "Database only (skip attachments)",
-                    )}
+                    {tr("仅同步数据库", "Database only")}
                   </option>
                 </select>
                 <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {tr(
-                    "涵盖实验随手记贴图、报销凭证、PDF 剪藏与学者头像",
-                    "Includes lab quick-note images, expense receipts, PDF clips & avatars",
-                  )}
+                  {tr("含贴图、凭证、PDF 剪藏与头像", "Notes, receipts, PDF clips & avatars")}
                 </span>
               </div>
             </div>
 
-            {/* Action buttons aligned with Zotero form */}
+            {/* Action buttons */}
             <div className="grid grid-cols-1 items-center gap-1.5 pt-1 sm:grid-cols-[84px_1fr]">
               <div className="hidden sm:block" />
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+                <SettingsButton
+                  variant="primary"
+                  size="sm"
+                  loading={verifyingDav}
                   disabled={isBusy || !davHasDraftValues}
                   onClick={() => void handleVerifyWebDav()}
-                  className="orion-btn-primary px-3.5 py-1.5 text-[12px] font-semibold"
+                  icon={<ShieldCheck className="h-3.5 w-3.5" />}
                 >
-                  {verifyingDav ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                  )}
-                  {tr("验证服务器", "Verify Server")}
-                </button>
+                  {tr("验证服务器", "Verify")}
+                </SettingsButton>
 
-                <button
-                  type="button"
+                <SettingsButton
+                  variant="secondary"
+                  size="sm"
+                  loading={savingDav}
                   disabled={isBusy || !davHasDraftValues}
                   onClick={() => void handleSaveWebDavConfig()}
-                  className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+                  icon={<Save className="h-3.5 w-3.5" />}
                 >
-                  {savingDav ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5" />
-                  )}
                   {tr("保存配置", "Save")}
-                </button>
+                </SettingsButton>
 
                 {webdavStatus?.configured && (
-                  <button
-                    type="button"
+                  <SettingsButton
+                    variant="ghost"
+                    size="sm"
                     disabled={isBusy}
                     onClick={() => setConfirmMode("clear_webdav")}
-                    className="orion-btn-ghost px-2.5 py-1.5 text-[12px] hover:text-[var(--danger)]"
+                    className="hover:text-[var(--danger)]"
+                    icon={<Unlink2 className="h-3.5 w-3.5" />}
                   >
-                    <Unlink2 className="h-3.5 w-3.5" />
                     {tr("断开连接", "Disconnect")}
-                  </button>
+                  </SettingsButton>
                 )}
               </div>
             </div>
@@ -1459,117 +1394,75 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
 
           {/* Verify / Remote Status Banner */}
           {verifyBanner && !lastError && (
-            <div
-              className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-              style={{
-                backgroundColor: "var(--emerald-soft)",
-                borderColor: "var(--emerald-border)",
-                color: "var(--text-primary)",
-              }}
+            <SettingsNotice
+              tone="success"
+              icon={<CheckCircle2 className="h-3.5 w-3.5" style={{ color: "var(--emerald)" }} />}
             >
-              <CheckCircle2
-                className="h-3.5 w-3.5 shrink-0"
-                style={{ color: "var(--emerald)" }}
-              />
-              <span>{verifyBanner}</span>
-            </div>
+              {verifyBanner}
+            </SettingsNotice>
           )}
 
           {webdavStatus?.configured && webdavRemoteInfo && (
             <>
               {webdavRemoteInfo.integrityError ? (
-                <div
-                  className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--amber-soft)",
-                    borderColor: "var(--amber-border)",
-                    color: "var(--amber)",
-                  }}
-                >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="break-words">{webdavRemoteInfo.integrityError}</span>
-                </div>
+                <SettingsNotice tone="warning" icon={<AlertTriangle className="h-3.5 w-3.5" />}>
+                  {webdavRemoteInfo.integrityError}
+                </SettingsNotice>
               ) : webdavRemoteInfo.activeLock ? (
-                <div
-                  className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--amber-soft)",
-                    borderColor: "var(--amber-border)",
-                    color: "var(--amber)",
-                  }}
-                >
-                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {tr(
-                      "检测到远端活跃同步锁（设备：{host}，时间：{time}）。请等待对方同步完成后再操作。",
-                      "Active remote sync lock detected (host: {host}, acquired: {time}). Wait for the other device to finish.",
-                      {
-                        host:
-                          webdavRemoteInfo.activeLock.hostName ||
-                          webdavRemoteInfo.activeLock.deviceId,
-                        time: webdavRemoteInfo.activeLock.acquiredAt
-                          ? fmtDateTime(webdavRemoteInfo.activeLock.acquiredAt)
-                          : "-",
-                      },
-                    )}
-                  </span>
-                </div>
+                <SettingsNotice tone="warning" icon={<Lock className="h-3.5 w-3.5" />}>
+                  {tr(
+                    "其他设备正在同步（{host} · {time}），请稍候再试。",
+                    "Locked by {host} ({time}). Wait for the other device to finish.",
+                    {
+                      host:
+                        webdavRemoteInfo.activeLock.hostName ||
+                        webdavRemoteInfo.activeLock.deviceId,
+                      time: webdavRemoteInfo.activeLock.acquiredAt
+                        ? fmtDateTime(webdavRemoteInfo.activeLock.acquiredAt)
+                        : "-",
+                    },
+                  )}
+                </SettingsNotice>
               ) : webdavRemoteInfo.hasSyncPackage && webdavRemoteInfo.manifestValid ? (
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--emerald-soft)",
-                    borderColor: "var(--emerald-border)",
-                    color: "var(--text-primary)",
-                  }}
+                <SettingsNotice
+                  tone="success"
+                  icon={<CheckCircle2 className="h-3.5 w-3.5" style={{ color: "var(--emerald)" }} />}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <CheckCircle2
-                      className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: "var(--emerald)" }}
-                    />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span>
                       {tr(
                         "远端同步包就绪：{records} 条记录 · {media} 个附件",
-                        "Remote sync package ready: {records} records · {media} media files",
+                        "Remote ready: {records} records · {media} media",
                         {
                           records: webdavRemoteInfo.totalRecords ?? 0,
                           media: webdavRemoteInfo.mediaCount ?? 0,
                         },
                       )}
                     </span>
+                    <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      {webdavRemoteInfo.updatedAt
+                        ? tr("更新于 {time}", "Updated {time}", {
+                            time: fmtDateTime(webdavRemoteInfo.updatedAt),
+                          })
+                        : ""}
+                      {webdavRemoteInfo.lastDeviceOs || webdavRemoteInfo.lastDeviceName
+                        ? ` · ${[webdavRemoteInfo.lastDeviceOs, webdavRemoteInfo.lastDeviceName]
+                            .filter(Boolean)
+                            .join(" / ")}`
+                        : ""}
+                    </span>
                   </div>
-                  <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    {webdavRemoteInfo.updatedAt
-                      ? tr("更新于 {time}", "Updated {time}", {
-                          time: fmtDateTime(webdavRemoteInfo.updatedAt),
-                        })
-                      : ""}
-                    {webdavRemoteInfo.lastDeviceOs || webdavRemoteInfo.lastDeviceName
-                      ? ` · ${[webdavRemoteInfo.lastDeviceOs, webdavRemoteInfo.lastDeviceName]
-                          .filter(Boolean)
-                          .join(" / ")}`
-                      : ""}
-                  </span>
-                </div>
+                </SettingsNotice>
               ) : (
-                <div
-                  className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-secondary)",
-                  }}
+                <SettingsNotice
+                  tone="neutral"
+                  icon={<Cloud className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />}
                 >
-                  <Cloud className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
-                  <span>
-                    {tr(
-                      "远端 {url} 尚未初始化同步包。点击下方「立即双向同步」或「推送覆盖远端」即可上传首次快照。",
-                      "No sync package at {url} yet. Click Smart Sync Now or Push to initialize it.",
-                      { url: webdavStatus.remoteRootUrl },
-                    )}
-                  </span>
-                </div>
+                  {tr(
+                    "远端尚未初始化，点击「立即同步」或「推送覆盖」上传首次快照。",
+                    "No remote package yet. Click Smart Sync or Push to initialize.",
+                  )}
+                </SettingsNotice>
               )}
             </>
           )}
@@ -1583,102 +1476,68 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
+              <SettingsButton
+                variant="primary"
+                size="md"
                 data-ripple="true"
+                loading={syncingMode === "smart_merge"}
                 disabled={isBusy || (isWebdav ? !canSyncWebdav : !canSyncFolder)}
                 onClick={() => void executeSync("smart_merge")}
-                className="orion-btn-primary px-4 py-2 text-[12.5px] font-semibold"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
               >
-                {syncingMode === "smart_merge" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                {tr("立即双向同步 (Smart Sync)", "Smart Sync Now")}
-              </button>
+                {tr("立即同步", "Smart Sync")}
+              </SettingsButton>
 
-              <button
-                type="button"
+              <SettingsButton
+                variant="secondary"
+                size="md"
+                loading={syncingMode === "push"}
                 disabled={isBusy || (isWebdav ? !canSyncWebdav : !canSyncFolder)}
                 onClick={() => setConfirmMode("push")}
-                className="orion-btn-secondary px-3 py-2 text-[12px]"
+                icon={<ArrowUpFromLine className="h-3.5 w-3.5" />}
               >
-                {syncingMode === "push" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ArrowUpFromLine className="h-3.5 w-3.5" />
-                )}
-                {isWebdav
-                  ? tr("推送覆盖远端 (Push)", "Push Local → WebDAV")
-                  : tr("推送覆盖目录 (Push)", "Push Local → Folder")}
-              </button>
+                {tr("推送覆盖", "Push")}
+              </SettingsButton>
 
-              <button
-                type="button"
+              <SettingsButton
+                variant="secondary"
+                size="md"
+                loading={syncingMode === "pull"}
                 disabled={isBusy || (isWebdav ? !canPullWebdav : !canPullFolder)}
                 onClick={() => setConfirmMode("pull")}
-                className="orion-btn-secondary px-3 py-2 text-[12px]"
+                icon={<ArrowDownToLine className="h-3.5 w-3.5" />}
               >
-                {syncingMode === "pull" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ArrowDownToLine className="h-3.5 w-3.5" />
-                )}
-                {isWebdav
-                  ? tr("从远端恢复 (Pull)", "Pull WebDAV → Local")
-                  : tr("从目录恢复 (Pull)", "Pull Folder → Local")}
-              </button>
+                {tr("拉取恢复", "Pull")}
+              </SettingsButton>
             </div>
 
             {/* Background auto-sync toggle */}
-            <label
-              className={cn(
-                "inline-flex items-center gap-2.5 rounded-lg border px-3 py-1.5 text-[12px]",
-                savingAutoSync ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-              )}
+            <div
+              className="inline-flex items-center gap-3 rounded-xl border px-3 py-1.5"
               style={{
                 backgroundColor: "var(--bg-elevated)",
                 borderColor: "var(--border-subtle)",
-                color: "var(--text-primary)",
               }}
               title={tr(
-                "本地编辑防抖自动推送 + manifest.json 轻量远端轮询 + 退出前自动同步",
-                "Debounced local edit push + lightweight manifest.json remote polling + flush on quit",
+                "本地编辑防抖推送 + 远端轮询 + 退出前自动同步",
+                "Debounced push + remote polling + sync on quit",
               )}
             >
               <div className="flex flex-col leading-tight">
-                <span className="font-medium">{tr("后台自动同步", "Background Auto-Sync")}</span>
+                <span className="text-[12px] font-medium" style={{ color: "var(--text-primary)" }}>
+                  {tr("后台自动同步", "Auto-Sync")}
+                </span>
                 <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                  {tr(
-                    "编辑防抖推送 · manifest.json 轮询 · 退出自动同步",
-                    "Debounced push · manifest.json poll · flush on quit",
-                  )}
+                  {tr("变更自动推送 · 退出前同步", "Auto push · Sync on quit")}
                 </span>
               </div>
-              <div className="relative inline-flex shrink-0 items-center">
-                <input
-                  type="checkbox"
-                  disabled={savingAutoSync || isBusy}
-                  checked={activeAutoSync}
-                  onChange={(e) => void handleToggleAutoSync(e.target.checked)}
-                  className="sr-only"
-                />
-                <div
-                  className="h-4.5 w-8.5 rounded-full transition-colors"
-                  style={{
-                    backgroundColor: activeAutoSync ? "var(--accent)" : "var(--border-strong)",
-                  }}
-                >
-                  <div
-                    className={cn(
-                      "mt-0.5 ml-0.5 h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform",
-                      activeAutoSync && "translate-x-4",
-                    )}
-                  />
-                </div>
-              </div>
-            </label>
+              <SettingsToggle
+                checked={activeAutoSync}
+                disabled={savingAutoSync || isBusy}
+                onChange={(checked) => void handleToggleAutoSync(checked)}
+                ariaLabel={tr("后台自动同步", "Background Auto-Sync")}
+              />
+            </div>
           </div>
 
           {/* Auto-Sync Schedule & Live Status Strip */}
@@ -1700,7 +1559,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-1.5 text-[11.5px]">
                   <span style={{ color: "var(--text-secondary)" }}>
-                    {tr("修改防抖延迟", "Edit debounce")}
+                    {tr("防抖延迟", "Debounce")}
                   </span>
                   <select
                     value={currentDebounceSecs}
@@ -1709,7 +1568,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                       void handleScheduleChange(Number(e.target.value), currentPollSecs)
                     }
                     aria-label={tr("修改防抖延迟", "Edit debounce")}
-                    className="orion-input px-2 py-1 text-[11.5px] tabular-nums"
+                    className={cn(SETTINGS_SELECT_CLASS, "tabular-nums")}
                   >
                     {debounceOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1721,7 +1580,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
 
                 <label className="inline-flex items-center gap-1.5 text-[11.5px]">
                   <span style={{ color: "var(--text-secondary)" }}>
-                    {tr("远端轮询间隔", "Remote poll")}
+                    {tr("轮询间隔", "Poll")}
                   </span>
                   <select
                     value={currentPollSecs}
@@ -1730,7 +1589,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                       void handleScheduleChange(currentDebounceSecs, Number(e.target.value))
                     }
                     aria-label={tr("远端轮询间隔", "Remote poll")}
-                    className="orion-input px-2 py-1 text-[11.5px] tabular-nums"
+                    className={cn(SETTINGS_SELECT_CLASS, "tabular-nums")}
                   >
                     {pollOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1787,83 +1646,35 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
 
           {/* Local Syncable Stats & Last Sync Summary */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div
-              className="rounded-xl border px-3.5 py-2.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <div
-                className="flex items-center gap-1.5 text-[11px]"
-                style={{ color: "var(--text-muted)" }}
-              >
-                <Database className="h-3.5 w-3.5" />
-                {tr("可同步数据记录", "Syncable Records")}
-              </div>
-              <div
-                className="mt-1 text-[16px] font-bold tabular-nums"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <AnimatedNumber value={activeStats?.totalRecords ?? 0} />
-              </div>
-              <div className="mt-0.5 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                {tr("覆盖 13 张核心业务表（不含本地密钥）", "13 core tables (excludes local secrets)")}
-              </div>
-            </div>
+            <SettingsStatTile
+              icon={<Database className="h-3.5 w-3.5" />}
+              label={tr("可同步记录", "Syncable Records")}
+              value={<AnimatedNumber value={activeStats?.totalRecords ?? 0} />}
+              sublabel={tr("13 张数据表（不含密钥）", "13 tables (no secrets)")}
+            />
 
-            <div
-              className="rounded-xl border px-3.5 py-2.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <div
-                className="flex items-center gap-1.5 text-[11px]"
-                style={{ color: "var(--text-muted)" }}
-              >
-                <ImageIcon className="h-3.5 w-3.5" />
-                {tr("附件与图片媒体", "Media Attachments")}
-              </div>
-              <div
-                className="mt-1 flex items-baseline gap-1.5 text-[16px] font-bold tabular-nums"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <AnimatedNumber value={activeStats?.mediaFilesCount ?? 0} />
-                <span className="text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
-                  ({formatSyncBytes(activeStats?.mediaTotalBytes ?? 0)})
+            <SettingsStatTile
+              icon={<ImageIcon className="h-3.5 w-3.5" />}
+              label={tr("媒体附件", "Media Files")}
+              value={
+                <span className="inline-flex items-baseline gap-1.5">
+                  <AnimatedNumber value={activeStats?.mediaFilesCount ?? 0} />
+                  <span className="text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
+                    ({formatSyncBytes(activeStats?.mediaTotalBytes ?? 0)})
+                  </span>
                 </span>
-              </div>
-              <div className="mt-0.5 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                {tr("按 SHA-256 增量同步，自动适配 Win/Mac 路径", "Incremental SHA-256 · Win/Mac path-safe")}
-              </div>
-            </div>
+              }
+              sublabel={tr("SHA-256 增量去重", "Incremental SHA-256")}
+            />
 
-            <div
-              className="rounded-xl border px-3.5 py-2.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <div
-                className="flex items-center gap-1.5 text-[11px]"
-                style={{ color: "var(--text-muted)" }}
-              >
-                <HardDrive className="h-3.5 w-3.5" />
-                {tr("最近一次同步", "Last Sync")}
-              </div>
-              <div
-                className="mt-1 truncate text-[13px] font-semibold tabular-nums"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {activeLastSyncAt ? fmtDateTime(activeLastSyncAt) : tr("尚未同步", "Never synced")}
-              </div>
-              <div className="mt-0.5 truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                {activeLastSummary
+            <SettingsStatTile
+              icon={<HardDrive className="h-3.5 w-3.5" />}
+              label={tr("最近同步", "Last Sync")}
+              value={activeLastSyncAt ? fmtDateTime(activeLastSyncAt) : tr("尚未同步", "Never synced")}
+              sublabel={
+                activeLastSummary
                   ? tr(
-                      "推送 {up} / 拉取 {down} · 附件 ↑{mup} ↓{mdown}",
+                      "↑{up} ↓{down} 条 · 附件 ↑{mup} ↓{mdown}",
                       "↑{up} ↓{down} records · ↑{mup} ↓{mdown} media",
                       {
                         up: activeLastSummary.pushedRecords,
@@ -1872,9 +1683,9 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                         mdown: activeLastSummary.mediaDownloaded,
                       },
                     )
-                  : tr("点击「立即双向同步」开始首次同步", "Click Smart Sync Now to begin")}
-              </div>
-            </div>
+                  : tr("点击「立即同步」开始", "Click Smart Sync to start")
+              }
+            />
           </div>
         </div>
       )}
@@ -1882,7 +1693,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
       {/* Local Pre-Sync Backups Accordion */}
       {backups.length > 0 && (
         <div
-          className="mt-3.5 overflow-hidden rounded-xl border"
+          className="overflow-hidden rounded-xl border"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-subtle)",
@@ -1891,18 +1702,16 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
           <button
             type="button"
             onClick={() => setBackupsOpen((v) => !v)}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
+            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <span
               className="inline-flex items-center gap-2 font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
               <Archive className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              {tr(
-                "同步前自动本地安全备份（保留最近 {count} 份）",
-                "Automatic Pre-Sync Local Backups ({count} saved)",
-                { count: backups.length },
-              )}
+              {tr("本地安全备份（{count} 份）", "Local Backups ({count})", {
+                count: backups.length,
+              })}
             </span>
             {backupsOpen ? (
               <ChevronUp className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
@@ -1931,14 +1740,14 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
                       {formatSyncBytes(b.sizeBytes)} · {b.createdAt ? fmtDateTime(b.createdAt) : ""}
                     </div>
                   </div>
-                  <button
-                    type="button"
+                  <SettingsButton
+                    variant="ghost"
+                    size="xs"
                     onClick={() => void openPath(b.path, true)}
-                    className="orion-btn-ghost px-2 py-1 text-[11px]"
+                    icon={<FolderOpen className="h-3 w-3" />}
                   >
-                    <FolderOpen className="h-3 w-3" />
-                    {tr("在文件夹中显示", "Reveal")}
-                  </button>
+                    {tr("打开位置", "Reveal")}
+                  </SettingsButton>
                 </div>
               ))}
             </div>
@@ -1948,25 +1757,14 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
 
       {/* Error Banner */}
       {lastError && (
-        <div
-          className="mt-3 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[12px]"
-          style={{
-            backgroundColor: "var(--danger-soft)",
-            borderColor: "var(--danger-border)",
-            color: "var(--danger)",
-          }}
+        <SettingsNotice
+          tone="danger"
+          icon={<AlertCircle className="h-4 w-4" />}
+          onDismiss={() => setLastError(null)}
+          dismissLabel={tr("关闭提示", "Dismiss")}
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="flex-1 break-words">{lastError}</span>
-          <button
-            type="button"
-            onClick={() => setLastError(null)}
-            className="rounded p-0.5 opacity-80 hover:opacity-100"
-            aria-label={tr("关闭提示", "Dismiss")}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          {lastError}
+        </SettingsNotice>
       )}
 
       {/* Confirmation Dialogs */}
@@ -1978,21 +1776,21 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         loading={syncingMode === "push"}
         title={
           isWebdav
-            ? tr("确认以本机数据覆盖 WebDAV 远端？", "Overwrite WebDAV Remote with Local Data?")
-            : tr("确认以本机数据覆盖同步目录？", "Overwrite Sync Folder with Local Data?")
+            ? tr("以本机数据覆盖 WebDAV？", "Overwrite WebDAV with Local Data?")
+            : tr("以本机数据覆盖同步目录？", "Overwrite Sync Folder with Local Data?")
         }
         description={
           isWebdav
             ? tr(
-                "将把当前设备的 13 张业务表与附件（按所选附件策略）全量上传至 WebDAV /orion-studio/，替换远端旧快照。其他设备尚未合并的修改将被覆盖。本机 API Key 与 WebDAV 密码不会被导出。",
-                "This replaces the WebDAV /orion-studio/ snapshot with this device's data and media. Unmerged changes from other devices will be overwritten. Local API keys and WebDAV passwords are never exported.",
+                "将以本机数据和附件替换远端 /orion-studio/ 快照，其他设备未合并的修改会被覆盖。本机密钥与密码不会导出。",
+                "Replaces the remote /orion-studio/ snapshot with local data and media. Unmerged changes from other devices will be overwritten. Secrets stay local.",
               )
             : tr(
-                "将把当前设备的 13 张业务表与附件全量原子写入同步目录，替换其中的旧快照。其他设备尚未合并到本机的修改将被覆盖。本机 API Key 与路径设置不会被导出。",
-                "This replaces the sync folder snapshot with this device's data and media using atomic writes. Unmerged changes from other devices will be overwritten. Local API keys and machine paths are never exported.",
+                "将以本机数据和附件替换同步目录中的快照，其他设备未合并的修改会被覆盖。本机密钥与路径不会导出。",
+                "Replaces the sync folder snapshot with local data and media. Unmerged changes from other devices will be overwritten. Secrets stay local.",
               )
         }
-        confirmText={isWebdav ? tr("确认推送覆盖远端", "Push & Overwrite Remote") : tr("确认推送覆盖", "Push & Overwrite Folder")}
+        confirmText={tr("确认推送覆盖", "Push & Overwrite")}
       />
 
       <ConfirmDialog
@@ -2003,14 +1801,14 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         loading={syncingMode === "pull"}
         title={
           isWebdav
-            ? tr("确认从 WebDAV 恢复并覆盖本机？", "Restore WebDAV Snapshot to This Device?")
-            : tr("确认从同步目录恢复并覆盖本机？", "Restore Sync Folder Snapshot to This Device?")
+            ? tr("从 WebDAV 恢复并覆盖本机？", "Restore from WebDAV?")
+            : tr("从同步目录恢复并覆盖本机？", "Restore from Sync Folder?")
         }
         description={tr(
-          "系统会先自动在本机 backups/ 目录创建完整的同步前安全备份（保留最近 5 份），随后以远端数据替换本机记录并拉取缺失附件。本机 Zotero/CLI 路径、API Key 与 WebDAV 凭据均会保留不受影响。",
-          "An automatic local safety backup (VACUUM INTO backups/, keeping the latest 5) will be created first. Local records will then be replaced with the remote snapshot and missing media downloaded. Machine-local paths, API keys, and WebDAV credentials are preserved.",
+          "恢复前会自动备份本机数据（保留最近 5 份），随后以远端快照替换本机记录。本机路径与密钥均保留不变。",
+          "Creates an automatic local backup (keeps latest 5) before replacing local records with the remote snapshot. Local paths and secrets are preserved.",
         )}
-        confirmText={isWebdav ? tr("备份并从 WebDAV 恢复", "Backup & Restore from WebDAV") : tr("备份并从目录恢复", "Backup & Restore from Folder")}
+        confirmText={tr("备份并恢复", "Backup & Restore")}
       />
 
       <ConfirmDialog
@@ -2019,12 +1817,12 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         onConfirm={() => void handleConfirmUnlink()}
         danger
         loading={savingFolder}
-        title={tr("确认取消关联同步文件夹？", "Unlink Sync Folder?")}
+        title={tr("取消关联同步目录？", "Unlink Sync Folder?")}
         description={tr(
-          "将清除本机记录的同步目录路径并关闭后台自动同步，但不会删除同步文件夹中的任何文件，也不会影响本机数据库。",
-          "Clears the saved sync folder path and disables background auto-sync without deleting any files in the folder or modifying your local database.",
+          "将清除目录关联并关闭自动同步，不会删除同步目录或本机数据。",
+          "Clears the linked folder and turns off auto-sync without deleting any files or local data.",
         )}
-        confirmText={tr("确认取消关联", "Unlink Folder")}
+        confirmText={tr("取消关联", "Unlink")}
       />
 
       <ConfirmDialog
@@ -2033,14 +1831,14 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
         onConfirm={() => void handleConfirmClearWebdav()}
         danger
         loading={savingDav}
-        title={tr("确认断开 WebDAV 连接？", "Disconnect WebDAV?")}
+        title={tr("断开 WebDAV 连接？", "Disconnect WebDAV?")}
         description={tr(
-          "将清除本机保存的 WebDAV 服务器地址、用户名、密码并关闭 WebDAV 后台自动同步，不会删除远端 /orion-studio/ 中的任何文件，也不会影响本机研究数据。",
-          "Clears saved WebDAV server URL, username, password, and background auto-sync without deleting any files on your WebDAV server or local research data.",
+          "将清除本机保存的 WebDAV 凭据并关闭自动同步，不会删除远端或本机数据。",
+          "Clears saved WebDAV credentials and turns off auto-sync without deleting remote or local data.",
         )}
-        confirmText={tr("确认断开连接", "Disconnect WebDAV")}
+        confirmText={tr("断开连接", "Disconnect")}
       />
-    </section>
+    </SettingsCard>
   );
 }
 

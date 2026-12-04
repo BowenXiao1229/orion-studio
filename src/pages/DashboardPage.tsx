@@ -674,7 +674,11 @@ ${logsSummary}`;
               }
               size="sm"
               dot
-              onClick={() => onNavigate(zoteroStatus?.dbExists ? "zotero" : "settings")}
+              onClick={() =>
+                zoteroStatus?.dbExists
+                  ? onNavigate("zotero")
+                  : onNavigate("settings", { settingsCategory: "zotero" })
+              }
               title={tr("点击进入 Zotero 伴读或检查配置", "Open Zotero Reader or check settings")}
             >
               {zoteroStatus ? (
@@ -702,7 +706,7 @@ ${logsSummary}`;
               <Badge
                 variant="amber"
                 size="sm"
-                onClick={() => onNavigate("settings")}
+                onClick={() => onNavigate("settings", { settingsCategory: "zotero" })}
                 title={tr(
                   "点击前往设置页一键同步回写 Zotero",
                   "Open Settings to sync pending Zotero writes",
@@ -720,7 +724,7 @@ ${logsSummary}`;
                   variant={aiStatus.ready ? "emerald" : "amber"}
                   size="sm"
                   dot
-                  onClick={() => onNavigate("settings")}
+                  onClick={() => onNavigate("settings", { settingsCategory: "ai" })}
                   title={
                     aiStatus.summary ||
                     tr(
@@ -741,7 +745,7 @@ ${logsSummary}`;
                   variant={aiStatus.ready ? "emerald" : "amber"}
                   size="sm"
                   dot
-                  onClick={() => onNavigate("settings")}
+                  onClick={() => onNavigate("settings", { settingsCategory: "ai" })}
                   title={
                     aiStatus.summary ||
                     tr(
@@ -764,7 +768,7 @@ ${logsSummary}`;
                   dot
                   onClick={() => {
                     if (aiStatus.ready) {
-                      onNavigate("settings");
+                      onNavigate("settings", { settingsCategory: "ai" });
                     } else {
                       setQuickLoginOpen(true);
                     }
@@ -792,7 +796,12 @@ ${logsSummary}`;
                 </Badge>
               )
             ) : (
-              <Badge variant="muted" size="sm" dot onClick={() => onNavigate("settings")}>
+              <Badge
+                variant="muted"
+                size="sm"
+                dot
+                onClick={() => onNavigate("settings", { settingsCategory: "ai" })}
+              >
                 <Terminal className="h-3 w-3" />
                 {tr("正在检测 AI 引擎...", "Checking AI engine...")}
               </Badge>
@@ -826,7 +835,7 @@ ${logsSummary}`;
                 );
               }}
               persistSelection
-              onOpenSettings={() => onNavigate("settings")}
+              onOpenSettings={() => onNavigate("settings", { settingsCategory: "ai" })}
             />
           </div>
         </div>
@@ -1716,7 +1725,7 @@ ${logsSummary}`;
           }}
           onSwitchToCustomApi={() => {
             setQuickLoginOpen(false);
-            onNavigate("settings");
+            onNavigate("settings", { settingsCategory: "ai" });
           }}
         />
       </Modal>

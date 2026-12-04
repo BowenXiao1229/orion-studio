@@ -14,6 +14,9 @@ fn main() {
         println!(
             "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
         );
+        // Raise Windows MSVC main-thread stack reserve from 1 MB default to 4 MB as defense-in-depth
+        // alongside heap-boxed async Tauri command Futures.
+        println!("cargo:rustc-link-arg=/STACK:4194304");
     } else {
         tauri_build::build();
     }

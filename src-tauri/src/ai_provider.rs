@@ -522,7 +522,12 @@ pub async fn execute_ai_streaming_with_images(
     let provider = resolve_effective_provider(settings, provider_override);
     if provider == "custom_api" {
         let custom_req = build_custom_api_request_from_codex(app, settings, &req);
-        return custom_api::execute_custom_api_streaming(app, active_runs, custom_req).await;
+        return Box::pin(custom_api::execute_custom_api_streaming(
+            app,
+            active_runs,
+            custom_req,
+        ))
+        .await;
     }
     if provider == agy_service::AGY_PROVIDER_ID {
         let effective_model = if req.model.trim().is_empty()
@@ -537,16 +542,22 @@ pub async fn execute_ai_streaming_with_images(
             settings.agy_path.clone(),
             effective_model,
         );
-        return agy_service::execute_agy_streaming_with_images(
+        return Box::pin(agy_service::execute_agy_streaming_with_images(
             app,
             active_runs,
             agy_req,
             image_paths,
-        )
+        ))
         .await;
     }
 
-    codex_service::execute_codex_streaming_with_images(app, active_runs, req, image_paths).await
+    Box::pin(codex_service::execute_codex_streaming_with_images(
+        app,
+        active_runs,
+        req,
+        image_paths,
+    ))
+    .await
 }
 
 /// Unified streaming AI executor (no image attachments).
@@ -573,7 +584,12 @@ pub async fn execute_ai_once(
     let provider = resolve_effective_provider(settings, provider_override);
     if provider == "custom_api" {
         let custom_req = build_custom_api_request_from_codex(app, settings, &req);
-        return custom_api::execute_custom_api_streaming(app, active_runs, custom_req).await;
+        return Box::pin(custom_api::execute_custom_api_streaming(
+            app,
+            active_runs,
+            custom_req,
+        ))
+        .await;
     }
     if provider == agy_service::AGY_PROVIDER_ID {
         let effective_model = if req.model.trim().is_empty()
@@ -588,10 +604,15 @@ pub async fn execute_ai_once(
             settings.agy_path.clone(),
             effective_model,
         );
-        return agy_service::execute_agy_once(active_runs, agy_req).await;
+        return Box::pin(agy_service::execute_agy_once(active_runs, agy_req)).await;
     }
 
-    codex_service::execute_codex_streaming(app, active_runs, req).await
+    Box::pin(codex_service::execute_codex_streaming(
+        app,
+        active_runs,
+        req,
+    ))
+    .await
 }
 
 #[cfg(test)]
@@ -732,6 +753,52 @@ mod tests {
         assert_eq!(
             resolve_effective_model_for_provider(&st, "custom_api", Some("gemini-3.8-flash")),
             "gemini-3.8-flash"
+        );
+    }
+
+    #[test]
+    fn test_ai_provider_executor_future_sizes_are_small() {
+        fn future_size_of_5<A, B, C, D, E, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C, D, E) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        fn future_size_of_6<A, B, C, D, E, G, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C, D, E, G) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        let once_size = future_size_of_5(
+            |app: &'static AppHandle,
+             runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
+             st: &'static AppSettings,
+             ov: Option<&'static str>,
+             req: CodexExecRequest| execute_ai_once(app, runs, st, ov, req),
+        );
+        assert!(
+            once_size <= 4096,
+            "execute_ai_once future size {once_size} bytes exceeds 4096 bytes"
+        );
+
+        let stream_size = future_size_of_6(
+            |app: &'static AppHandle,
+             runs: Arc<AsyncMutex<HashMap<String, oneshot::Sender<()>>>>,
+             st: &'static AppSettings,
+             ov: Option<&'static str>,
+             req: CodexExecRequest,
+             imgs: Vec<PathBuf>| {
+                execute_ai_streaming_with_images(app, runs, st, ov, req, imgs)
+            },
+        );
+        assert!(
+            stream_size <= 4096,
+            "execute_ai_streaming_with_images future size {stream_size} bytes exceeds 4096 bytes"
         );
     }
 }

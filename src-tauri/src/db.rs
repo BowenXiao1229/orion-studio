@@ -293,8 +293,9 @@ pub fn parse_codex_config_model(toml_content: &str) -> Option<String> {
             let rest = rest.trim_start();
             if let Some(after_eq) = rest.strip_prefix('=') {
                 let val_part = after_eq.split('#').next().unwrap_or("").trim();
-                let unquoted = if (val_part.starts_with('"') && val_part.ends_with('"'))
-                    || (val_part.starts_with('\'') && val_part.ends_with('\''))
+                let unquoted = if val_part.len() >= 2
+                    && ((val_part.starts_with('"') && val_part.ends_with('"'))
+                        || (val_part.starts_with('\'') && val_part.ends_with('\'')))
                 {
                     &val_part[1..val_part.len() - 1]
                 } else {
@@ -1360,5 +1361,21 @@ model = "should-ignore-section"
             )
             .unwrap();
         assert_eq!(tomb_count, 1);
+    }
+
+    #[test]
+    fn test_parse_codex_config_model_single_quote_char_no_panic() {
+        assert_eq!(parse_codex_config_model("model = \""), Some("\"".to_string()));
+        assert_eq!(parse_codex_config_model("model = '"), Some("'".to_string()));
+        assert_eq!(parse_codex_config_model("model = \"\""), None);
+        assert_eq!(parse_codex_config_model("model = ''"), None);
+        assert_eq!(
+            parse_codex_config_model("model = \"gpt-5.4\""),
+            Some("gpt-5.4".to_string())
+        );
+        assert_eq!(
+            parse_codex_config_model("model = 'gpt-5.4'"),
+            Some("gpt-5.4".to_string())
+        );
     }
 }

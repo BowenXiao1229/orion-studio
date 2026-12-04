@@ -588,6 +588,13 @@ pub async fn app_check_github_update(
     app: AppHandle,
     force: Option<bool>,
 ) -> Result<GithubUpdateInfo, String> {
+    Box::pin(app_check_github_update_inner(app, force)).await
+}
+
+async fn app_check_github_update_inner(
+    app: AppHandle,
+    force: Option<bool>,
+) -> Result<GithubUpdateInfo, String> {
     let force_refresh = force.unwrap_or(false);
     let now = Instant::now();
 
@@ -708,7 +715,7 @@ fn verify_installer_file(
     if let Some(expected_hash) = expected_sha256 {
         let mut hasher = Sha256::new();
         hasher.update(&prefix[..prefix_len]);
-        let mut buf = [0u8; 64 * 1024];
+        let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = file
                 .read(&mut buf)

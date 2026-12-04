@@ -2133,7 +2133,7 @@ async fn probe_orcid_and_homepage(ctx: &EffectiveAvatarContext) -> Vec<ScholarAv
         let u0 = urls_to_check.first().cloned();
         let u1 = urls_to_check.get(1).cloned();
         let (r0, r1) = tokio::join!(
-            async {
+            Box::pin(async {
                 match u0 {
                     Some(u) => {
                         fetch_homepage_candidate(&client, u, &ctx.name, ctx.chinese_name.as_deref())
@@ -2141,8 +2141,8 @@ async fn probe_orcid_and_homepage(ctx: &EffectiveAvatarContext) -> Vec<ScholarAv
                     }
                     None => None,
                 }
-            },
-            async {
+            }),
+            Box::pin(async {
                 match u1 {
                     Some(u) => {
                         fetch_homepage_candidate(&client, u, &ctx.name, ctx.chinese_name.as_deref())
@@ -2150,7 +2150,7 @@ async fn probe_orcid_and_homepage(ctx: &EffectiveAvatarContext) -> Vec<ScholarAv
                     }
                     None => None,
                 }
-            },
+            }),
         );
         [r0, r1].into_iter().flatten().take(1).collect()
     };
@@ -3028,18 +3028,18 @@ async fn probe_bing_portraits(ctx: &EffectiveAvatarContext) -> Vec<ScholarAvatar
     let q0 = queries.first().cloned();
     let q1 = queries.get(1).cloned();
     let (raw0, raw1) = tokio::join!(
-        async {
+        Box::pin(async {
             match q0 {
                 Some(q) => fetch_one(q).await,
                 None => Vec::new(),
             }
-        },
-        async {
+        }),
+        Box::pin(async {
             match q1 {
                 Some(q) => fetch_one(q).await,
                 None => Vec::new(),
             }
-        },
+        }),
     );
 
     let mut candidates: Vec<(BingScoreDetail, ScholarAvatarCandidate)> = Vec::new();
@@ -3124,24 +3124,24 @@ async fn probe_bing_portraits(ctx: &EffectiveAvatarContext) -> Vec<ScholarAvatar
                     .map(|&i| candidates[i].1.page_url.clone());
 
                 let (v0, v1, v2) = tokio::join!(
-                    async {
+                    Box::pin(async {
                         match u0 {
                             Some(ref u) => verify_page_body_identity(&page_client, u, ctx).await,
                             None => false,
                         }
-                    },
-                    async {
+                    }),
+                    Box::pin(async {
                         match u1 {
                             Some(ref u) => verify_page_body_identity(&page_client, u, ctx).await,
                             None => false,
                         }
-                    },
-                    async {
+                    }),
+                    Box::pin(async {
                         match u2 {
                             Some(ref u) => verify_page_body_identity(&page_client, u, ctx).await,
                             None => false,
                         }
-                    },
+                    }),
                 );
 
                 for (slot, ok) in [v0, v1, v2].into_iter().enumerate() {
@@ -3929,18 +3929,18 @@ async fn probe_institution_website_direct(
         let q0 = queries.first().cloned();
         let q1 = queries.get(1).cloned();
         let (urls0, urls1) = tokio::join!(
-            async {
+            Box::pin(async {
                 match q0 {
                     Some(ref q) => search_bing_web_urls(&client, q).await,
                     None => Vec::new(),
                 }
-            },
-            async {
+            }),
+            Box::pin(async {
                 match q1 {
                     Some(ref q) => search_bing_web_urls(&client, q).await,
                     None => Vec::new(),
                 }
-            },
+            }),
         );
 
         let mut scored_urls: Vec<(i32, String)> = Vec::new();
@@ -3964,7 +3964,7 @@ async fn probe_institution_website_direct(
         let u0 = scored_urls.first().map(|(_, u)| u.clone());
         let u1 = scored_urls.get(1).map(|(_, u)| u.clone());
         let ((_, c0), (_, c1)) = tokio::join!(
-            async {
+            Box::pin(async {
                 match u0 {
                     Some(ref u) => {
                         fetch_institution_page_candidates(
@@ -3978,8 +3978,8 @@ async fn probe_institution_website_direct(
                     }
                     None => (false, Vec::new()),
                 }
-            },
-            async {
+            }),
+            Box::pin(async {
                 match u1 {
                     Some(ref u) => {
                         fetch_institution_page_candidates(
@@ -3993,7 +3993,7 @@ async fn probe_institution_website_direct(
                     }
                     None => (false, Vec::new()),
                 }
-            },
+            }),
         );
 
         let mut out = Vec::new();
@@ -4237,18 +4237,18 @@ async fn probe_institution_website_with_ai(
         let fq0 = fallback_queries.first().cloned();
         let fq1 = fallback_queries.get(1).cloned();
         let (r0, r1) = tokio::join!(
-            async {
+            Box::pin(async {
                 match fq0 {
                     Some(ref q) => search_bing_web_urls(&client, q).await,
                     None => Vec::new(),
                 }
-            },
-            async {
+            }),
+            Box::pin(async {
                 match fq1 {
                     Some(ref q) => search_bing_web_urls(&client, q).await,
                     None => Vec::new(),
                 }
-            },
+            }),
         );
         for u in r0.into_iter().chain(r1.into_iter()) {
             if !seen_pages.insert(u.clone()) {
@@ -4287,7 +4287,7 @@ async fn probe_institution_website_with_ai(
         Duration::from_secs(fetch_budget),
         async {
             tokio::join!(
-                async {
+                Box::pin(async {
                     match u0 {
                         Some(ref u) => {
                             fetch_institution_page_candidates(
@@ -4301,8 +4301,8 @@ async fn probe_institution_website_with_ai(
                         }
                         None => (false, Vec::new()),
                     }
-                },
-                async {
+                }),
+                Box::pin(async {
                     match u1 {
                         Some(ref u) => {
                             fetch_institution_page_candidates(
@@ -4316,8 +4316,8 @@ async fn probe_institution_website_with_ai(
                         }
                         None => (false, Vec::new()),
                     }
-                },
-                async {
+                }),
+                Box::pin(async {
                     match u2 {
                         Some(ref u) => {
                             fetch_institution_page_candidates(
@@ -4331,7 +4331,7 @@ async fn probe_institution_website_with_ai(
                         }
                         None => (false, Vec::new()),
                     }
-                },
+                }),
             )
         },
     )
@@ -4711,7 +4711,9 @@ async fn resolve_avatar_core(
         && looks_like_chinese_scholar(&input.name, input.affiliation.as_deref())
     {
         if let Some(app_handle) = app {
-            if let Some(zh_id) = ai_resolve_chinese_identity(app_handle, state, input).await {
+            if let Some(zh_id) =
+                Box::pin(ai_resolve_chinese_identity(app_handle, state, input)).await
+            {
                 let conf = zh_id.confidence.trim().to_ascii_lowercase();
                 let cand_zh = zh_id.chinese_name.trim();
                 if conf != "low"
@@ -4766,12 +4768,12 @@ async fn resolve_avatar_core(
     // Phase 1: Concurrent fast probes — ORCID/Homepage, Wikipedia, Wikidata, Baidu Baike,
     // Direct Institution Website Search, and Bing Portrait Search + Page Verification
     let (hp_cands, wiki_cands, wd_cands, bk_cands, inst_web_cands, bing_cands) = tokio::join!(
-        probe_orcid_and_homepage(&ctx),
-        probe_wikipedia_portrait(&ctx),
-        probe_wikidata_portrait(&ctx),
-        probe_baidu_baike_portrait(&ctx),
-        probe_institution_website_direct(&ctx),
-        probe_bing_portraits(&ctx),
+        Box::pin(probe_orcid_and_homepage(&ctx)),
+        Box::pin(probe_wikipedia_portrait(&ctx)),
+        Box::pin(probe_wikidata_portrait(&ctx)),
+        Box::pin(probe_baidu_baike_portrait(&ctx)),
+        Box::pin(probe_institution_website_direct(&ctx)),
+        Box::pin(probe_bing_portraits(&ctx)),
     );
 
     let mut all_candidates: Vec<ScholarAvatarCandidate> = Vec::new();
@@ -4832,8 +4834,13 @@ async fn resolve_avatar_core(
     if should_run_ai_website {
         if let Some(app_handle) = app {
             ran_ai_website_search = true;
-            let ai_web =
-                probe_institution_website_with_ai(app_handle, state, &ctx, remaining_secs()).await;
+            let ai_web = Box::pin(probe_institution_website_with_ai(
+                app_handle,
+                state,
+                &ctx,
+                remaining_secs(),
+            ))
+            .await;
 
             let mut zh_updated = false;
             if let Some(zh) = ai_web.discovered_chinese_name {
@@ -4870,7 +4877,7 @@ async fn resolve_avatar_core(
             } else if zh_updated && remaining_secs() >= 5 {
                 if let Ok(extra_bk) = tokio::time::timeout(
                     Duration::from_secs(3),
-                    probe_baidu_baike_portrait(&ctx),
+                    Box::pin(probe_baidu_baike_portrait(&ctx)),
                 )
                 .await
                 {
@@ -4896,8 +4903,14 @@ async fn resolve_avatar_core(
     if use_ai && !has_authoritative(&all_candidates, common_name) && remaining_secs() >= 9 {
         if let Some(app_handle) = app {
             let verify_timeout = remaining_secs().saturating_sub(3).clamp(6, 12);
-            match ai_verify_avatar_pick(app_handle, state, &ctx, &all_candidates, verify_timeout)
-                .await
+            match Box::pin(ai_verify_avatar_pick(
+                app_handle,
+                state,
+                &ctx,
+                &all_candidates,
+                verify_timeout,
+            ))
+            .await
             {
                 AiVerifyOutcome::Confirmed(best_idx) => {
                     let mut picked = all_candidates.remove(best_idx);
@@ -4920,31 +4933,36 @@ async fn resolve_avatar_core(
         }
     }
 
-    let mut downloaded = try_download_verified_candidates(
+    let mut downloaded = Box::pin(try_download_verified_candidates(
         &all_candidates,
         has_affiliation,
         common_name,
         cache_dir,
         stem,
         remaining_secs().min(9),
-    )
+    ))
     .await;
 
     if downloaded.is_none() && use_ai && !ran_ai_website_search && remaining_secs() >= 10 {
         if let Some(app_handle) = app {
-            let ai_web =
-                probe_institution_website_with_ai(app_handle, state, &ctx, remaining_secs()).await;
+            let ai_web = Box::pin(probe_institution_website_with_ai(
+                app_handle,
+                state,
+                &ctx,
+                remaining_secs(),
+            ))
+            .await;
             if !ai_web.candidates.is_empty() {
                 let fresh = ai_web.candidates.clone();
                 merge_unique_candidates(&mut all_candidates, ai_web.candidates, 8);
-                downloaded = try_download_verified_candidates(
+                downloaded = Box::pin(try_download_verified_candidates(
                     &fresh,
                     has_affiliation,
                     common_name,
                     cache_dir,
                     stem,
                     remaining_secs().min(6),
-                )
+                ))
                 .await;
             }
         }
@@ -5036,7 +5054,7 @@ pub async fn resolve_avatar_internal(
 
     match tokio::time::timeout(
         Duration::from_secs(budget_secs),
-        resolve_avatar_core(
+        Box::pin(resolve_avatar_core(
             app,
             state,
             input,
@@ -5044,7 +5062,7 @@ pub async fn resolve_avatar_internal(
             &stem,
             force_refresh,
             budget_secs.saturating_sub(2),
-        ),
+        )),
     )
     .await
     {
@@ -5077,9 +5095,12 @@ pub async fn scholar_resolve_avatar(
     state: State<'_, AppState>,
     payload: ScholarAvatarResolveInput,
 ) -> Result<ScholarAvatarResolveResult, String> {
-    resolve_avatar_internal(Some(&app), &state, &payload)
-        .await
-        .map_err(|e| e.to_string())
+    Box::pin(async move {
+        resolve_avatar_internal(Some(&app), &state, &payload)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -5088,11 +5109,22 @@ pub async fn scholar_set_avatar(
     scholar_id: String,
     avatar_source: String,
 ) -> Result<Scholar, String> {
+    Box::pin(async move {
+        scholar_set_avatar_inner(&state, scholar_id, avatar_source).await
+    })
+    .await
+}
+
+async fn scholar_set_avatar_inner(
+    state: &AppState,
+    scholar_id: String,
+    avatar_source: String,
+) -> Result<Scholar, String> {
     let sid = scholar_id.trim();
     if sid.is_empty() {
         return Err("scholarId 不能为空".to_string());
     }
-    let cache_dir = avatars_cache_dir(&state).map_err(|e| e.to_string())?;
+    let cache_dir = avatars_cache_dir(state).map_err(|e| e.to_string())?;
     let stem = format!("scholar_{}", fnv1a_hex(sid));
 
     let src = avatar_source.trim();
@@ -5745,5 +5777,68 @@ mod tests {
         assert_eq!(compute_ai_timeout_pair(16), Some((14, 16)));
         let (inner, outer) = compute_ai_timeout_pair(16).unwrap();
         assert!(outer >= inner + 2);
+    }
+
+    #[test]
+    fn test_scholar_avatar_future_sizes_are_small() {
+        fn future_size_of_3<A, B, C, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        fn future_size_of_7<A, B, C, D, E, G, H, Fut, F>(_: F) -> usize
+        where
+            F: FnOnce(A, B, C, D, E, G, H) -> Fut,
+            Fut: std::future::Future,
+        {
+            std::mem::size_of::<Fut>()
+        }
+
+        let cmd_size = future_size_of_3(
+            |a: AppHandle, s: State<'static, AppState>, p: ScholarAvatarResolveInput| {
+                scholar_resolve_avatar(a, s, p)
+            },
+        );
+        assert!(
+            cmd_size <= 2048,
+            "scholar_resolve_avatar command future size {cmd_size} bytes exceeds 2048 bytes"
+        );
+
+        let set_cmd_size = future_size_of_3(
+            |s: State<'static, AppState>, id: String, src: String| {
+                scholar_set_avatar(s, id, src)
+            },
+        );
+        assert!(
+            set_cmd_size <= 2048,
+            "scholar_set_avatar command future size {set_cmd_size} bytes exceeds 2048 bytes"
+        );
+
+        let internal_size = future_size_of_3(
+            |a: Option<&'static AppHandle>,
+             s: &'static AppState,
+             p: &'static ScholarAvatarResolveInput| { resolve_avatar_internal(a, s, p) },
+        );
+        assert!(
+            internal_size <= 4096,
+            "resolve_avatar_internal future size {internal_size} bytes exceeds 4096 bytes"
+        );
+
+        let core_size = future_size_of_7(
+            |a: Option<&'static AppHandle>,
+             s: &'static AppState,
+             p: &'static ScholarAvatarResolveInput,
+             d: &'static Path,
+             stem: &'static str,
+             force: bool,
+             budget: u64| { resolve_avatar_core(a, s, p, d, stem, force, budget) },
+        );
+        assert!(
+            core_size <= 8192,
+            "resolve_avatar_core future size {core_size} bytes exceeds 8192 bytes"
+        );
     }
 }

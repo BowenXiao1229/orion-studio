@@ -12,6 +12,15 @@ import { SpringModal } from "./Motion";
 // ============================================================
 // Shared Page Navigation Contract
 // ============================================================
+export type SettingsCategoryId =
+  | "general"
+  | "ai"
+  | "academic"
+  | "zotero"
+  | "sync"
+  | "system"
+  | "all";
+
 export interface PageNavContext {
   zoteroItemKey?: string;
   ideaId?: string;
@@ -20,6 +29,7 @@ export interface PageNavContext {
   labDate?: string;
   logId?: string;
   scholarsUnreadOnly?: boolean;
+  settingsCategory?: SettingsCategoryId;
 }
 
 export interface PageProps {

@@ -4,7 +4,6 @@ import {
   Check,
   CheckCircle2,
   KeyRound,
-  Loader2,
   Plus,
   PlugZap,
   RefreshCw,
@@ -18,6 +17,11 @@ import { Badge, cn, getErrorMessage } from "./SharedUi";
 import { AnimatedNumber, MotionCollapse } from "./Motion";
 import { useToast } from "./ToastContext";
 import { useI18n } from "./I18nContext";
+import {
+  SETTINGS_INPUT_MONO_CLASS,
+  SettingsButton,
+  SettingsField,
+} from "./settings/SettingsPrimitives";
 
 export interface CustomApiPreset {
   id: string;
@@ -364,7 +368,7 @@ export function CustomApiConfigPanel({
       {/* 1. Quick Provider Presets */}
       <div>
         <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-          {tr("快速预设（OpenAI 兼容接口）", "Quick Presets (OpenAI-Compatible)")}
+          {tr("快速预设", "Presets")}
         </div>
         <div className="flex flex-wrap gap-1.5">
           {CUSTOM_API_PRESETS.map((preset) => {
@@ -374,7 +378,7 @@ export function CustomApiConfigPanel({
                 key={preset.id}
                 type="button"
                 onClick={() => handleSelectPreset(preset)}
-                className="rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors"
+                className="h-7 cursor-pointer rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors"
                 style={{
                   backgroundColor: active ? "var(--accent-soft)" : "var(--bg-surface)",
                   borderColor: active ? "var(--accent)" : "var(--border-subtle)",
@@ -390,40 +394,24 @@ export function CustomApiConfigPanel({
 
       {/* 2. Base URL & API Key */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-        <div>
-          <label
-            className="mb-1.5 block text-[12px] font-medium"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            API Base URL *
-          </label>
+        <SettingsField
+          label="API Base URL *"
+          hint={tr("自动补全 /v1，支持中转与 Ollama", "Auto-appends /v1; supports proxies & Ollama")}
+        >
           <input
             type="url"
             value={baseUrl}
             onChange={(e) => onBaseUrlChange(e.target.value)}
             placeholder="https://api.openai.com/v1"
-            className="orion-input w-full px-3 py-2 font-mono text-[12.5px]"
+            className={SETTINGS_INPUT_MONO_CLASS}
           />
-          <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {tr(
-              "支持自动补全 /v1，兼容官方、中转站与本地 Ollama",
-              "Auto-appends /v1; works with official endpoints, proxies, and local Ollama",
-            )}
-          </p>
-        </div>
+        </SettingsField>
 
-        <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <label
-              className="text-[12px] font-medium"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              {isLocalOllama
-                ? tr("API Key（只写不回显 · Ollama 可留空）", "API Key (write-only · optional for Ollama)")
-                : tr("API Key（只写不回显）", "API Key (write-only)")}
-            </label>
-            {apiKeySet && (
-              <div className="flex items-center gap-1.5">
+        <SettingsField
+          label={isLocalOllama ? tr("API Key（Ollama 可选）", "API Key (optional)") : "API Key"}
+          labelExtra={
+            apiKeySet && (
+              <>
                 <Badge variant="emerald" size="xs">
                   <KeyRound className="h-2.5 w-2.5" />
                   {tr("已保存", "Saved")}
@@ -433,15 +421,16 @@ export function CustomApiConfigPanel({
                     type="button"
                     disabled={clearingKey}
                     onClick={() => void handleClearKeyClick()}
-                    className="text-[11px] hover:underline disabled:opacity-50"
+                    className="cursor-pointer text-[11px] hover:underline disabled:opacity-50"
                     style={{ color: "var(--danger)" }}
                   >
-                    {clearingKey ? tr("清除中...", "Clearing...") : tr("清除密钥", "Clear Key")}
+                    {clearingKey ? tr("清除中...", "Clearing...") : tr("清除", "Clear")}
                   </button>
                 )}
-              </div>
-            )}
-          </div>
+              </>
+            )
+          }
+        >
           <input
             type="password"
             value={apiKeyInput}
@@ -449,49 +438,43 @@ export function CustomApiConfigPanel({
             autoComplete="new-password"
             placeholder={
               apiKeySet
-                ? tr("已安全保存（留空保持不变，输入将覆盖）", "Saved securely (leave blank to keep)")
+                ? tr("已保存，留空不变", "Saved (leave blank to keep)")
                 : isLocalOllama
-                  ? tr("本地 Ollama 可留空", "Optional for local Ollama")
+                  ? tr("本地 Ollama 可留空", "Optional for Ollama")
                   : "sk-..."
             }
-            className="orion-input w-full px-3 py-2 font-mono text-[12.5px]"
+            className={SETTINGS_INPUT_MONO_CLASS}
           />
-        </div>
+        </SettingsField>
       </div>
 
       {/* 3. Auto-Discovery & Test Connection Action Bar */}
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={discovering || !baseUrl.trim()}
+        <SettingsButton
+          variant="secondary"
+          size="sm"
+          loading={discovering}
+          disabled={!baseUrl.trim()}
           onClick={() => void handleDiscoverModels()}
-          className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+          icon={<RefreshCw className="h-3.5 w-3.5" />}
         >
-          {discovering ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          {tr("自动识别模型", "Discover Models")}
-        </button>
+          {tr("识别模型", "Discover Models")}
+        </SettingsButton>
 
-        <button
-          type="button"
-          disabled={testing || !baseUrl.trim()}
+        <SettingsButton
+          variant="secondary"
+          size="sm"
+          loading={testing}
+          disabled={!baseUrl.trim()}
           onClick={() => void handleTestConnection()}
-          className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+          icon={<PlugZap className="h-3.5 w-3.5" />}
         >
-          {testing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <PlugZap className="h-3.5 w-3.5" />
-          )}
           {tr("测试连接", "Test Connection")}
-        </button>
+        </SettingsButton>
 
         {testResult && (
           <span
-            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px]"
             style={{
               backgroundColor: testResult.ok ? "var(--emerald-soft)" : "var(--danger-soft)",
               borderColor: testResult.ok ? "var(--emerald-border)" : "var(--danger-border)",
@@ -503,7 +486,7 @@ export function CustomApiConfigPanel({
             ) : (
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>
+            <span className="truncate">
               {testResult.message}
               {testResult.latencyMs > 0 && (
                 <>
@@ -533,20 +516,18 @@ export function CustomApiConfigPanel({
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>
-                {tr("已自动识别 ", "Detected ")}
+                {tr("已识别 ", "Detected ")}
                 <AnimatedNumber value={discoveredModels.length} className="font-semibold" />
-                {tr(" 个可用模型", " available models")}
-                {modelSearch.trim() ? (
+                {tr(" 个模型", " models")}
+                {modelSearch.trim() && (
                   <>
                     {tr(" · 匹配 ", " · matching ")}
                     <AnimatedNumber value={filteredDiscovered.length} />
                   </>
-                ) : (
-                  tr("，点击下方列表即可选用", " — click one below to select")
                 )}
               </span>
             </span>
-            <div className="relative w-48">
+            <div className="relative w-44">
               <Search
                 className="pointer-events-none absolute top-1/2 left-2.5 h-3 w-3 -translate-y-1/2"
                 style={{ color: "var(--text-muted)" }}
@@ -555,13 +536,13 @@ export function CustomApiConfigPanel({
                 type="text"
                 value={modelSearch}
                 onChange={(e) => setModelSearch(e.target.value)}
-                placeholder={tr("筛选识别的模型...", "Filter detected models...")}
+                placeholder={tr("筛选模型...", "Filter models...")}
                 className="orion-input h-7 w-full pr-2 pl-7 text-[11.5px]"
               />
             </div>
           </div>
 
-          <div className="max-h-40 grid grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
+          <div className="grid max-h-40 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
             {filteredDiscovered.map((m) => {
               const selected = model.trim() === m.id;
               return (
@@ -570,7 +551,7 @@ export function CustomApiConfigPanel({
                   type="button"
                   data-ripple="true"
                   onClick={() => onModelChange(m.id)}
-                  className="flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11.5px] transition-colors"
+                  className="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11.5px] transition-colors"
                   style={{
                     backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-elevated)",
                     borderColor: selected ? "var(--accent)" : "var(--border-subtle)",
@@ -584,11 +565,7 @@ export function CustomApiConfigPanel({
             })}
             {filteredDiscovered.length === 0 && (
               <div className="col-span-full py-2 text-center text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {tr(
-                  "未找到匹配 “{q}” 的模型，可直接在下方手动填写",
-                  'No models matching "{q}". Enter a model ID below.',
-                  { q: modelSearch.trim() },
-                )}
+                {tr("无匹配模型，请在下方手动输入", "No match. Enter a model ID below.")}
               </div>
             )}
           </div>
@@ -610,7 +587,7 @@ export function CustomApiConfigPanel({
             <span>
               {discoveryMessage ||
                 tr(
-                  "未能自动识别模型列表，请手动填写模型名称",
+                  "未能自动识别模型，请手动填写模型 ID",
                   "Could not auto-discover models. Enter a model ID manually.",
                 )}
             </span>
@@ -622,10 +599,10 @@ export function CustomApiConfigPanel({
             className="text-[12px] font-semibold"
             style={{ color: "var(--text-primary)" }}
           >
-            {tr("手动填写模型名称 (Model ID) *", "Model ID *")}
+            {tr("模型 ID *", "Model ID *")}
           </label>
           <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {tr("支持任意模型名", "Any model ID supported")}
+            {tr("支持任意名称", "Any model ID")}
           </span>
         </div>
 
@@ -635,30 +612,27 @@ export function CustomApiConfigPanel({
             type="text"
             value={model}
             onChange={(e) => onModelChange(e.target.value)}
-            placeholder={tr(
-              "例如：gpt-4o / deepseek-chat / claude-sonnet-4 / llama3.1:8b",
-              "e.g., gpt-4o / deepseek-chat / claude-sonnet-4 / llama3.1:8b",
-            )}
-            className="orion-input flex-1 px-3 py-2 font-mono text-[12.5px]"
+            placeholder="gpt-4o / deepseek-chat / claude-sonnet-4"
+            className={cn(SETTINGS_INPUT_MONO_CLASS, "flex-1")}
           />
-          <button
-            type="button"
+          <SettingsButton
+            variant="secondary"
+            size="md"
             disabled={!model.trim()}
             onClick={() => void handleSaveToCommonModels()}
-            className="orion-btn-secondary shrink-0 px-3 py-2 text-[12px]"
+            icon={<Plus className="h-3.5 w-3.5" />}
           >
-            <Plus className="h-3.5 w-3.5" />
-            {tr("保存到常用模型", "Save Model")}
-          </button>
+            {tr("加入常用", "Save")}
+          </SettingsButton>
         </div>
 
         {/* Saved Common Models Chips */}
         {savedModels.length > 0 && (
           <div className="pt-1">
             <div className="mb-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              {tr("已保存常用模型（", "Saved models (")}
+              {tr("常用模型（", "Saved models (")}
               <AnimatedNumber value={savedModels.length} />
-              {tr(" 个 · 点击一键切换）", " · click to switch)")}
+              {tr("）", ")")}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {savedModels.map((item) => {
@@ -676,14 +650,14 @@ export function CustomApiConfigPanel({
                     <button
                       type="button"
                       onClick={() => onModelChange(item)}
-                      className="hover:underline"
+                      className="cursor-pointer hover:underline"
                     >
                       {item}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleRemoveSavedModel(item)}
-                      className="opacity-65 hover:opacity-100"
+                      className="cursor-pointer opacity-65 hover:opacity-100"
                       aria-label={tr("移除常用模型 {item}", "Remove saved model {item}", { item })}
                     >
                       <X className="h-3 w-3" />

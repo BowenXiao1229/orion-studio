@@ -711,6 +711,14 @@ pub async fn journal_lookup_metric(
     venue: String,
     allow_remote: Option<bool>,
 ) -> Result<Option<JournalMetrics>, String> {
+    Box::pin(journal_lookup_metric_inner(state.inner(), venue, allow_remote)).await
+}
+
+async fn journal_lookup_metric_inner(
+    state: &AppState,
+    venue: String,
+    allow_remote: Option<bool>,
+) -> Result<Option<JournalMetrics>, String> {
     let trimmed = venue.trim().to_string();
     if trimmed.is_empty() || is_preprint_venue(&trimmed) {
         return Ok(None);
@@ -755,6 +763,19 @@ pub async fn journal_lookup_metric(
 #[tauri::command]
 pub async fn scholar_enrich_journal_metrics(
     state: State<'_, AppState>,
+    paper_ids: Option<Vec<String>>,
+    force_refresh: Option<bool>,
+) -> Result<JournalEnrichReport, String> {
+    Box::pin(scholar_enrich_journal_metrics_inner(
+        state.inner(),
+        paper_ids,
+        force_refresh,
+    ))
+    .await
+}
+
+async fn scholar_enrich_journal_metrics_inner(
+    state: &AppState,
     paper_ids: Option<Vec<String>>,
     force_refresh: Option<bool>,
 ) -> Result<JournalEnrichReport, String> {

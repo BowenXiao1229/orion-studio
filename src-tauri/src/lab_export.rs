@@ -270,10 +270,11 @@ fn localize_log_status(status: &str, is_en: bool) -> (&'static str, &'static str
 
 fn format_time_hm(iso: &str) -> String {
     let trimmed = iso.trim();
-    if trimmed.len() >= 16 {
-        if let Some(t_idx) = trimmed.find('T') {
-            if t_idx + 6 <= trimmed.len() {
-                return trimmed[t_idx + 1..t_idx + 6].to_string();
+    if trimmed.chars().count() >= 16 {
+        if let Some((_, after_t)) = trimmed.split_once('T') {
+            let hm: String = after_t.chars().take(5).collect();
+            if hm.chars().count() == 5 {
+                return hm;
             }
         }
         return trimmed.chars().skip(11).take(5).collect();
@@ -2233,32 +2234,37 @@ pub async fn lab_export_all_records(
     state: State<'_, AppState>,
     payload: LabExportPayload,
 ) -> Result<LabExportResult, String> {
-    let filters = LabExportFilters {
-        date_from: payload.date_from.clone(),
-        date_to: payload.date_to.clone(),
-        research_line: payload.research_line.clone(),
-        include_notes: payload.include_notes,
-        include_logs: payload.include_logs,
-        include_sops: payload.include_sops,
-    };
+    Box::pin(async move {
+        let filters = LabExportFilters {
+            date_from: payload.date_from.clone(),
+            date_to: payload.date_to.clone(),
+            research_line: payload.research_line.clone(),
+            include_notes: payload.include_notes,
+            include_logs: payload.include_logs,
+            include_sops: payload.include_sops,
+        };
 
-    let (ds, db_path, cache_dir) = {
-        let conn = state.lock_db().map_err(|e| e.to_string())?;
-        let ds = collect_lab_export_dataset(&conn, &filters).map_err(|e| e.to_string())?;
-        (ds, state.db_path.clone(), state.cache_dir.clone())
-    };
+        let (ds, db_path, cache_dir) = {
+            let conn = state.lock_db().map_err(|e| e.to_string())?;
+            let ds = collect_lab_export_dataset(&conn, &filters).map_err(|e| e.to_string())?;
+            (ds, state.db_path.clone(), state.cache_dir.clone())
+        };
 
-    let generated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
-    match payload.format.trim().to_ascii_lowercase().as_str() {
-        "markdown_zip" | "zip" => export_markdown_zip_inner(&ds, &db_path, &payload, &generated_at)
-            .map_err(|e| e.to_string()),
-        "json" => export_json_inner(&ds, &db_path, &payload, &generated_at)
-            .map_err(|e| e.to_string()),
-        "pdf" => Ok(export_pdf_inner(&ds, &db_path, &cache_dir, &payload, &generated_at).await),
-        other => Err(format!(
-            "不支持的导出格式 '{other}'（支持 markdown_zip / pdf / json）"
-        )),
-    }
+        let generated_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
+        match payload.format.trim().to_ascii_lowercase().as_str() {
+            "markdown_zip" | "zip" => {
+                export_markdown_zip_inner(&ds, &db_path, &payload, &generated_at)
+                    .map_err(|e| e.to_string())
+            }
+            "json" => export_json_inner(&ds, &db_path, &payload, &generated_at)
+                .map_err(|e| e.to_string()),
+            "pdf" => Ok(export_pdf_inner(&ds, &db_path, &cache_dir, &payload, &generated_at).await),
+            other => Err(format!(
+                "不支持的导出格式 '{other}'（支持 markdown_zip / pdf / json）"
+            )),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2550,5 +2556,17 @@ mod tests {
         assert!(html.contains("<span class=\"mention-chip\">@Batch #1 WB</span>"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_format_time_hm_malformed_utf8_safe() {
+        assert_eq!(format_time_hm("2026-12-04T09:45:12Z"), "09:45");
+        assert_eq!(format_time_hm("2026-12-04 09:45:12"), "09:45");
+        assert_eq!(format_time_hm("2026-12-04"), "");
+        // Malformed 'T' followed by multi-byte UTF-8 characters must never panic
+        assert_eq!(format_time_hm("2026-12-04T中文测试时间"), "中文测试时");
+        assert_eq!(format_time_hm("2026-12-04T中"), "");
+        assert_eq!(format_time_hm("2026-12-04T中文12"), "");
+        assert_eq!(format_time_hm("2026-12-04T中1:23:45"), "中1:23");
     }
 }
