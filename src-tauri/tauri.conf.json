@@ -53,7 +53,8 @@
       "nsis": {
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": true,
-        "installMode": "both"
+        "installMode": "both",
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   }

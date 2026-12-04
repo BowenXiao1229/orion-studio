@@ -351,37 +351,325 @@ pub fn verify_installer_header(prefix: &[u8], target_os: &str) -> Result<(), Str
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsInstallScope {
+    CurrentUser,
+    AllUsers,
+}
+
+impl WindowsInstallScope {
+    pub fn nsis_flag(self) -> &'static str {
+        match self {
+            Self::CurrentUser => "/CURRENTUSER",
+            Self::AllUsers => "/ALLUSERS",
+        }
+    }
+
+    pub fn shell_execute_verb(self) -> &'static str {
+        match self {
+            // AllUsers writes to Program Files / HKLM; using "runas" ensures even standard
+            // (non-admin) Windows accounts receive an Over-The-Shoulder UAC prompt instead of
+            // MultiUser.nsh silently aborting under RequestExecutionLevel highest + /S.
+            Self::AllUsers => "runas",
+            // CurrentUser writes to the active user's profile / HKCU; avoid forcing elevation
+            // into a different administrator account's %LOCALAPPDATA%.
+            Self::CurrentUser => "open",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsInstallRecord {
+    pub install_dir: Option<PathBuf>,
+    pub has_uninstall_entry: bool,
+}
+
+impl WindowsInstallRecord {
+    pub fn is_installed(&self) -> bool {
+        self.install_dir.is_some() || self.has_uninstall_entry
+    }
+
+    /// Build a record from raw Windows registry string values.
+    /// Intentionally ignores `"Installer Language"` written by `MUI_LANGDLL_DISPLAY` under
+    /// `HKCU\Software\orionstudio\Orion Studio` even on pure per-machine installations.
+    pub fn from_registry_values(
+        default_install_dir: Option<&str>,
+        uninstall_install_location: Option<&str>,
+        uninstall_string: Option<&str>,
+        display_version: Option<&str>,
+    ) -> Self {
+        let dir_from_default = default_install_dir.and_then(normalize_windows_dir_path);
+        let dir_from_location = uninstall_install_location.and_then(normalize_windows_dir_path);
+        let dir_from_uninstall = uninstall_string.and_then(extract_install_dir_from_uninstall_string);
+
+        let has_uninstall_entry = uninstall_string.is_some_and(|s| !s.trim().is_empty())
+            || uninstall_install_location.is_some_and(|s| !s.trim().is_empty())
+            || display_version.is_some_and(|s| !s.trim().is_empty());
+
+        Self {
+            install_dir: dir_from_default
+                .or(dir_from_location)
+                .or(dir_from_uninstall),
+            has_uninstall_entry,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsRegistryProbe {
+    pub hkcu: WindowsInstallRecord,
+    pub hklm: WindowsInstallRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsNsisLaunchPlan {
+    pub scope: WindowsInstallScope,
+    pub target_dir: Option<PathBuf>,
+    pub verb: &'static str,
+    pub args: String,
+    pub dual_install_detected: bool,
+}
+
+fn normalize_windows_dir_string(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s = s[1..s.len() - 1].trim();
+    }
+    let s = s.strip_prefix(r"\\?\").unwrap_or(s).trim();
+    if s.is_empty() || s.contains('"') || s.chars().any(|c| c.is_control()) {
+        return None;
+    }
+
+    let mut normalized = s.replace('/', r"\");
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+pub fn normalize_windows_dir_path(raw: &str) -> Option<PathBuf> {
+    normalize_windows_dir_string(raw).map(PathBuf::from)
+}
+
+fn windows_parent_dir_string(exe_raw: &str) -> Option<String> {
+    let clean = normalize_windows_dir_string(exe_raw)?;
+    let (parent, _) = clean.rsplit_once('\\')?;
+    let parent_str = if parent.len() == 2 && parent.ends_with(':') {
+        format!(r"{parent}\")
+    } else {
+        parent.to_string()
+    };
+    normalize_windows_dir_string(&parent_str)
+}
+
+pub fn extract_install_dir_from_uninstall_string(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let exe_candidate = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end_quote = rest.find('"')?;
+        &rest[..end_quote]
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut offset = 0;
+        let mut found = trimmed;
+        while let Some(rel) = lower[offset..].find(".exe") {
+            let end = offset + rel + 4;
+            if end == bytes.len() || bytes[end].is_ascii_whitespace() {
+                found = &trimmed[..end];
+                break;
+            }
+            offset = end;
+        }
+        found
+    };
+
+    if !exe_candidate.trim().to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+
+    windows_parent_dir_string(exe_candidate).map(PathBuf::from)
+}
+
+pub fn windows_paths_eq(a: &Path, b: &Path) -> bool {
+    match (
+        normalize_windows_dir_string(&a.to_string_lossy()),
+        normalize_windows_dir_string(&b.to_string_lossy()),
+    ) {
+        (Some(na), Some(nb)) => na.eq_ignore_ascii_case(&nb),
+        _ => false,
+    }
+}
+
+fn is_windows_machine_protected_dir(dir: &Path) -> bool {
+    let Some(norm) = normalize_windows_dir_string(&dir.to_string_lossy()) else {
+        return false;
+    };
+    let padded = format!(r"\{}\", norm.to_ascii_lowercase());
+    padded.contains(r"\program files\")
+        || padded.contains(r"\program files (x86)\")
+        || padded.contains(r"\programdata\")
+        || padded.contains(r"\windows\")
+}
+
+fn is_windows_per_user_appdata_dir(dir: &Path) -> bool {
+    let Some(norm) = normalize_windows_dir_string(&dir.to_string_lossy()) else {
+        return false;
+    };
+    let padded = format!(r"\{}\", norm.to_ascii_lowercase());
+    padded.contains(r"\appdata\local\") || padded.contains(r"\appdata\roaming\")
+}
+
+fn is_windows_under_user_profile(dir: &Path) -> bool {
+    let Some(norm) = normalize_windows_dir_string(&dir.to_string_lossy()) else {
+        return false;
+    };
+    let padded = format!(r"\{}\", norm.to_ascii_lowercase());
+    padded.contains(r"\users\") && !padded.contains(r"\users\public\")
+}
+
+/// Build silent NSIS command-line arguments for an in-app update.
+///
+/// Key NSIS requirements verified against Tauri v2 `installer.nsi` + `MultiUser.nsh`:
+/// - `/S` is case-sensitive and enables silent installation.
+/// - `/ALLUSERS` or `/CURRENTUSER` is parsed by `MultiUser.nsh` (`StrStr`, case-insensitive).
+/// - `/UPDATE` skips WebView2 re-install and reinstall prompts.
+/// - `/ORIONDIR="<dir>"` is consumed by `src-tauri/nsis/hooks.nsh` (`NSIS_HOOK_PREINSTALL`)
+///   because `MULTIUSER_INIT` overwrites `$INSTDIR` and NSIS strips `/D=` from `$CMDLINE`.
+/// - `/R` instructs `.onInstSuccess` to relaunch `$INSTDIR\orion-studio.exe` via `RunAsUser`.
+/// - `/D=<dir>` MUST be the very last argument and MUST NOT be quoted even when containing spaces.
+pub fn build_windows_nsis_args(scope: WindowsInstallScope, target_dir: Option<&Path>) -> String {
+    let mode_flag = scope.nsis_flag();
+    if let Some(dir) = target_dir.and_then(|p| normalize_windows_dir_string(&p.to_string_lossy())) {
+        format!("/S {mode_flag} /UPDATE /ORIONDIR=\"{dir}\" /R /D={dir}")
+    } else {
+        format!("/S {mode_flag} /UPDATE /R")
+    }
+}
+
+pub fn plan_windows_nsis_update(
+    current_exe: Option<&Path>,
+    probe: &WindowsRegistryProbe,
+) -> WindowsNsisLaunchPlan {
+    let current_dir = current_exe
+        .and_then(|exe| windows_parent_dir_string(&exe.to_string_lossy()))
+        .map(PathBuf::from);
+
+    let matches_hklm = current_dir
+        .as_deref()
+        .zip(probe.hklm.install_dir.as_deref())
+        .is_some_and(|(cur, reg)| windows_paths_eq(cur, reg));
+    let matches_hkcu = current_dir
+        .as_deref()
+        .zip(probe.hkcu.install_dir.as_deref())
+        .is_some_and(|(cur, reg)| windows_paths_eq(cur, reg));
+
+    let scope = if let Some(dir) = current_dir.as_deref() {
+        if is_windows_machine_protected_dir(dir) {
+            WindowsInstallScope::AllUsers
+        } else if is_windows_per_user_appdata_dir(dir) {
+            WindowsInstallScope::CurrentUser
+        } else if matches_hklm && !matches_hkcu {
+            WindowsInstallScope::AllUsers
+        } else if matches_hkcu && !matches_hklm {
+            WindowsInstallScope::CurrentUser
+        } else if matches_hklm && matches_hkcu {
+            if is_windows_under_user_profile(dir) {
+                WindowsInstallScope::CurrentUser
+            } else {
+                WindowsInstallScope::AllUsers
+            }
+        } else {
+            match (probe.hkcu.is_installed(), probe.hklm.is_installed()) {
+                (false, true) => WindowsInstallScope::AllUsers,
+                (true, false) => WindowsInstallScope::CurrentUser,
+                (true, true) => {
+                    if is_windows_under_user_profile(dir) {
+                        WindowsInstallScope::CurrentUser
+                    } else {
+                        WindowsInstallScope::AllUsers
+                    }
+                }
+                (false, false) => WindowsInstallScope::CurrentUser,
+            }
+        }
+    } else {
+        match (probe.hkcu.is_installed(), probe.hklm.is_installed()) {
+            (false, true) => WindowsInstallScope::AllUsers,
+            _ => WindowsInstallScope::CurrentUser,
+        }
+    };
+
+    let target_dir = current_dir.clone().or_else(|| match scope {
+        WindowsInstallScope::AllUsers => probe.hklm.install_dir.clone(),
+        WindowsInstallScope::CurrentUser => probe.hkcu.install_dir.clone(),
+    });
+
+    let dual_install_detected = (probe.hkcu.is_installed() && probe.hklm.is_installed())
+        || current_dir.as_deref().is_some_and(|cur| {
+            probe
+                .hkcu
+                .install_dir
+                .as_deref()
+                .is_some_and(|reg| !windows_paths_eq(cur, reg))
+                || probe
+                    .hklm
+                    .install_dir
+                    .as_deref()
+                    .is_some_and(|reg| !windows_paths_eq(cur, reg))
+        });
+
+    let verb = scope.shell_execute_verb();
+    let args = build_windows_nsis_args(scope, target_dir.as_deref());
+
+    WindowsNsisLaunchPlan {
+        scope,
+        target_dir,
+        verb,
+        args,
+        dual_install_detected,
+    }
+}
+
 pub fn resolve_windows_nsis_install_flag(
     current_exe: Option<&Path>,
     has_hkcu_install: bool,
     has_hklm_install: bool,
 ) -> &'static str {
-    if let Some(exe) = current_exe {
-        let raw = exe.to_string_lossy();
-        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-        let lower = stripped.to_ascii_lowercase();
-        if lower.contains(r"\program files\") || lower.contains(r"\program files (x86)\") {
-            return "/ALLUSERS";
-        }
-        if lower.contains(r"\appdata\local\") {
-            return "/CURRENTUSER";
-        }
-    }
-
-    match (has_hkcu_install, has_hklm_install) {
-        (true, false) => "/CURRENTUSER",
-        (false, true) => "/ALLUSERS",
-        _ => "/CURRENTUSER",
-    }
+    let probe = WindowsRegistryProbe {
+        hkcu: WindowsInstallRecord {
+            install_dir: None,
+            has_uninstall_entry: has_hkcu_install,
+        },
+        hklm: WindowsInstallRecord {
+            install_dir: None,
+            has_uninstall_entry: has_hklm_install,
+        },
+    };
+    plan_windows_nsis_update(current_exe, &probe)
+        .scope
+        .nsis_flag()
 }
 
 pub fn find_macos_app_bundle(exe_path: &Path) -> Option<PathBuf> {
     let raw = exe_path.to_string_lossy();
-    if raw.contains("/AppTranslocation/") || raw.starts_with("/Volumes/") {
+    if raw.contains("/AppTranslocation/")
+        || raw.starts_with("/Volumes/")
+        || raw.contains("/.Trash/")
+    {
         return None;
     }
 
-    for ancestor in exe_path.ancestors() {
+    // Walk outermost-to-innermost so a nested helper `.app` never shadows the main app bundle.
+    let ancestors: Vec<&Path> = exe_path.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
         let is_app = ancestor
             .extension()
             .and_then(|ext| ext.to_str())
@@ -392,6 +680,75 @@ pub fn find_macos_app_bundle(exe_path: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Shell script executed detached after exiting Orion Studio on macOS to swap the `.app` bundle
+/// in place without leaving visible duplicate backup bundles or racing `single-instance`.
+pub fn build_macos_apply_update_script() -> &'static str {
+    r#"#!/bin/sh
+OLD_PID="$1"
+MOUNTED_APP="$2"
+TARGET_APP="$3"
+MOUNT_DIR="$4"
+DMG_PATH="$5"
+SCRIPT_PATH="$6"
+TARGET_PARENT="$(dirname "$TARGET_APP")"
+BACKUP_APP="${TARGET_PARENT}/.orion-studio-update-backup-$$"
+
+# Wait up to 15s for the old process to exit cleanly so the single-instance lock is released.
+i=0
+while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 60 ]; do
+  sleep 0.25
+  i=$((i + 1))
+done
+
+# Ensure the old process cannot remain alive and intercept relaunch via single-instance IPC.
+if kill -0 "$OLD_PID" 2>/dev/null; then
+  kill -TERM "$OLD_PID" >/dev/null 2>&1 || true
+  j=0
+  while kill -0 "$OLD_PID" 2>/dev/null && [ "$j" -lt 20 ]; do
+    sleep 0.25
+    j=$((j + 1))
+  done
+fi
+
+if kill -0 "$OLD_PID" 2>/dev/null; then
+  kill -KILL "$OLD_PID" >/dev/null 2>&1 || true
+  sleep 0.25
+fi
+
+rm -rf "$BACKUP_APP" >/dev/null 2>&1 || true
+
+if [ -e "$TARGET_APP" ]; then
+  mv "$TARGET_APP" "$BACKUP_APP" || {
+    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1
+    rmdir "$MOUNT_DIR" >/dev/null 2>&1
+    rm -f "$SCRIPT_PATH" >/dev/null 2>&1 || true
+    exit 1
+  }
+fi
+
+if ditto "$MOUNTED_APP" "$TARGET_APP"; then
+  rm -rf "$BACKUP_APP" >/dev/null 2>&1 || true
+  xattr -cr "$TARGET_APP" >/dev/null 2>&1 || true
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" >/dev/null 2>&1 || true
+else
+  rm -rf "$TARGET_APP" >/dev/null 2>&1 || true
+  if [ -e "$BACKUP_APP" ]; then
+    mv "$BACKUP_APP" "$TARGET_APP" >/dev/null 2>&1 || true
+  fi
+  hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1
+  rmdir "$MOUNT_DIR" >/dev/null 2>&1
+  rm -f "$SCRIPT_PATH" >/dev/null 2>&1 || true
+  exit 1
+fi
+
+hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
+rm -f "$DMG_PATH" >/dev/null 2>&1 || true
+rm -f "$SCRIPT_PATH" >/dev/null 2>&1 || true
+open -n "$TARGET_APP" >/dev/null 2>&1 || open "$TARGET_APP" >/dev/null 2>&1 || true
+"#
 }
 
 fn select_preferred_asset_for_os(
@@ -735,42 +1092,79 @@ fn verify_installer_file(
 }
 
 #[cfg(target_os = "windows")]
-fn detect_windows_install_mode_flag() -> &'static str {
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+fn read_windows_install_record_for_view(
+    root: &winreg::RegKey,
+    view_flags: u32,
+) -> WindowsInstallRecord {
+    use winreg::enums::KEY_READ;
+
+    let flags = KEY_READ | view_flags;
+    // Read ONLY the unnamed default value "" (which holds $INSTDIR) so that
+    // MUI_LANGDLL_DISPLAY's "Installer Language" value under HKCU is never mistaken
+    // for a per-user installation.
+    let default_dir = root
+        .open_subkey_with_flags(r"Software\orionstudio\Orion Studio", flags)
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("").ok());
+
+    let uninstall_key = root
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Orion Studio",
+            flags,
+        )
+        .ok();
+    let install_location = uninstall_key
+        .as_ref()
+        .and_then(|key| key.get_value::<String, _>("InstallLocation").ok());
+    let uninstall_string = uninstall_key
+        .as_ref()
+        .and_then(|key| key.get_value::<String, _>("UninstallString").ok());
+    let display_version = uninstall_key
+        .as_ref()
+        .and_then(|key| key.get_value::<String, _>("DisplayVersion").ok());
+
+    WindowsInstallRecord::from_registry_values(
+        default_dir.as_deref(),
+        install_location.as_deref(),
+        uninstall_string.as_deref(),
+        display_version.as_deref(),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_install_record(root: &winreg::RegKey) -> WindowsInstallRecord {
+    use winreg::enums::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+
+    let rec64 = read_windows_install_record_for_view(root, KEY_WOW64_64KEY);
+    let rec32 = read_windows_install_record_for_view(root, KEY_WOW64_32KEY);
+    WindowsInstallRecord {
+        install_dir: rec64.install_dir.or(rec32.install_dir),
+        has_uninstall_entry: rec64.has_uninstall_entry || rec32.has_uninstall_entry,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_nsis_launch_plan() -> WindowsNsisLaunchPlan {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
     let current_exe = std::env::current_exe().ok();
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
 
-    let has_hkcu = hkcu
-        .open_subkey_with_flags(r"Software\orionstudio\Orion Studio", KEY_READ)
-        .is_ok()
-        || hkcu
-            .open_subkey_with_flags(
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Orion Studio",
-                KEY_READ,
-            )
-            .is_ok();
+    let probe = WindowsRegistryProbe {
+        hkcu: read_windows_install_record(&hkcu),
+        hklm: read_windows_install_record(&hklm),
+    };
 
-    let has_hklm = hklm
-        .open_subkey_with_flags(
-            r"Software\orionstudio\Orion Studio",
-            KEY_READ | KEY_WOW64_64KEY,
-        )
-        .is_ok()
-        || hklm
-            .open_subkey_with_flags(
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Orion Studio",
-                KEY_READ | KEY_WOW64_64KEY,
-            )
-            .is_ok();
-
-    resolve_windows_nsis_install_flag(current_exe.as_deref(), has_hkcu, has_hklm)
+    plan_windows_nsis_update(current_exe.as_deref(), &probe)
 }
 
 #[cfg(target_os = "windows")]
-fn launch_windows_nsis_installer(installer_path: &Path, mode_flag: &str) -> Result<(), String> {
+fn launch_windows_nsis_installer(
+    installer_path: &Path,
+    plan: &WindowsNsisLaunchPlan,
+) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -792,11 +1186,10 @@ fn launch_windows_nsis_installer(installer_path: &Path, mode_flag: &str) -> Resu
 
     let raw_path = installer_path.to_string_lossy();
     let clean_path = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path);
-    let args = format!("/S {mode_flag} /UPDATE /R");
 
-    let op_wide = to_wide_null(OsStr::new("open"));
+    let op_wide = to_wide_null(OsStr::new(plan.verb));
     let file_wide = to_wide_null(OsStr::new(clean_path));
-    let args_wide = to_wide_null(OsStr::new(&args));
+    let args_wide = to_wide_null(OsStr::new(&plan.args));
     let dir_wide = installer_path
         .parent()
         .map(|p| {
@@ -809,7 +1202,7 @@ fn launch_windows_nsis_installer(installer_path: &Path, mode_flag: &str) -> Resu
         .as_ref()
         .map_or(std::ptr::null(), |buf| buf.as_ptr());
 
-    // ShellExecuteW handles UAC elevation for NSIS `highestAvailable` installers,
+    // ShellExecuteW handles UAC elevation ("runas" for AllUsers, "open" for CurrentUser),
     // unlike CreateProcessW which fails with ERROR_ELEVATION_REQUIRED (740).
     let code = unsafe {
         ShellExecuteW(
@@ -866,8 +1259,13 @@ fn install_macos_dmg_and_prepare_restart(
     let target_app = current_exe.as_deref().and_then(find_macos_app_bundle);
     let can_replace_in_place = target_app
         .as_ref()
-        .and_then(|app_dir| app_dir.parent())
-        .map(is_directory_writable)
+        .map(|app_dir| {
+            app_dir
+                .parent()
+                .map(is_directory_writable)
+                .unwrap_or(false)
+                && is_directory_writable(app_dir)
+        })
         .unwrap_or(false);
 
     if !can_replace_in_place {
@@ -930,46 +1328,7 @@ fn install_macos_dmg_and_prepare_restart(
     };
 
     let script_path = updates_dir.join("apply-update.sh");
-    let script_body = r#"#!/bin/sh
-OLD_PID="$1"
-MOUNTED_APP="$2"
-TARGET_APP="$3"
-MOUNT_DIR="$4"
-DMG_PATH="$5"
-BACKUP_APP="${TARGET_APP}.backup-$$"
-
-i=0
-while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 80 ]; do
-  sleep 0.25
-  i=$((i + 1))
-done
-
-if [ -e "$TARGET_APP" ]; then
-  mv "$TARGET_APP" "$BACKUP_APP" || {
-    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1
-    rmdir "$MOUNT_DIR" >/dev/null 2>&1
-    exit 1
-  }
-fi
-
-if ditto "$MOUNTED_APP" "$TARGET_APP"; then
-  rm -rf "$BACKUP_APP" >/dev/null 2>&1
-  xattr -cr "$TARGET_APP" >/dev/null 2>&1 || true
-else
-  rm -rf "$TARGET_APP" >/dev/null 2>&1
-  if [ -e "$BACKUP_APP" ]; then
-    mv "$BACKUP_APP" "$TARGET_APP" >/dev/null 2>&1 || true
-  fi
-  hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1
-  rmdir "$MOUNT_DIR" >/dev/null 2>&1
-  exit 1
-fi
-
-hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
-rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
-rm -f "$DMG_PATH" >/dev/null 2>&1 || true
-open -n "$TARGET_APP" >/dev/null 2>&1 || open "$TARGET_APP" >/dev/null 2>&1 || true
-"#;
+    let script_body = build_macos_apply_update_script();
 
     if let Err(e) = fs::write(&script_path, script_body) {
         let _ = Command::new("hdiutil")
@@ -994,6 +1353,7 @@ open -n "$TARGET_APP" >/dev/null 2>&1 || open "$TARGET_APP" >/dev/null 2>&1 || t
         .arg(&target_app)
         .arg(&mount_dir)
         .arg(dmg_path)
+        .arg(&script_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1009,6 +1369,24 @@ fn checkpoint_sqlite_best_effort(app: &AppHandle) {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
     }
+}
+
+/// Immediately exit the current process for an in-progress self-update without blocking
+/// on multi-second background auto-sync flushes, so file handles and the single-instance
+/// mutex are released before the installer overwrites and relaunches the new version.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn exit_app_for_update(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.allow_exit.store(true, AtomicOrdering::SeqCst);
+        state.exiting.store(true, AtomicOrdering::SeqCst);
+        state.auto_sync.notify_config_changed();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    checkpoint_sqlite_best_effort(app);
+    crate::tray::cleanup_tray(app);
+    app.exit(0);
 }
 
 async fn run_update_pipeline(
@@ -1593,15 +1971,22 @@ async fn run_update_pipeline(
 
     #[cfg(target_os = "windows")]
     {
-        let mode_flag = detect_windows_install_mode_flag();
+        checkpoint_sqlite_best_effort(&app);
+        let launch_plan = detect_windows_nsis_launch_plan();
         let installer_for_spawn = final_path.clone();
+        let plan_for_spawn = launch_plan.clone();
         let spawn_result = tokio::task::spawn_blocking(move || {
-            launch_windows_nsis_installer(&installer_for_spawn, mode_flag)
+            launch_windows_nsis_installer(&installer_for_spawn, &plan_for_spawn)
         })
         .await;
 
         match spawn_result {
             Ok(Ok(())) => {
+                let restart_msg = if launch_plan.dual_install_detected {
+                    "正在覆盖更新、清理重复旧版本并重启 Orion Studio…"
+                } else {
+                    "正在安装更新并重启 Orion Studio…"
+                };
                 emit_update_progress(
                     &app,
                     "restarting",
@@ -1612,12 +1997,11 @@ async fn run_update_pipeline(
                     final_size,
                     100.0,
                     0,
-                    "正在安装更新并重启 Orion Studio…",
+                    restart_msg,
                     Some(final_path.to_string_lossy().to_string()),
                 );
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                checkpoint_sqlite_best_effort(&app);
-                crate::tray::exit_app(&app);
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                exit_app_for_update(&app);
             }
             Ok(Err(err_msg)) => {
                 emit_update_progress(
@@ -1654,6 +2038,7 @@ async fn run_update_pipeline(
 
     #[cfg(target_os = "macos")]
     {
+        checkpoint_sqlite_best_effort(&app);
         let dmg_for_install = final_path.clone();
         let updates_dir_for_install = updates_dir.clone();
         let install_res = tokio::task::spawn_blocking(move || {
@@ -1676,9 +2061,8 @@ async fn run_update_pipeline(
                     "正在替换应用并重启 Orion Studio…",
                     Some(final_path.to_string_lossy().to_string()),
                 );
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                checkpoint_sqlite_best_effort(&app);
-                crate::tray::exit_app(&app);
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                exit_app_for_update(&app);
             }
             Ok(Ok(MacosInstallOutcome::ManualRequired(msg))) => {
                 emit_update_progress(
@@ -2080,6 +2464,16 @@ mod tests {
             "/CURRENTUSER"
         );
         assert_eq!(
+            resolve_windows_nsis_install_flag(
+                Some(Path::new(
+                    r"C:\Users\alice\AppData\Local\Programs\Orion Studio\orion-studio.exe"
+                )),
+                false,
+                true
+            ),
+            "/CURRENTUSER"
+        );
+        assert_eq!(
             resolve_windows_nsis_install_flag(None, false, true),
             "/ALLUSERS"
         );
@@ -2094,10 +2488,157 @@ mod tests {
     }
 
     #[test]
+    fn windows_install_record_ignores_installer_language_only_hkcu_key() {
+        // MUI_LANGDLL_DISPLAY writes only "Installer Language" under HKCU\Software\orionstudio\Orion Studio
+        // with no default ("") install dir and no Uninstall entry.
+        let lang_only = WindowsInstallRecord::from_registry_values(None, None, None, None);
+        assert!(!lang_only.is_installed());
+        assert_eq!(lang_only.install_dir, None);
+
+        let quoted_location = WindowsInstallRecord::from_registry_values(
+            None,
+            Some(r#""C:\Program Files\Orion Studio\""#),
+            Some(r#""C:\Program Files\Orion Studio\uninstall.exe""#),
+            Some("1.6.5"),
+        );
+        assert!(quoted_location.is_installed());
+        assert_eq!(
+            quoted_location.install_dir,
+            Some(PathBuf::from(r"C:\Program Files\Orion Studio"))
+        );
+
+        let from_uninstall_only = WindowsInstallRecord::from_registry_values(
+            Some("   "),
+            None,
+            Some(r#""D:\科研\Orion Studio\uninstall.exe" /S"#),
+            None,
+        );
+        assert!(from_uninstall_only.is_installed());
+        assert_eq!(
+            from_uninstall_only.install_dir,
+            Some(PathBuf::from(r"D:\科研\Orion Studio"))
+        );
+    }
+
+    #[test]
+    fn plan_windows_nsis_update_handles_custom_dir_all_users_and_runas_elevation() {
+        // Regression test for Root Cause #1: custom AllUsers install where HKCU subkey exists
+        // only for "Installer Language" (so hkcu record is NOT installed).
+        let probe = WindowsRegistryProbe {
+            hkcu: WindowsInstallRecord::default(),
+            hklm: WindowsInstallRecord::from_registry_values(
+                Some(r"D:\Software\Orion Studio"),
+                Some(r#""D:\Software\Orion Studio""#),
+                Some(r#""D:\Software\Orion Studio\uninstall.exe""#),
+                Some("1.6.5"),
+            ),
+        };
+
+        let plan = plan_windows_nsis_update(
+            Some(Path::new(r"\\?\D:\Software\Orion Studio\orion-studio.exe")),
+            &probe,
+        );
+        assert_eq!(plan.scope, WindowsInstallScope::AllUsers);
+        assert_eq!(plan.verb, "runas");
+        assert_eq!(
+            plan.target_dir,
+            Some(PathBuf::from(r"D:\Software\Orion Studio"))
+        );
+        assert!(!plan.dual_install_detected);
+        assert_eq!(
+            plan.args,
+            r#"/S /ALLUSERS /UPDATE /ORIONDIR="D:\Software\Orion Studio" /R /D=D:\Software\Orion Studio"#
+        );
+    }
+
+    #[test]
+    fn plan_windows_nsis_update_detects_dual_install_and_targets_running_directory() {
+        // Machine has BOTH legacy per-user install (v1.5.3) and per-machine install (v1.6.5).
+        let dual_probe = WindowsRegistryProbe {
+            hkcu: WindowsInstallRecord::from_registry_values(
+                Some(r"C:\Users\alice\AppData\Local\Orion Studio"),
+                Some(r#""C:\Users\alice\AppData\Local\Orion Studio""#),
+                Some(r#""C:\Users\alice\AppData\Local\Orion Studio\uninstall.exe""#),
+                Some("1.5.3"),
+            ),
+            hklm: WindowsInstallRecord::from_registry_values(
+                Some(r"C:\Program Files\Orion Studio"),
+                Some(r#""C:\Program Files\Orion Studio""#),
+                Some(r#""C:\Program Files\Orion Studio\uninstall.exe""#),
+                Some("1.6.5"),
+            ),
+        };
+
+        // Running the AllUsers copy: elevates with "runas", targets Program Files, flags dual install.
+        let machine_plan = plan_windows_nsis_update(
+            Some(Path::new(r"C:\Program Files\Orion Studio\orion-studio.exe")),
+            &dual_probe,
+        );
+        assert_eq!(machine_plan.scope, WindowsInstallScope::AllUsers);
+        assert_eq!(machine_plan.verb, "runas");
+        assert!(machine_plan.dual_install_detected);
+        assert_eq!(
+            machine_plan.target_dir,
+            Some(PathBuf::from(r"C:\Program Files\Orion Studio"))
+        );
+        assert!(machine_plan
+            .args
+            .ends_with(r" /R /D=C:\Program Files\Orion Studio"));
+
+        // Running the legacy per-user copy: uses "open", targets exact AppData dir, flags dual install.
+        let user_plan = plan_windows_nsis_update(
+            Some(Path::new(
+                r"C:\Users\alice\AppData\Local\Orion Studio\orion-studio.exe",
+            )),
+            &dual_probe,
+        );
+        assert_eq!(user_plan.scope, WindowsInstallScope::CurrentUser);
+        assert_eq!(user_plan.verb, "open");
+        assert!(user_plan.dual_install_detected);
+        assert_eq!(
+            user_plan.target_dir,
+            Some(PathBuf::from(r"C:\Users\alice\AppData\Local\Orion Studio"))
+        );
+        assert_eq!(
+            user_plan.args,
+            r#"/S /CURRENTUSER /UPDATE /ORIONDIR="C:\Users\alice\AppData\Local\Orion Studio" /R /D=C:\Users\alice\AppData\Local\Orion Studio"#
+        );
+    }
+
+    #[test]
+    fn build_windows_nsis_args_enforces_order_unquoted_d_and_sanitization() {
+        let args = build_windows_nsis_args(
+            WindowsInstallScope::AllUsers,
+            Some(Path::new(r"\\?\D:\科研\Orion Studio\")),
+        );
+        assert!(args.starts_with("/S /ALLUSERS /UPDATE "));
+        assert!(args.contains(r#"/ORIONDIR="D:\科研\Orion Studio""#));
+        // /D= must be the final parameter and must NOT be quoted.
+        assert!(args.ends_with(r" /R /D=D:\科研\Orion Studio"));
+        assert!(!args.ends_with('"'));
+
+        // Unsafe embedded quotes or empty path fall back cleanly without /D=.
+        let fallback_quote = build_windows_nsis_args(
+            WindowsInstallScope::CurrentUser,
+            Some(Path::new(r#"C:\bad"dir\Orion Studio"#)),
+        );
+        assert_eq!(fallback_quote, "/S /CURRENTUSER /UPDATE /R");
+
+        let fallback_none = build_windows_nsis_args(WindowsInstallScope::AllUsers, None);
+        assert_eq!(fallback_none, "/S /ALLUSERS /UPDATE /R");
+    }
+
+    #[test]
     fn find_macos_app_bundle_resolves_applications_and_rejects_translocation() {
         assert_eq!(
             find_macos_app_bundle(Path::new(
                 "/Applications/Orion Studio.app/Contents/MacOS/orion-studio"
+            )),
+            Some(PathBuf::from("/Applications/Orion Studio.app"))
+        );
+        assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/Applications/Orion Studio.app/Contents/Helpers/Helper.app/Contents/MacOS/helper"
             )),
             Some(PathBuf::from("/Applications/Orion Studio.app"))
         );
@@ -2114,8 +2655,29 @@ mod tests {
             None
         );
         assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/Users/alice/.Trash/Orion Studio.app/Contents/MacOS/orion-studio"
+            )),
+            None
+        );
+        assert_eq!(
             find_macos_app_bundle(Path::new("/usr/local/bin/orion-studio")),
             None
         );
+    }
+
+    #[test]
+    fn macos_apply_update_script_uses_hidden_backup_ensures_exit_and_refreshes_lsregister() {
+        let script = build_macos_apply_update_script();
+        // Backup bundle must be dot-prefixed so Finder/Launchpad never show a duplicate app.
+        assert!(script.contains(r#"BACKUP_APP="${TARGET_PARENT}/.orion-studio-update-backup-$$""#));
+        // Must terminate lingering old PID so single-instance never bounces relaunch to old version.
+        assert!(script.contains(r#"kill -TERM "$OLD_PID""#));
+        assert!(script.contains(r#"kill -KILL "$OLD_PID""#));
+        // Must refresh LaunchServices, roll back on ditto failure, and clean up script + dmg.
+        assert!(script.contains("lsregister -f"));
+        assert!(script.contains(r#"mv "$BACKUP_APP" "$TARGET_APP""#));
+        assert!(script.contains(r#"rm -f "$SCRIPT_PATH""#));
+        assert!(script.contains(r#"open -n "$TARGET_APP""#));
     }
 }
