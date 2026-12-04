@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.5-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5)
+[![Release](https://img.shields.io/badge/release-v1.6.6-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.6)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.6)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -20,13 +20,13 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.6.5`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）** 与 **后台自动同步**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、分类直达的全新 **设置页体验**、全面加固的栈溢出与 UTF-8 崩溃防护、应用内直接下载更新并自动重启，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.6.6`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图与 ZIP/PDF/JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）** 与 **后台自动同步**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **无用缓存扫描清理与全量本地数据重置** 的全新设置中心、精细化文献发表时间展示、干净的单版本应用内直接更新，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
-### `v1.6.5` 更新亮点
+### `v1.6.6` 更新亮点
 
-- **修复 Windows AI 学者搜索 `0xc00000fd` 栈溢出崩溃**：移除 `scholar_ai_search` 中阻塞式的 4 路头像并发 `join`（改由后台异步懒加载），通过 `Box::pin` 对重型异步 Tauri 命令及 AI/头像 Future 进行堆装箱，将更新包完整性校验的 64 KB 缓冲区迁移至堆分配，并将 Windows MSVC 主线程栈保留空间提升至 4 MB。
-- **修复 4 处 UTF-8 / 字符串切片 Panic 并新增根级 React `ErrorBoundary`**：全面加固 `pubmed::extract_orcid`（安全处理中文及多字节查询）、`openalex::extract_arxiv_id`、`lab_export::format_time_hm` 与 `db::parse_codex_config_model` 并补齐单元测试，同时为前端根组件包裹支持主题自适应与中英双语的 `ErrorBoundary`。
-- **重设计设置页交互与视觉体验**：新增 6 大分类一键直达导航栏（支持「全部」视图与首页总看板直达跳转），通过 `SettingsPrimitives` 统一按钮、卡片、输入框与开关控件样式，并大幅精简设置页及内嵌配置面板中的冗长中英说明文案。
+- **彻底修复软件内更新保留双版本 / 反复提示更新问题**：定位并修复 Windows 下产生双份安装的全部根因——安装范围检测忽略语言选择器写入的 HKCU `"Installer Language"`、`AllUsers` 更新自动通过 `runas` 提权、新增 NSIS `installerHooks`（`/ORIONDIR=` + 末位无引号 `/D=`）确保自定义目录可靠就地覆盖、自动清理对侧残留旧版/重复卸载项与桌面/开始菜单/任务栏快捷方式并同步修正开机自启路径；同步加固 macOS 隐藏备份替换、旧进程清理与 LaunchServices 刷新逻辑。
+- **设置页新增「无用缓存扫描与清理」与「删除所有本地数据」**：在「系统与数据」分组新增数据维护面板，支持按 9 类真实本地目录扫描与勾选清理（残留更新安装包、导出与 AI 临时缓存、Zotero 本地只读快照、孤立学者头像、孤立实验/经费/剪藏媒体、可选 OA PDF 缓存与同步前本地备份），严格保护活跃数据库与在用附件；新增需输入 `DELETE` 二次确认的「删除所有本地数据」危险操作，执行前优先阻断后台同步并清空同步配置、在线 `VACUUM` 重建空库并清理前端状态，绝不触碰外部 Zotero 文库、远程 WebDAV 云端或外部同步文件夹。
+- **优化文献卡牌未知具体日期展示与悬浮精确时间提示**：后端 PubMed、Europe PMC、OpenAlex、CrossRef、Semantic Scholar 及手动捕捉均保留原始 `YYYY-MM-DD` / `YYYY-MM` / `YYYY` 精度不再硬补 `-01` 或今天日期；未知具体出版日时不再一直显示“今天”，而是结合发表年份与收录时间合理展示“本周 / 本月 / 今年 / YYYY年”（避免往年论文误标为本周或污染月度热力图），鼠标悬浮时通过防裁切气泡直接显示具体发表日期与本地收录时间。
 
 ---
 
@@ -94,16 +94,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.6.5)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.5) 下载对应平台安装包：
+前往 [GitHub Releases (v1.6.6)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.6) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion Studio_1.6.5_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion Studio_1.6.6_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion Studio_1.6.5_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion Studio_1.6.6_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
