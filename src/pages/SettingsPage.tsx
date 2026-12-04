@@ -71,6 +71,7 @@ import {
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
 import { CustomApiConfigPanel } from "../components/CustomApiConfigPanel";
+import { DataMaintenancePanel } from "../components/settings/DataMaintenancePanel";
 import { FolderSyncPanel } from "../components/settings/FolderSyncPanel";
 import {
   SETTINGS_INPUT_CLASS,
@@ -143,7 +144,7 @@ const PRIMARY_CATEGORIES: CategoryNavItem[] = [
   { id: "academic", labelZh: "学术检索", labelEn: "Academic", icon: Tag },
   { id: "zotero", labelZh: "Zotero 集成", labelEn: "Zotero", icon: BookOpen },
   { id: "sync", labelZh: "跨设备同步", labelEn: "Sync", icon: FolderSync },
-  { id: "system", labelZh: "窗口与系统", labelEn: "System", icon: AppWindow },
+  { id: "system", labelZh: "系统与数据", labelEn: "System & Data", icon: AppWindow },
 ];
 
 function formatBlockedFlushReason(
@@ -2083,75 +2084,79 @@ export default function SettingsPage({ navContext }: PageProps) {
   const renderSyncSection = () => <FolderSyncPanel onSynced={() => void loadAll()} />;
 
   const renderSystemSection = () => (
-    <SettingsCard
-      icon={<AppWindow className="h-4 w-4" />}
-      title={tr("窗口与系统行为", "Window & System")}
-      description={tr("管理开机自启、托盘驻留与首次引导", "Manage startup, tray behavior, and setup wizard")}
-      footer={
-        <SettingsButton
-          variant="danger"
-          size="md"
-          onClick={() => void handleQuitApp()}
-          icon={<Power className="h-3.5 w-3.5" />}
-        >
-          {tr("彻底退出应用", "Quit Orion Studio")}
-        </SettingsButton>
-      }
-    >
-      <div className="space-y-2.5">
-        <SettingsRow
-          title={tr("开机自启", "Launch at Startup")}
-          description={tr("登录系统时自动启动", "Start automatically on sign-in")}
-          badge={
-            <>
-              <Badge variant={autoStart ? "emerald" : "muted"} size="xs">
-                {autoStart ? tr("已开启", "On") : tr("已关闭", "Off")}
-              </Badge>
-              {savingAutoStart && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--text-muted)" }} />
-              )}
-            </>
-          }
-          control={
-            <SettingsToggle
-              checked={autoStart}
-              disabled={savingAutoStart}
-              onChange={(checked) => void handleToggleAutoStart(checked)}
-              ariaLabel={tr("开机自启", "Launch at Startup")}
-            />
-          }
-        />
+    <div className="space-y-4">
+      <SettingsCard
+        icon={<AppWindow className="h-4 w-4" />}
+        title={tr("窗口与系统行为", "Window & System")}
+        description={tr("管理开机自启、托盘驻留与首次引导", "Manage startup, tray behavior, and setup wizard")}
+        footer={
+          <SettingsButton
+            variant="danger"
+            size="md"
+            onClick={() => void handleQuitApp()}
+            icon={<Power className="h-3.5 w-3.5" />}
+          >
+            {tr("彻底退出应用", "Quit Orion Studio")}
+          </SettingsButton>
+        }
+      >
+        <div className="space-y-2.5">
+          <SettingsRow
+            title={tr("开机自启", "Launch at Startup")}
+            description={tr("登录系统时自动启动", "Start automatically on sign-in")}
+            badge={
+              <>
+                <Badge variant={autoStart ? "emerald" : "muted"} size="xs">
+                  {autoStart ? tr("已开启", "On") : tr("已关闭", "Off")}
+                </Badge>
+                {savingAutoStart && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--text-muted)" }} />
+                )}
+              </>
+            }
+            control={
+              <SettingsToggle
+                checked={autoStart}
+                disabled={savingAutoStart}
+                onChange={(checked) => void handleToggleAutoStart(checked)}
+                ariaLabel={tr("开机自启", "Launch at Startup")}
+              />
+            }
+          />
 
-        <SettingsRow
-          title={tr("关闭时最小化到托盘", "Minimize to Tray on Close")}
-          description={tr("点击关闭时隐藏至系统托盘", "Hide to tray instead of quitting")}
-          control={
-            <SettingsToggle
-              checked={closeToTray}
-              disabled={savingTray}
-              onChange={(checked) => void handleToggleCloseToTray(checked)}
-              ariaLabel={tr("关闭时最小化到托盘", "Minimize to Tray on Close")}
-            />
-          }
-        />
+          <SettingsRow
+            title={tr("关闭时最小化到托盘", "Minimize to Tray on Close")}
+            description={tr("点击关闭时隐藏至系统托盘", "Hide to tray instead of quitting")}
+            control={
+              <SettingsToggle
+                checked={closeToTray}
+                disabled={savingTray}
+                onChange={(checked) => void handleToggleCloseToTray(checked)}
+                ariaLabel={tr("关闭时最小化到托盘", "Minimize to Tray on Close")}
+              />
+            }
+          />
 
-        <SettingsRow
-          elevated={false}
-          title={tr("初始化引导", "Setup Wizard")}
-          description={tr("重新配置署名、研究线与 AI 引擎", "Re-run initial profile, topics, and AI setup")}
-          control={
-            <SettingsButton
-              variant="secondary"
-              size="sm"
-              onClick={() => window.dispatchEvent(new Event("orion:open-onboarding"))}
-              icon={<Wand2 className="h-3.5 w-3.5" />}
-            >
-              {tr("重新打开", "Open")}
-            </SettingsButton>
-          }
-        />
-      </div>
-    </SettingsCard>
+          <SettingsRow
+            elevated={false}
+            title={tr("初始化引导", "Setup Wizard")}
+            description={tr("重新配置署名、研究线与 AI 引擎", "Re-run initial profile, topics, and AI setup")}
+            control={
+              <SettingsButton
+                variant="secondary"
+                size="sm"
+                onClick={() => window.dispatchEvent(new Event("orion:open-onboarding"))}
+                icon={<Wand2 className="h-3.5 w-3.5" />}
+              >
+                {tr("重新打开", "Open")}
+              </SettingsButton>
+            }
+          />
+        </div>
+      </SettingsCard>
+
+      <DataMaintenancePanel />
+    </div>
   );
 
   const renderCategoryIndicator = (id: SettingsCategoryId) => {

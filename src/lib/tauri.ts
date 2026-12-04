@@ -60,6 +60,7 @@ import type {
   LabSop,
   LabSopInput,
   LabSopSeedReport,
+  LocalDataResetResult,
   MeshTermEntry,
   OaPdfDownloadResult,
   OaPdfResolveResult,
@@ -88,6 +89,8 @@ import type {
   TopicRenameResult,
   TranslateAbstractInput,
   TranslateAbstractResponse,
+  UnusedCacheCleanResult,
+  UnusedCacheScanReport,
   UpdateAnnotationInput,
   UpdateProgressEvent,
   ZoteroAnnotation,
@@ -302,6 +305,22 @@ export function settingsGetAll(): Promise<AppSettings> {
 
 export function settingsUpdate(updates: Record<string, string>): Promise<AppSettings> {
   return assertTauri<AppSettings>("settings_update", { updates });
+}
+
+export function storageScanUnusedCache(): Promise<UnusedCacheScanReport> {
+  return assertTauri<UnusedCacheScanReport>("storage_scan_unused_cache");
+}
+
+export function storageCleanUnusedCache(
+  categoryIds?: string[] | null,
+): Promise<UnusedCacheCleanResult> {
+  return assertTauri<UnusedCacheCleanResult>("storage_clean_unused_cache", {
+    categoryIds: categoryIds ?? null,
+  });
+}
+
+export function storageResetAllLocalData(): Promise<LocalDataResetResult> {
+  return assertTauri<LocalDataResetResult>("storage_reset_all_local_data");
 }
 
 // ============================================================
@@ -853,6 +872,11 @@ export const orionApi = {
   settings: {
     getAll: settingsGetAll,
     update: settingsUpdate,
+  },
+  storage: {
+    scanUnusedCache: storageScanUnusedCache,
+    cleanUnusedCache: storageCleanUnusedCache,
+    resetAllLocalData: storageResetAllLocalData,
   },
   scholars: {
     list: scholarList,

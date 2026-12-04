@@ -1373,3 +1373,42 @@ export interface ExpensePdfExportResult {
   fallbackRecommended: boolean;
   message: string;
 }
+
+// ============================================================
+// Local Storage Maintenance & Data Reset
+// ============================================================
+export interface CacheCategoryItem {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  descriptionZh: string;
+  descriptionEn: string;
+  fileCount: number;
+  bytes: number;
+  defaultSelected: boolean;
+  sampleFiles: string[];
+}
+
+export interface UnusedCacheScanReport {
+  totalBytes: number;
+  totalFiles: number;
+  scannedAt: string;
+  dataDir: string;
+  cacheDir: string;
+  categories: CacheCategoryItem[];
+}
+
+export interface UnusedCacheCleanResult {
+  freedBytes: number;
+  deletedFiles: number;
+  skippedFiles: number;
+  errors: string[];
+}
+
+export interface LocalDataResetResult {
+  deletedFiles: number;
+  freedBytes: number;
+  clearedTables: string[];
+  warnings: string[];
+  reinitialized: boolean;
+}
