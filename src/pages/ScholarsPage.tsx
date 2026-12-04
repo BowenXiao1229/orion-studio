@@ -99,7 +99,7 @@ import {
 } from "../components/scholars/ScholarAnalytics";
 import { JournalBadges } from "../components/scholars/JournalBadges";
 import { ScholarAvatar } from "../components/scholars/ScholarAvatar";
-import { ScholarPaperCard } from "../components/scholars/ScholarPaperCard";
+import { ScholarPaperCard, PaperDateText } from "../components/scholars/ScholarPaperCard";
 import { ScholarManageModal } from "../components/scholars/ScholarManageModal";
 import { PatrolStreamDrawer } from "../components/scholars/PatrolStreamDrawer";
 
@@ -119,23 +119,6 @@ const EN_MONTH_SHORT = [
   "Nov",
   "Dec",
 ];
-
-function formatPaperRelativeDate(
-  dateStr: string,
-  fallbackCreatedAt: string | undefined,
-  fmtRelative: (input: string | number | Date) => string,
-  tr: (zh: string, en: string) => string,
-): string {
-  const raw = (dateStr || fallbackCreatedAt || "").trim();
-  if (!raw) return tr("近期", "Recent");
-  const normalized = raw.length === 7 ? `${raw}-01` : raw.length === 4 ? `${raw}-01-01` : raw;
-  const ts = Date.parse(normalized);
-  if (Number.isNaN(ts)) return raw.slice(0, 10);
-  const diffDays = Math.floor((Date.now() - ts) / 86_400_000);
-  if (diffDays <= 0) return tr("今天", "Today");
-  if (diffDays === 1) return tr("昨天", "Yesterday");
-  return fmtRelative(normalized);
-}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   let timerId: number | undefined;
@@ -308,7 +291,7 @@ async function fetchPapersWithAllUnread(): Promise<ScholarPaper[]> {
 export function ScholarsPage({ onNavigate, navContext }: PageProps) {
   const theme = useOrionTheme();
   const toast = useToast();
-  const { isEn, tr, fmtDate, fmtDateTime, fmtRelative } = useI18n();
+  const { isEn, tr, fmtDate, fmtDateTime } = useI18n();
   const [subTab, setSubTab] = useState<ScholarSubTab>(
     navContext?.scholarsUnreadOnly ? "papers" : "overview",
   );
@@ -1330,7 +1313,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
       isRead: false,
       isStarred: false,
       importedToZotero: false,
-      createdAt: hit.publishedDate || new Date().toISOString(),
+      createdAt: "",
     };
     setPreviewMeta({
       pmid: hit.pmid || undefined,
@@ -2484,8 +2467,12 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
                                     </span>
                                   )}
                                   {(hit.publishedDate || hit.year) && (
-                                    <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
-                                      · {hit.publishedDate || hit.year}
+                                    <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-[var(--text-muted)]">
+                                      <span>·</span>
+                                      <PaperDateText
+                                        publishedDate={hit.publishedDate}
+                                        year={hit.year}
+                                      />
                                     </span>
                                   )}
                                   {hit.citationCount !== null && hit.citationCount > 0 && (
@@ -2731,9 +2718,12 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
                       {tr("[已撤稿]", "Retracted")}
                     </span>
                   )}
-                  <span className="text-xs text-[var(--text-muted)]">
-                    {formatPaperRelativeDate(drawerPaper.publishedDate, drawerPaper.createdAt, fmtRelative, tr)}
-                  </span>
+                  <PaperDateText
+                    publishedDate={drawerPaper.publishedDate}
+                    year={drawerPaper.year}
+                    createdAt={drawerPaper.createdAt}
+                    className="text-xs text-[var(--text-muted)]"
+                  />
                 </div>
                 {(drawerPaper.venue || drawerPaper.journalMetrics) && (
                   <JournalBadges

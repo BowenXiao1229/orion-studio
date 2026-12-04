@@ -1,6 +1,10 @@
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  Calendar,
   Check,
   CheckCircle2,
+  Clock,
   ExternalLink,
   Eye,
   Languages,
@@ -8,6 +12,7 @@ import {
   Star,
 } from "lucide-react";
 import type { ScholarPaper } from "../../types/orion";
+import { resolvePaperDateMeta } from "../../lib/paperDate";
 import { openExternalUrl } from "../../lib/tauri";
 import { useI18n } from "../I18nContext";
 import { AnimatedNumber, CheckBounce, SPRING_SNAPPY, motion } from "../Motion";
@@ -15,21 +20,117 @@ import { JournalBadges } from "./JournalBadges";
 import { ScholarAvatar } from "./ScholarAvatar";
 import { getPaperGrade } from "./useOrionTheme";
 
-function formatPaperRelativeDate(
-  dateStr: string,
-  fallbackCreatedAt: string | undefined,
-  fmtRelative: (input: string | number | Date) => string,
-  tr: (zh: string, en: string) => string,
-): string {
-  const raw = (dateStr || fallbackCreatedAt || "").trim();
-  if (!raw) return tr("近期", "Recent");
-  const normalized = raw.length === 7 ? `${raw}-01` : raw.length === 4 ? `${raw}-01-01` : raw;
-  const ts = Date.parse(normalized);
-  if (Number.isNaN(ts)) return raw.slice(0, 10);
-  const diffDays = Math.floor((Date.now() - ts) / 86_400_000);
-  if (diffDays <= 0) return tr("今天", "Today");
-  if (diffDays === 1) return tr("昨天", "Yesterday");
-  return fmtRelative(normalized);
+interface PaperDateTextProps {
+  publishedDate?: string | null;
+  year?: number | null;
+  createdAt?: string | null;
+  className?: string;
+  focusable?: boolean;
+}
+
+interface TooltipCoords {
+  left: number;
+  top: number;
+  placeAbove: boolean;
+}
+
+export function PaperDateText({
+  publishedDate,
+  year,
+  createdAt,
+  className = "",
+  focusable = true,
+}: PaperDateTextProps) {
+  const { locale } = useI18n();
+  const meta = resolvePaperDateMeta({ publishedDate, year, createdAt }, locale);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipId = useId();
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<TooltipCoords | null>(null);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el || typeof window === "undefined") return;
+    const rect = el.getBoundingClientRect();
+    const placeAbove = rect.top >= 84;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 280));
+    const top = placeAbove ? rect.top - 8 : rect.bottom + 8;
+    setCoords({ left, top, placeAbove });
+  }, []);
+
+  const showTooltip = useCallback(() => {
+    updatePosition();
+    setOpen(true);
+  }, [updatePosition]);
+
+  const hideTooltip = useCallback(() => {
+    setOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onScrollOrResize = () => setOpen(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <span
+        ref={triggerRef}
+        title={meta.titleText}
+        tabIndex={focusable ? 0 : undefined}
+        aria-describedby={open ? tooltipId : undefined}
+        onMouseEnter={showTooltip}
+        onMouseLeave={hideTooltip}
+        onFocus={focusable ? showTooltip : undefined}
+        onBlur={focusable ? hideTooltip : undefined}
+        className={`cursor-help border-b border-dotted border-transparent transition-colors hover:border-[var(--text-muted)] focus-visible:border-[var(--accent)] focus-visible:outline-none ${className}`}
+      >
+        {meta.label}
+      </span>
+      {open &&
+        coords &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            id={tooltipId}
+            role="tooltip"
+            className="pointer-events-none fixed z-[9999] max-w-[272px] rounded-lg border px-2.5 py-2 text-[11.5px] leading-snug"
+            style={{
+              left: coords.left,
+              top: coords.top,
+              transform: coords.placeAbove ? "translateY(-100%)" : undefined,
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-strong)",
+              color: "var(--text-primary)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            <div className="flex items-center gap-1.5 font-medium tabular-nums">
+              <Calendar className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+              <span>{meta.publishedLine}</span>
+            </div>
+            {meta.collectedLine && (
+              <div className="mt-1 flex items-center gap-1.5 tabular-nums text-[var(--text-secondary)]">
+                <Clock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <span>{meta.collectedLine}</span>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 interface ScholarPaperCardProps {
@@ -61,9 +162,10 @@ export function ScholarPaperCard({
   scholarAvatarUrl,
   scholarAvatarBust,
 }: ScholarPaperCardProps) {
-  const { tr, fmtRelative } = useI18n();
+  const { tr } = useI18n();
   const grade = getPaperGrade(paper.relevanceScore);
-  const yearLabel = paper.year ?? (paper.publishedDate ? paper.publishedDate.slice(0, 4) : "2026");
+  const pubYearMatch = /^(\d{4})/.exec((paper.publishedDate || "").trim());
+  const yearLabel = paper.year ?? (pubYearMatch ? pubYearMatch[1] : "");
   const hasAbstract = Boolean(paper.abstractText && paper.abstractText.trim().length > 24);
   const targetUrl = paper.url || (paper.doi ? `https://doi.org/${paper.doi}` : "");
   const isSavedIdea = savedIdeaIds.has(paper.id);
@@ -238,7 +340,11 @@ export function ScholarPaperCard({
 
         {/* Relative time + Scholar avatar pill */}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
-          <span>{formatPaperRelativeDate(paper.publishedDate, paper.createdAt, fmtRelative, tr)}</span>
+          <PaperDateText
+            publishedDate={paper.publishedDate}
+            year={paper.year}
+            createdAt={paper.createdAt}
+          />
           {paper.scholarName && (
             <>
               <span>·</span>

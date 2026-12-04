@@ -65,6 +65,7 @@ import {
 import type { ContrastPreference } from "../components/ThemeContext";
 import { AiModelSelector } from "../components/AiModelSelector";
 import { CodexLoginPanel } from "../components/CodexLoginPanel";
+import { PaperDateText } from "../components/scholars/ScholarPaperCard";
 import { useI18n } from "../components/I18nContext";
 import {
   AnimatedNumber,
@@ -1184,7 +1185,13 @@ ${logsSummary}`;
                         </span>
                       )}
                       {paper.venue && <span>{paper.venue}</span>}
-                      {paper.year && <span className="tabular-nums">{paper.year}</span>}
+                      <PaperDateText
+                        publishedDate={paper.publishedDate}
+                        year={paper.year}
+                        createdAt={paper.createdAt}
+                        focusable={false}
+                        className="tabular-nums"
+                      />
                       {paper.matchedTopics.slice(0, 3).map((topic) => (
                         <Badge key={topic} variant="accent" size="xs">
                           {topic}
