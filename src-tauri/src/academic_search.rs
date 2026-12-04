@@ -245,21 +245,34 @@ fn extract_all_tag_inners<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     out
 }
 
-fn month_name_to_num(raw: &str) -> &'static str {
+fn month_name_to_num(raw: &str) -> Option<u32> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "jan" | "january" | "01" | "1" => "01",
-        "feb" | "february" | "02" | "2" => "02",
-        "mar" | "march" | "03" | "3" => "03",
-        "apr" | "april" | "04" | "4" => "04",
-        "may" | "05" | "5" => "05",
-        "jun" | "june" | "06" | "6" => "06",
-        "jul" | "july" | "07" | "7" => "07",
-        "aug" | "august" | "08" | "8" => "08",
-        "sep" | "sept" | "september" | "09" | "9" => "09",
-        "oct" | "october" | "10" => "10",
-        "nov" | "november" | "11" => "11",
-        "dec" | "december" | "12" => "12",
-        _ => "01",
+        "jan" | "january" | "01" | "1" => Some(1),
+        "feb" | "february" | "02" | "2" => Some(2),
+        "mar" | "march" | "03" | "3" => Some(3),
+        "apr" | "april" | "04" | "4" => Some(4),
+        "may" | "05" | "5" => Some(5),
+        "jun" | "june" | "06" | "6" => Some(6),
+        "jul" | "july" | "07" | "7" => Some(7),
+        "aug" | "august" | "08" | "8" => Some(8),
+        "sep" | "sept" | "september" | "09" | "9" => Some(9),
+        "oct" | "october" | "10" => Some(10),
+        "nov" | "november" | "11" => Some(11),
+        "dec" | "december" | "12" => Some(12),
+        _ => None,
+    }
+}
+
+fn format_published_date_parts(year: Option<i64>, month: Option<u32>, day: Option<u32>) -> String {
+    match (
+        year,
+        month.filter(|m| (1..=12).contains(m)),
+        day.filter(|d| (1..=31).contains(d)),
+    ) {
+        (Some(y), Some(m), Some(d)) => format!("{y:04}-{m:02}-{d:02}"),
+        (Some(y), Some(m), None) => format!("{y:04}-{m:02}"),
+        (Some(y), None, _) => format!("{y:04}"),
+        (None, _, _) => String::new(),
     }
 }
 
@@ -351,17 +364,14 @@ pub fn parse_pubmed_efetch_xml(xml: &str) -> Vec<AcademicPaperHit> {
             .unwrap_or_default();
         let year = year_str.parse::<i64>().ok();
         let month_num = extract_tag_inner(pub_date_xml, "Month")
-            .map(|m| month_name_to_num(&strip_xml_tags(m)))
-            .unwrap_or("01");
-        let day_num = extract_tag_inner(pub_date_xml, "Day")
-            .map(strip_xml_tags)
-            .and_then(|d| d.parse::<u32>().ok())
-            .map(|d| format!("{d:02}"))
-            .unwrap_or_else(|| "01".to_string());
-        let published_date = match year {
-            Some(y) => format!("{y:04}-{month_num}-{day_num}"),
-            None => String::new(),
-        };
+            .and_then(|m| month_name_to_num(&strip_xml_tags(m)));
+        let day_num = month_num.and_then(|_| {
+            extract_tag_inner(pub_date_xml, "Day")
+                .map(strip_xml_tags)
+                .and_then(|d| d.parse::<u32>().ok())
+                .filter(|d| (1..=31).contains(d))
+        });
+        let published_date = format_published_date_parts(year, month_num, day_num);
 
         let abstract_parts: Vec<String> = extract_all_tag_inners(article_block, "AbstractText")
             .into_iter()
@@ -588,7 +598,7 @@ pub fn parse_europepmc_json(val: &Value) -> Vec<AcademicPaperHit> {
             .and_then(Value::as_str)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| year.map(|y| format!("{y}-01-01")))
+            .or_else(|| year.map(|y| format!("{y:04}")))
             .unwrap_or_default();
 
         let abstract_text = item
@@ -773,7 +783,7 @@ fn parse_openalex_work_hit(w: &Value) -> Option<AcademicPaperHit> {
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| year.map(|y| format!("{y}-01-01")))
+        .or_else(|| year.map(|y| format!("{y:04}")))
         .unwrap_or_default();
 
     let url = w
@@ -963,15 +973,16 @@ fn parse_crossref_item(item: &Value) -> Option<AcademicPaperHit> {
     let month = date_parts
         .and_then(|dp| dp.get(1))
         .and_then(Value::as_i64)
-        .unwrap_or(1);
-    let day = date_parts
-        .and_then(|dp| dp.get(2))
-        .and_then(Value::as_i64)
-        .unwrap_or(1);
-    let published_date = match year {
-        Some(y) => format!("{y:04}-{month:02}-{day:02}"),
-        None => String::new(),
-    };
+        .and_then(|m| u32::try_from(m).ok())
+        .filter(|m| (1..=12).contains(m));
+    let day = month.and_then(|_| {
+        date_parts
+            .and_then(|dp| dp.get(2))
+            .and_then(Value::as_i64)
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|d| (1..=31).contains(d))
+    });
+    let published_date = format_published_date_parts(year, month, day);
 
     let url = item
         .get("URL")
@@ -1577,7 +1588,7 @@ async fn search_semantic_scholar(
             .and_then(Value::as_str)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| year.map(|y| format!("{y}-01-01")))
+            .or_else(|| year.map(|y| format!("{y:04}")))
             .unwrap_or_default();
         let url = item
             .get("url")
@@ -2790,5 +2801,124 @@ mod tests {
         let cr_hits = parse_crossref_json(&cr_body);
         assert_eq!(cr_hits.len(), 1);
         assert_eq!(cr_hits[0].doi, "10.1038/s41586-026-00002-2");
+    }
+
+    #[test]
+    fn test_academic_search_preserves_partial_date_precision_without_padding() {
+        // PubMed: month-only and year-only PubDate
+        let pm_xml = r#"
+        <PubmedArticleSet>
+          <PubmedArticle>
+            <MedlineCitation>
+              <PMID Version="1">60000001</PMID>
+              <Article>
+                <Journal><JournalIssue><PubDate><Year>2026</Year><Month>Nov</Month></PubDate></JournalIssue></Journal>
+                <ArticleTitle>PubMed month precision paper</ArticleTitle>
+              </Article>
+            </MedlineCitation>
+          </PubmedArticle>
+          <PubmedArticle>
+            <MedlineCitation>
+              <PMID Version="1">60000002</PMID>
+              <Article>
+                <Journal><JournalIssue><PubDate><Year>2024</Year></PubDate></JournalIssue></Journal>
+                <ArticleTitle>PubMed year precision paper</ArticleTitle>
+              </Article>
+            </MedlineCitation>
+          </PubmedArticle>
+        </PubmedArticleSet>
+        "#;
+        let pm_hits = parse_pubmed_efetch_xml(pm_xml);
+        assert_eq!(pm_hits.len(), 2);
+        assert_eq!(pm_hits[0].published_date, "2026-11");
+        assert_eq!(pm_hits[1].published_date, "2024");
+
+        // OpenAlex: year-only when publication_date missing
+        let oa_body = json!({
+            "results": [{
+                "id": "https://openalex.org/W8000001",
+                "display_name": "OpenAlex year only paper",
+                "type": "article",
+                "publication_year": 2025,
+                "doi": "https://doi.org/10.1038/s41592-025-80001-1",
+                "primary_location": { "source": { "display_name": "Nature Methods" } }
+            }]
+        });
+        let oa_hits = parse_openalex_json(&oa_body);
+        assert_eq!(oa_hits.len(), 1);
+        assert_eq!(oa_hits[0].published_date, "2025");
+
+        // CrossRef: [year, month] and [year] date-parts without -01/-01-01 padding, plus dedup upgrade
+        let cr_body = json!({
+            "message": {
+                "items": [
+                    {
+                        "type": "journal-article",
+                        "DOI": "10.1038/s41586-026-80002-1",
+                        "title": ["CrossRef month precision paper"],
+                        "container-title": ["Nature"],
+                        "published": { "date-parts": [[2026, 11]] },
+                        "author": [{ "given": "Xin", "family": "Chen" }]
+                    },
+                    {
+                        "type": "journal-article",
+                        "DOI": "10.1038/s41586-024-80003-1",
+                        "title": ["CrossRef year precision paper"],
+                        "container-title": ["Nature"],
+                        "published": { "date-parts": [[2024]] },
+                        "author": [{ "given": "Xin", "family": "Chen" }]
+                    }
+                ]
+            }
+        });
+        let cr_hits = parse_crossref_json(&cr_body);
+        assert_eq!(cr_hits.len(), 2);
+        assert_eq!(cr_hits[0].published_date, "2026-11");
+        assert_eq!(cr_hits[1].published_date, "2024");
+
+        // Deduplicating a year-only OpenAlex hit with a full-date CrossRef hit upgrades published_date
+        let oa_year_only = AcademicPaperHit {
+            external_id: "W8000002".into(),
+            title: "Precision Date Merge Check".into(),
+            authors: vec!["Xin Chen".into()],
+            venue: "Nature".into(),
+            year: Some(2026),
+            published_date: "2026".into(),
+            doi: "10.1038/s41586-026-80004-1".into(),
+            pmid: String::new(),
+            pmcid: String::new(),
+            arxiv_id: String::new(),
+            url: String::new(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+            citation_count: None,
+            source: "openalex".into(),
+            is_retracted: false,
+            is_preprint: false,
+            relevance_score: None,
+        };
+        let cr_full = AcademicPaperHit {
+            external_id: "doi:10.1038/s41586-026-80004-1".into(),
+            title: "Precision Date Merge Check".into(),
+            authors: vec!["Xin Chen".into()],
+            venue: "Nature".into(),
+            year: Some(2026),
+            published_date: "2026-11-19".into(),
+            doi: "10.1038/s41586-026-80004-1".into(),
+            pmid: String::new(),
+            pmcid: String::new(),
+            arxiv_id: String::new(),
+            url: String::new(),
+            pdf_url: String::new(),
+            abstract_text: String::new(),
+            citation_count: None,
+            source: "crossref".into(),
+            is_retracted: false,
+            is_preprint: false,
+            relevance_score: None,
+        };
+        let merged = deduplicate_paper_hits(vec![oa_year_only, cr_full]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].published_date, "2026-11-19");
     }
 }

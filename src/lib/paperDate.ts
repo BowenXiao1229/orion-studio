@@ -118,8 +118,23 @@ function parsePublishedDate(raw?: string | null): ParsedPublishedDate {
     return { precision: "unknown", year: null, month: null, day: null };
   }
 
-  // Full ISO timestamp with non-midnight time: convert to local calendar date.
-  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]/.test(trimmed)) {
+  // Full ISO timestamp with non-midnight time: validate calendar date first so e.g. 2026-02-30T12:00:00Z
+  // does not silently roll over to 2026-03-02, then convert to local calendar date.
+  const timestampWithDate = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[T\s]/.exec(trimmed);
+  if (timestampWithDate) {
+    const year = Number(timestampWithDate[1]);
+    const month = Number(timestampWithDate[2]);
+    const day = Number(timestampWithDate[3]);
+    if (!isValidYmd(year, month, day)) {
+      return { precision: "unknown", year: null, month: null, day: null };
+    }
+    const sqliteLocal =
+      /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(
+        trimmed,
+      );
+    if (sqliteLocal) {
+      return { precision: "day", year, month, day };
+    }
     const parsed = new Date(trimmed);
     if (!Number.isNaN(parsed.getTime())) {
       return {
@@ -129,6 +144,7 @@ function parsePublishedDate(raw?: string | null): ParsedPublishedDate {
         day: parsed.getDate(),
       };
     }
+    return { precision: "unknown", year: null, month: null, day: null };
   }
 
   // Fallback for strings like "2025 Spring" that start with a 4-digit year
@@ -147,6 +163,11 @@ function parseCreatedAt(raw?: string | null): Date | null {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return null;
 
+  // Reject year-only (YYYY) or month-only (YYYY-MM) strings that lack day/time precision.
+  if (/^\d{4}(?:[-/]\d{1,2})?$/.test(trimmed)) {
+    return null;
+  }
+
   const dateOnly = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(trimmed);
   if (dateOnly) {
     const year = Number(dateOnly[1]);
@@ -154,6 +175,40 @@ function parseCreatedAt(raw?: string | null): Date | null {
     const day = Number(dateOnly[3]);
     if (!isValidYmd(year, month, day)) return null;
     return new Date(year, month - 1, day);
+  }
+
+  // Explicitly parse SQLite-style local datetime "YYYY-MM-DD HH:MM[:SS[.SSS]]"
+  const sqliteLocal =
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(
+      trimmed,
+    );
+  if (sqliteLocal) {
+    const year = Number(sqliteLocal[1]);
+    const month = Number(sqliteLocal[2]);
+    const day = Number(sqliteLocal[3]);
+    const hour = Number(sqliteLocal[4]);
+    const minute = Number(sqliteLocal[5]);
+    const second = sqliteLocal[6] ? Number(sqliteLocal[6]) : 0;
+    const ms = sqliteLocal[7] ? Number(sqliteLocal[7].padEnd(3, "0")) : 0;
+    if (
+      !isValidYmd(year, month, day) ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59
+    ) {
+      return null;
+    }
+    return new Date(year, month - 1, day, hour, minute, second, ms);
+  }
+
+  // Validate leading calendar date on ISO timestamps before new Date() so invalid dates like
+  // "2026-02-30T12:00:00Z" do not silently roll over to March.
+  const isoPrefix = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[T\s]/.exec(trimmed);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    if (!isValidYmd(year, month, day)) return null;
   }
 
   const parsed = new Date(trimmed);
@@ -234,13 +289,7 @@ export function resolvePaperDateMeta(
     const cM = createdDate.getMonth() + 1;
     const cD = createdDate.getDate();
     const createdDiffDays = diffCalendarDays(nowY, nowM, nowD, cY, cM, cD);
-    if (createdDiffDays >= 0 && createdDiffDays < 7) {
-      label = isZh ? "本周" : "This week";
-    } else if ((cY === nowY && cM === nowM) || (createdDiffDays >= 0 && createdDiffDays < 30)) {
-      label = isZh ? "本月" : "This month";
-    } else if (cY === nowY || effectiveYear === nowY) {
-      label = isZh ? "今年" : "This year";
-    } else if (createdDiffDays < 0) {
+    if (createdDiffDays < 0) {
       label =
         effectiveYear !== null
           ? isZh
@@ -249,6 +298,12 @@ export function resolvePaperDateMeta(
           : isZh
             ? "近期"
             : "Recent";
+    } else if (createdDiffDays < 7) {
+      label = isZh ? "本周" : "This week";
+    } else if ((cY === nowY && cM === nowM) || createdDiffDays < 30) {
+      label = isZh ? "本月" : "This month";
+    } else if (cY === nowY || effectiveYear === nowY) {
+      label = isZh ? "今年" : "This year";
     } else {
       label = isZh ? `${cY}年` : String(cY);
     }
@@ -308,4 +363,40 @@ export function formatPaperRelativeDate(
   now: Date = new Date(),
 ): string {
   return resolvePaperDateMeta(input, locale, now).label;
+}
+
+/**
+ * Extracts a "YYYY-MM" bucket key for monthly analytics/heatmaps without misattributing
+ * year-only or past-year papers to the month of `createdAt`.
+ */
+export function extractPaperMonthKey(
+  publishedDate?: string | null,
+  createdAt?: string | null,
+  year?: number | null,
+): string | null {
+  const raw = (publishedDate ?? "").trim();
+  if (raw) {
+    const ymMatch = /^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2}|$|[T\s])/.exec(raw);
+    if (ymMatch) {
+      const y = Number(ymMatch[1]);
+      const m = Number(ymMatch[2]);
+      if (isValidYear(y) && m >= 1 && m <= 12) {
+        return `${y}-${pad2(m)}`;
+      }
+      return null;
+    }
+    // Year-only or imprecise publishedDate (e.g. "2024" or "2024 Spring"): do not fall back to createdAt
+    if (/^\d{4}\b/.test(raw)) {
+      return null;
+    }
+  }
+
+  const created = parseCreatedAt(createdAt);
+  if (!created) return null;
+  const fallbackYear = created.getFullYear();
+  const numericYear = resolveNumericYear(year);
+  if (numericYear !== null && numericYear !== fallbackYear) {
+    return null;
+  }
+  return `${fallbackYear}-${pad2(created.getMonth() + 1)}`;
 }

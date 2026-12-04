@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { formatPaperRelativeDate, resolvePaperDateMeta } from "./paperDate.ts";
+import {
+  extractPaperMonthKey,
+  formatPaperRelativeDate,
+  resolvePaperDateMeta,
+} from "./paperDate.ts";
 
 // Fixed reference "now": 2026-12-04 17:30:00 local time
 const NOW = new Date(2026, 11, 4, 17, 30, 0);
@@ -253,4 +257,91 @@ test("invalid date strings degrade safely without NaN or Invalid Date", () => {
   assert.equal(bad.collectedLine, null);
   assert.ok(!bad.titleText.includes("NaN"));
   assert.ok(!bad.titleText.includes("Invalid"));
+
+  // Non-midnight invalid ISO timestamps must not roll over to March 2
+  const rolled = resolvePaperDateMeta(
+    {
+      publishedDate: "2026-02-30T12:00:00Z",
+      year: null,
+      createdAt: "2026-02-30T12:00:00Z",
+    },
+    "zh-CN",
+    NOW,
+  );
+  assert.equal(rolled.precision, "unknown");
+  assert.equal(rolled.collectedLine, null);
+  assert.equal(rolled.label, "近期");
+});
+
+test("parseCreatedAt handles SQLite local datetimes, rejects partial dates, and handles future clock skew", () => {
+  // SQLite local datetime without timezone
+  const sqliteMeta = resolvePaperDateMeta(
+    { publishedDate: "", year: null, createdAt: "2026-12-04 08:15:30" },
+    "zh-CN",
+    NOW,
+  );
+  assert.equal(sqliteMeta.label, "本周");
+  assert.equal(sqliteMeta.collectedLocal, "2026-12-04 08:15");
+
+  // Year-only / month-only createdAt must be rejected instead of producing fake Jan 1 timestamps
+  const partialCreated = resolvePaperDateMeta(
+    { publishedDate: "", year: null, createdAt: "2026-12" },
+    "zh-CN",
+    NOW,
+  );
+  assert.equal(partialCreated.collectedLine, null);
+  assert.equal(partialCreated.label, "近期");
+
+  // Future clock skew in same year with effectiveYear === null must hit createdDiffDays < 0 ("近期")
+  const janNow = new Date(2026, 0, 15, 10, 0, 0);
+  assert.equal(
+    formatPaperRelativeDate(
+      { publishedDate: "", year: null, createdAt: "2026-02-01T10:00:00" },
+      "zh-CN",
+      janNow,
+    ),
+    "近期",
+  );
+  assert.equal(
+    formatPaperRelativeDate(
+      { publishedDate: "", year: null, createdAt: "2026-02-01T10:00:00" },
+      "en",
+      janNow,
+    ),
+    "Recent",
+  );
+});
+
+test("extractPaperMonthKey excludes year-only and mismatched past-year papers from createdAt month", () => {
+  assert.equal(
+    extractPaperMonthKey("2026-11-20", "2026-12-04T09:00:00Z", 2026),
+    "2026-11",
+  );
+  assert.equal(
+    extractPaperMonthKey("2026-10", "2026-12-04T09:00:00Z", 2026),
+    "2026-10",
+  );
+  // Year-only publishedDate must NOT fall back to createdAt month
+  assert.equal(
+    extractPaperMonthKey("2024", "2026-12-04T09:00:00Z", 2024),
+    null,
+  );
+  assert.equal(
+    extractPaperMonthKey("2026", "2026-12-04T09:00:00Z", 2026),
+    null,
+  );
+  // Empty publishedDate with past year must NOT fall back to current createdAt month
+  assert.equal(
+    extractPaperMonthKey("", "2026-12-04T09:00:00Z", 2024),
+    null,
+  );
+  // Empty publishedDate with matching year (or null year) uses createdAt month
+  assert.equal(
+    extractPaperMonthKey("", "2026-12-04T09:00:00Z", 2026),
+    "2026-12",
+  );
+  assert.equal(
+    extractPaperMonthKey("", "2026-12-04T09:00:00Z", null),
+    "2026-12",
+  );
 });

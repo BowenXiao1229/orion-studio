@@ -632,7 +632,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
       if (!p.scholarId) continue;
       const entry = map.get(p.scholarId);
       if (!entry) continue;
-      const mKey = extractMonthKey(p.publishedDate, p.createdAt);
+      const mKey = extractMonthKey(p.publishedDate, p.createdAt, p.year);
       if (mKey) {
         const idx = monthIndex.get(mKey);
         if (idx !== undefined) entry.series[idx] += 1;
@@ -680,7 +680,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
       if (selectedScholarId && p.scholarId !== selectedScholarId) return false;
       if (selectedTopic && !p.matchedTopics.includes(selectedTopic)) return false;
       if (selectedMonthKey) {
-        const mk = extractMonthKey(p.publishedDate, p.createdAt);
+        const mk = extractMonthKey(p.publishedDate, p.createdAt, p.year);
         if (mk !== selectedMonthKey) return false;
       }
       if (relevantOnly && p.matchedTopics.length === 0 && p.relevanceScore < 65) return false;

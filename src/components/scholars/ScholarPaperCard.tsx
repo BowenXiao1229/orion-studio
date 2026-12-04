@@ -87,7 +87,7 @@ export function PaperDateText({
     <>
       <span
         ref={triggerRef}
-        title={meta.titleText}
+        title={open ? undefined : meta.titleText}
         tabIndex={focusable ? 0 : undefined}
         aria-describedby={open ? tooltipId : undefined}
         onMouseEnter={showTooltip}

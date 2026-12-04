@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { marked } from "marked";
 import type { NavTab } from "../../types/orion";
+import { extractPaperMonthKey } from "../../lib/paperDate";
 
 export interface PageNavContext {
   zoteroItemKey?: string;
@@ -154,16 +155,12 @@ export function getLast12Months(now: Date = new Date()): MonthBucket[] {
   return buckets;
 }
 
-export function extractMonthKey(publishedDate: string, createdAt: string): string | null {
-  const raw = (publishedDate || "").trim();
-  if (/^\d{4}-\d{2}/.test(raw)) {
-    return raw.slice(0, 7);
-  }
-  const fallback = (createdAt || "").trim();
-  if (/^\d{4}-\d{2}/.test(fallback)) {
-    return fallback.slice(0, 7);
-  }
-  return null;
+export function extractMonthKey(
+  publishedDate: string,
+  createdAt: string,
+  year?: number | null,
+): string | null {
+  return extractPaperMonthKey(publishedDate, createdAt, year);
 }
 
 export function getInitials(name: string): string {
