@@ -17,6 +17,7 @@ pub mod journal_metrics;
 pub mod lab_export;
 pub mod lab_media;
 pub mod lab_seed_sops;
+pub mod local_maintenance;
 pub mod macos_window;
 pub mod oa_pdf;
 pub mod openalex;
@@ -79,6 +80,10 @@ pub fn run() {
             core_commands::settings::autostart_get_status,
             core_commands::settings::autostart_set_enabled,
             core_commands::settings::topic_rename_references,
+            // Local Storage Maintenance & Reset (3)
+            local_maintenance::storage_scan_unused_cache,
+            local_maintenance::storage_clean_unused_cache,
+            local_maintenance::storage_reset_all_local_data,
             // Scholars, Topics, AI Search, Avatars & Patrol (17)
             core_commands::scholars::scholar_list,
             core_commands::scholars::scholar_upsert,

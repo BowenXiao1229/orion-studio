@@ -332,6 +332,54 @@ pub fn init_db(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Safely wipes all user tables in-place on an open SQLite connection, re-initializes the full
+/// schema, default settings, and built-in SOP library via [`init_db`], and reclaims physical disk
+/// space via WAL truncation + `VACUUM`. Returns the sorted list of cleared table names.
+pub fn reset_database(conn: &mut Connection) -> Result<Vec<String>> {
+    let tables: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+             ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row?);
+        }
+        names
+    };
+
+    // Disable foreign keys outside the transaction so DROP TABLE succeeds in any order.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
+    let drop_outcome: Result<()> = (|| {
+        let tx = conn.transaction()?;
+        for table in &tables {
+            let escaped = table.replace('"', "\"\"");
+            tx.execute(&format!("DROP TABLE IF EXISTS \"{escaped}\""), [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+
+    // Always restore foreign key enforcement before propagating any error.
+    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    drop_outcome?;
+
+    // Re-create tables/indexes, seed fresh default settings, and re-seed built-in SOP templates.
+    init_db(conn)?;
+
+    // Flush & truncate WAL, scrub freed pages with VACUUM, then truncate WAL again so `orion.db-wal`
+    // shrinks cleanly without closing the live handle (preventing Windows file-lock conflicts).
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    conn.execute_batch("VACUUM;")?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+
+    Ok(tables)
+}
+
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let sql = format!("PRAGMA table_info({table})");
     let mut stmt = conn.prepare(&sql)?;
