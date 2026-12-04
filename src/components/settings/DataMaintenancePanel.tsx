@@ -291,14 +291,14 @@ export function DataMaintenancePanel({
   };
 
   const openResetModal = () => {
-    if (busy) return;
+    if (busy || scanningRef.current || cleaningRef.current || resettingRef.current) return;
     setConfirmInput("");
     setResetError(null);
     setResetModalOpen(true);
   };
 
   const closeResetModal = () => {
-    if (resetting || reloading) return;
+    if (resetting || reloading || resettingRef.current) return;
     setResetModalOpen(false);
     setConfirmInput("");
     setResetError(null);
@@ -323,14 +323,33 @@ export function DataMaintenancePanel({
       clearOrionFrontendStorage();
 
       const freedText = formatStorageBytes(res.freedBytes);
-      if (res.warnings.length > 0) {
-        toast.warning(
-          tr(
-            "已清除本地数据（删除 {files} 个文件，释放 {size}），即将重新加载。注意：{warn}",
-            "Local data deleted ({files} files removed, {size} freed). Reloading... Note: {warn}",
-            { files: res.deletedFiles, size: freedText, warn: res.warnings[0] },
+      const warningSummary = res.warnings.filter(Boolean).join(isEn ? "; " : "；");
+      const hasWarnings = warningSummary.length > 0;
+      let reloadDelayMs = 650;
+
+      if (!res.reinitialized) {
+        reloadDelayMs = 2200;
+        const detail = warningSummary || tr("数据库重建初始化未完成", "Database reinitialization incomplete");
+        toast.showToast({
+          type: "error",
+          duration: 4500,
+          message: tr(
+            "已清理本地文件（删除 {files} 个文件，释放 {size}），但重置初始化存在异常，即将重新加载：{detail}",
+            "Local files cleared ({files} removed, {size} freed), but reinitialization reported an issue. Reloading: {detail}",
+            { files: res.deletedFiles, size: freedText, detail },
           ),
-        );
+        });
+      } else if (hasWarnings) {
+        reloadDelayMs = 2000;
+        toast.showToast({
+          type: "warning",
+          duration: 4000,
+          message: tr(
+            "已清除本地数据（删除 {files} 个文件，释放 {size}），即将重新加载。注意：{warnings}",
+            "Local data deleted ({files} files removed, {size} freed). Reloading... Note: {warnings}",
+            { files: res.deletedFiles, size: freedText, warnings: warningSummary },
+          ),
+        });
       } else {
         toast.success(
           tr(
@@ -349,7 +368,7 @@ export function DataMaintenancePanel({
 
       window.setTimeout(() => {
         window.location.reload();
-      }, 650);
+      }, reloadDelayMs);
     } catch (err) {
       resettingRef.current = false;
       if (!mountedRef.current) return;
@@ -360,8 +379,12 @@ export function DataMaintenancePanel({
     }
   };
 
+  const hasCleanableItems = Boolean(
+    scanReport && scanReport.categories.length > 0 && scanReport.totalFiles > 0,
+  );
+
   const canClean =
-    Boolean(scanReport) &&
+    hasCleanableItems &&
     selectedIds.length > 0 &&
     selectedFiles > 0 &&
     !busy;
@@ -403,7 +426,7 @@ export function DataMaintenancePanel({
           </SettingsButton>
         }
         footer={
-          scanReport && scanReport.categories.length > 0 ? (
+          hasCleanableItems ? (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
               <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                 {selectedIds.length > 0
@@ -504,7 +527,7 @@ export function DataMaintenancePanel({
                 label={tr("可释放空间", "Reclaimable Space")}
                 value={formatStorageBytes(scanReport.totalBytes)}
                 sublabel={
-                  scanReport.categories.length > 0
+                  hasCleanableItems
                     ? tr("已选中 {size}", "Selected {size}", {
                         size: formatStorageBytes(selectedBytes),
                       })
@@ -515,7 +538,7 @@ export function DataMaintenancePanel({
                 label={tr("无用文件总数", "Unused Files")}
                 value={<AnimatedNumber value={scanReport.totalFiles} />}
                 sublabel={
-                  scanReport.categories.length > 0
+                  hasCleanableItems
                     ? tr("已选 {files} 个文件", "{files} selected", { files: selectedFiles })
                     : tr("0 个可清理项", "0 cleanable items")
                 }
@@ -534,7 +557,7 @@ export function DataMaintenancePanel({
             </div>
 
             {/* Empty State or Category List */}
-            {scanReport.categories.length === 0 || scanReport.totalFiles === 0 ? (
+            {!hasCleanableItems ? (
               <div
                 className="flex flex-col items-center justify-center rounded-xl border px-4 py-6 text-center"
                 style={{
@@ -750,7 +773,7 @@ export function DataMaintenancePanel({
 
       {/* 2. Danger Zone: Delete All Local Data Card */}
       <SettingsCard
-        icon={<ShieldAlert className="h-4 w-4" />}
+        icon={<ShieldAlert className="h-4 w-4" style={{ color: "var(--danger)" }} />}
         iconTone="neutral"
         title={tr("危险区：删除所有本地数据", "Danger Zone: Delete All Local Data")}
         description={tr(
@@ -762,7 +785,7 @@ export function DataMaintenancePanel({
             {tr("不可撤销", "Irreversible")}
           </Badge>
         }
-        className="border-[var(--danger-border)]"
+        className="border-[var(--danger-border)]!"
         footer={
           <SettingsButton
             variant="danger"
@@ -931,9 +954,11 @@ export function DataMaintenancePanel({
               onKeyDown={(e) => {
                 if (
                   e.key === "Enter" &&
+                  !e.nativeEvent.isComposing &&
                   confirmInput.trim() === CONFIRM_DELETE_TOKEN &&
                   !resetting &&
-                  !reloading
+                  !reloading &&
+                  !resettingRef.current
                 ) {
                   e.preventDefault();
                   void handleConfirmReset();
