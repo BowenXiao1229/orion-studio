@@ -20,6 +20,125 @@ fn escape_xml_text(raw: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+fn unescape_xml_text(raw: &str) -> String {
+    raw.replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
+/// Returns true when the executable path belongs to a Cargo build/test directory or an
+/// ephemeral/translocated macOS location that must never overwrite a real installed startup entry.
+pub fn is_dev_or_ephemeral_exe(exe_path: &Path) -> bool {
+    let raw = exe_path.to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = clean.replace('\\', "/").to_ascii_lowercase();
+    normalized.contains("/target/debug/")
+        || normalized.contains("/target/release/")
+        || (normalized.contains("/target/") && normalized.contains("/deps/"))
+        || normalized.contains("/apptranslocation/")
+        || normalized.starts_with("/volumes/")
+        || normalized.contains("/.trash/")
+}
+
+/// Extracts the executable path from a Windows `HKCU\...\Run` command value.
+pub fn parse_autostart_command_path(raw_cmd: &str) -> Option<String> {
+    let trimmed = raw_cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let extracted = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        &rest[..end]
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut offset = 0;
+        let mut found = trimmed;
+        while let Some(rel) = lower[offset..].find(".exe") {
+            let end = offset + rel + 4;
+            if end == bytes.len() || bytes[end].is_ascii_whitespace() {
+                found = &trimmed[..end];
+                break;
+            }
+            offset = end;
+        }
+        found
+    };
+
+    let clean = extracted
+        .trim()
+        .strip_prefix(r"\\?\")
+        .unwrap_or(extracted.trim())
+        .trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.replace('/', r"\"))
+    }
+}
+
+/// Returns true when an active Windows `Run` entry points to a different executable than the
+/// currently running installed binary (for example, a stale duplicate install path after updating).
+pub fn should_resync_windows_autostart(existing_cmd: &str, current_exe: &Path) -> bool {
+    if is_dev_or_ephemeral_exe(current_exe) {
+        return false;
+    }
+    if format_autostart_command(current_exe).is_err() {
+        return false;
+    }
+    let raw_current = current_exe.to_string_lossy();
+    let trimmed_current = raw_current.trim();
+    let current_norm = trimmed_current
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed_current)
+        .trim()
+        .replace('/', r"\");
+    if current_norm.is_empty() {
+        return false;
+    }
+    match parse_autostart_command_path(existing_cmd) {
+        Some(existing_norm) => !existing_norm.eq_ignore_ascii_case(&current_norm),
+        None => true,
+    }
+}
+
+/// Extracts the first executable path from a macOS LaunchAgent plist's `ProgramArguments` array.
+pub fn parse_macos_launch_agent_exe(plist_content: &str) -> Option<String> {
+    let key_idx = plist_content.find("<key>ProgramArguments</key>")?;
+    let after_key = &plist_content[key_idx..];
+    let array_idx = after_key.find("<array>")?;
+    let after_array = &after_key[array_idx..];
+    let str_start = after_array.find("<string>")? + "<string>".len();
+    let rest = &after_array[str_start..];
+    let str_end = rest.find("</string>")?;
+    let raw = rest[..str_end].trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(unescape_xml_text(raw))
+    }
+}
+
+/// Returns true when an existing macOS LaunchAgent plist points to a different executable than
+/// the currently running installed binary.
+pub fn should_resync_macos_launch_agent(plist_content: &str, current_exe: &Path) -> bool {
+    if is_dev_or_ephemeral_exe(current_exe) {
+        return false;
+    }
+    let current = current_exe.to_string_lossy();
+    let current_clean = current.trim();
+    if current_clean.is_empty() {
+        return false;
+    }
+    match parse_macos_launch_agent_exe(plist_content) {
+        Some(existing) => existing != current_clean,
+        None => true,
+    }
+}
+
 /// Builds a standard macOS `LaunchAgents` plist (`~/Library/LaunchAgents/com.orionstudio.app.plist`).
 pub fn build_macos_launch_agent_plist(exe_path: &Path) -> Result<String> {
     let raw = exe_path.to_string_lossy();
@@ -143,13 +262,37 @@ impl AutoStartBackend for SystemAutoStart {
             if is_disabled_in_startup_approved(&hkcu) {
                 return Ok(false);
             }
+            // Self-heal stale autostart paths left behind by an earlier duplicate installation.
+            if let Ok(exe_path) = std::env::current_exe() {
+                if should_resync_windows_autostart(&value, &exe_path) {
+                    if let Ok(cmd) = format_autostart_command(&exe_path) {
+                        if let Ok(write_key) =
+                            hkcu.open_subkey_with_flags(RUN_SUBKEY, winreg::enums::KEY_SET_VALUE)
+                        {
+                            let _ = write_key.set_value(AUTOSTART_VALUE_NAME, &cmd);
+                        }
+                    }
+                }
+            }
             Ok(true)
         }
         #[cfg(target_os = "macos")]
         {
             let plist_path = macos_launch_agent_plist_path()?;
             match std::fs::metadata(&plist_path) {
-                Ok(meta) => Ok(meta.is_file() && meta.len() > 0),
+                Ok(meta) if meta.is_file() && meta.len() > 0 => {
+                    if let (Ok(content), Ok(exe_path)) =
+                        (std::fs::read_to_string(&plist_path), std::env::current_exe())
+                    {
+                        if should_resync_macos_launch_agent(&content, &exe_path) {
+                            if let Ok(updated) = build_macos_launch_agent_plist(&exe_path) {
+                                let _ = std::fs::write(&plist_path, updated.as_bytes());
+                            }
+                        }
+                    }
+                    Ok(true)
+                }
+                Ok(_) => Ok(false),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(e) => Err(anyhow!("无法读取 macOS LaunchAgent 配置: {e}")),
             }
@@ -348,6 +491,76 @@ mod tests {
 
         let escaped = build_macos_launch_agent_plist(Path::new("/tmp/A&B<App>/Orion")).unwrap();
         assert!(escaped.contains("/tmp/A&amp;B&lt;App&gt;/Orion"));
+        assert_eq!(
+            parse_macos_launch_agent_exe(&escaped).as_deref(),
+            Some("/tmp/A&B<App>/Orion")
+        );
         assert!(build_macos_launch_agent_plist(Path::new("   ")).is_err());
+    }
+
+    #[test]
+    fn test_windows_autostart_stale_path_resync_detection() {
+        assert_eq!(
+            parse_autostart_command_path(
+                r#""C:\Users\alice\AppData\Local\Orion Studio\orion-studio.exe""#
+            )
+            .as_deref(),
+            Some(r"C:\Users\alice\AppData\Local\Orion Studio\orion-studio.exe")
+        );
+        assert_eq!(
+            parse_autostart_command_path(
+                r"\\?\C:\Program Files\Orion Studio\orion-studio.exe --minimized"
+            )
+            .as_deref(),
+            Some(r"C:\Program Files\Orion Studio\orion-studio.exe")
+        );
+        assert_eq!(parse_autostart_command_path("   "), None);
+
+        // Stale per-user path vs current per-machine binary => must resync.
+        assert!(should_resync_windows_autostart(
+            r#""C:\Users\alice\AppData\Local\Orion Studio\orion-studio.exe""#,
+            Path::new(r"C:\Program Files\Orion Studio\orion-studio.exe")
+        ));
+
+        // Same path (ignoring case and \\?\ prefix) => no unnecessary write.
+        assert!(!should_resync_windows_autostart(
+            r#""c:\program files\orion studio\orion-studio.exe""#,
+            Path::new(r"\\?\C:\Program Files\Orion Studio\orion-studio.exe")
+        ));
+
+        // Dev / cargo test binaries must never overwrite a user's installed autostart path.
+        assert!(!should_resync_windows_autostart(
+            r#""C:\Program Files\Orion Studio\orion-studio.exe""#,
+            Path::new(r"D:\repo\src-tauri\target\debug\orion-studio.exe")
+        ));
+        assert!(!should_resync_windows_autostart(
+            r#""C:\Program Files\Orion Studio\orion-studio.exe""#,
+            Path::new(r"D:\repo\src-tauri\target\debug\deps\orion_studio_lib-1234.exe")
+        ));
+    }
+
+    #[test]
+    fn test_macos_launch_agent_stale_path_resync_detection() {
+        let old_plist = build_macos_launch_agent_plist(Path::new(
+            "/Users/alice/Downloads/Orion Studio.app/Contents/MacOS/orion-studio",
+        ))
+        .unwrap();
+
+        assert!(should_resync_macos_launch_agent(
+            &old_plist,
+            Path::new("/Applications/Orion Studio.app/Contents/MacOS/orion-studio")
+        ));
+        assert!(!should_resync_macos_launch_agent(
+            &old_plist,
+            Path::new("/Users/alice/Downloads/Orion Studio.app/Contents/MacOS/orion-studio")
+        ));
+        assert!(!should_resync_macos_launch_agent(
+            &old_plist,
+            Path::new("/Volumes/Orion Studio/Orion Studio.app/Contents/MacOS/orion-studio")
+        ));
+        assert!(!should_resync_macos_launch_agent(
+            &old_plist,
+            Path::new("/private/var/folders/xx/T/AppTranslocation/1/d/Orion Studio.app/Contents/MacOS/orion-studio")
+        ));
     }
 }
