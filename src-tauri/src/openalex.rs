@@ -1758,7 +1758,7 @@ fn parse_work_value(w: &Value) -> Option<OpenAlexWorkRecord> {
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| year.map(|y| format!("{y}-01-01")))
+        .or_else(|| year.map(|y| format!("{y:04}")))
         .unwrap_or_default();
 
     let url = w

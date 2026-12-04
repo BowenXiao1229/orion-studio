@@ -855,44 +855,40 @@ fn parse_month_number(raw: &str) -> Option<u32> {
     }
 }
 
+fn extract_pubmed_date_from_block(block: &str) -> Option<(i64, String)> {
+    let y = find_xml_block(block, "Year")
+        .and_then(|(_, y)| y.trim().parse::<i64>().ok())
+        .or_else(|| {
+            find_xml_block(block, "MedlineDate")
+                .and_then(|(_, md)| md.trim().get(0..4).and_then(|s| s.parse::<i64>().ok()))
+        })?;
+    let month = find_xml_block(block, "Month").and_then(|(_, m)| parse_month_number(m));
+    let day = month.and_then(|_| {
+        find_xml_block(block, "Day")
+            .and_then(|(_, d)| d.trim().parse::<u32>().ok())
+            .filter(|d| (1..=31).contains(d))
+    });
+    let formatted = match (month, day) {
+        (Some(m), Some(d)) => format!("{y:04}-{m:02}-{d:02}"),
+        (Some(m), None) => format!("{y:04}-{m:02}"),
+        (None, _) => format!("{y:04}"),
+    };
+    Some((y, formatted))
+}
+
 fn parse_pubmed_date(citation_xml: &str, pubmed_data_xml: &str) -> (Option<i64>, String) {
     // 1. Prefer JournalIssue/PubDate
     if let Some((_, pubdate)) = find_xml_block(citation_xml, "PubDate") {
-        let year = find_xml_block(pubdate, "Year")
-            .and_then(|(_, y)| y.trim().parse::<i64>().ok())
-            .or_else(|| {
-                find_xml_block(pubdate, "MedlineDate").and_then(|(_, md)| {
-                    md.trim()
-                        .get(0..4)
-                        .and_then(|y| y.parse::<i64>().ok())
-                })
-            });
-        if let Some(y) = year {
-            let month = find_xml_block(pubdate, "Month")
-                .and_then(|(_, m)| parse_month_number(m))
-                .unwrap_or(1);
-            let day = find_xml_block(pubdate, "Day")
-                .and_then(|(_, d)| d.trim().parse::<u32>().ok())
-                .filter(|d| (1..=31).contains(d))
-                .unwrap_or(1);
-            return (Some(y), format!("{y:04}-{month:02}-{day:02}"));
+        if let Some((y, formatted)) = extract_pubmed_date_from_block(pubdate) {
+            return (Some(y), formatted);
         }
     }
 
     // 2. Fallback to ArticleDate (Electronic) or History/PubMedPubDate
     for (src, tag) in [(citation_xml, "ArticleDate"), (pubmed_data_xml, "PubMedPubDate")] {
         if let Some((_, dblock)) = find_xml_block(src, tag) {
-            if let Some(y) = find_xml_block(dblock, "Year")
-                .and_then(|(_, y)| y.trim().parse::<i64>().ok())
-            {
-                let month = find_xml_block(dblock, "Month")
-                    .and_then(|(_, m)| parse_month_number(m))
-                    .unwrap_or(1);
-                let day = find_xml_block(dblock, "Day")
-                    .and_then(|(_, d)| d.trim().parse::<u32>().ok())
-                    .filter(|d| (1..=31).contains(d))
-                    .unwrap_or(1);
-                return (Some(y), format!("{y:04}-{month:02}-{day:02}"));
+            if let Some((y, formatted)) = extract_pubmed_date_from_block(dblock) {
+                return (Some(y), formatted);
             }
         }
     }
@@ -1198,7 +1194,7 @@ pub fn parse_europepmc_response(body: &Value) -> (i64, Vec<PubMedWorkRecord>) {
             .and_then(Value::as_str)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| year.map(|y| format!("{y}-01-01")))
+            .or_else(|| year.map(|y| format!("{y:04}")))
             .unwrap_or_default();
 
         let abstract_text = item
@@ -3164,6 +3160,38 @@ mod tests {
             r.pdf_url,
             "https://pmc.ncbi.nlm.nih.gov/articles/PMC11999999/pdf/"
         );
+    }
+
+    #[test]
+    fn test_parse_pubmed_date_preserves_month_and_year_precision() {
+        let month_only_xml = r#"
+        <PubmedArticleSet>
+          <PubmedArticle>
+            <MedlineCitation>
+              <PMID Version="1">50000001</PMID>
+              <Article>
+                <Journal><JournalIssue><PubDate><Year>2026</Year><Month>Dec</Month></PubDate></JournalIssue></Journal>
+                <ArticleTitle>Month precision paper</ArticleTitle>
+              </Article>
+            </MedlineCitation>
+          </PubmedArticle>
+          <PubmedArticle>
+            <MedlineCitation>
+              <PMID Version="1">50000002</PMID>
+              <Article>
+                <Journal><JournalIssue><PubDate><Year>2025</Year></PubDate></JournalIssue></Journal>
+                <ArticleTitle>Year precision paper</ArticleTitle>
+              </Article>
+            </MedlineCitation>
+          </PubmedArticle>
+        </PubmedArticleSet>
+        "#;
+        let recs = parse_pubmed_efetch_xml(month_only_xml);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].published_date, "2026-12");
+        assert_eq!(recs[0].year, Some(2026));
+        assert_eq!(recs[1].published_date, "2025");
+        assert_eq!(recs[1].year, Some(2025));
     }
 
     #[test]

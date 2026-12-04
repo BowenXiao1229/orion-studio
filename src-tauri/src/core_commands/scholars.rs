@@ -578,8 +578,6 @@ pub fn insert_captured_paper_inner(
             } else {
                 raw.to_string()
             };
-            let today = Utc::now().format("%Y-%m-%d").to_string();
-            let current_year = Utc::now().format("%Y").to_string().parse::<i64>().ok();
             (
                 ext_id,
                 derived_title,
@@ -591,8 +589,8 @@ pub fn insert_captured_paper_inner(
                 } else {
                     String::new()
                 },
-                current_year,
-                today,
+                None,
+                String::new(),
                 detected_doi,
                 derived_url,
                 derived_pdf,
@@ -1931,5 +1929,27 @@ mod tests {
             capture_sz <= 2048,
             "scholar_capture_paper future size {capture_sz} bytes exceeds 2048"
         );
+    }
+
+    #[test]
+    fn test_capture_paper_without_lookup_leaves_unknown_published_date_empty() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let saved = insert_captured_paper_inner(
+            &conn,
+            CapturePaperInput {
+                url_or_title: "Unresolved Manual Paper Title".into(),
+                why_read: Some("Check methods".into()),
+                scholar_id: None,
+                topic_id: None,
+            },
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(saved.published_date, "");
+        assert_eq!(saved.year, None);
+        assert!(!saved.created_at.trim().is_empty());
     }
 }

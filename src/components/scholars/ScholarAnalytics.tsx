@@ -111,7 +111,7 @@ export function ScholarAnalytics({
       if (!p.scholarId) continue;
       const sIdx = scholarIndexMap.get(p.scholarId);
       if (sIdx === undefined) continue;
-      const mKey = extractMonthKey(p.publishedDate, p.createdAt);
+      const mKey = extractMonthKey(p.publishedDate, p.createdAt, p.year);
       if (!mKey) continue;
       const mIdx = monthIndexMap.get(mKey);
       if (mIdx === undefined) continue;
@@ -138,7 +138,7 @@ export function ScholarAnalytics({
     let undatedCount = 0;
 
     for (const p of papers) {
-      const mKey = extractMonthKey(p.publishedDate, p.createdAt);
+      const mKey = extractMonthKey(p.publishedDate, p.createdAt, p.year);
       const mIdx = mKey ? monthIndexMap.get(mKey) : undefined;
       if (mIdx === undefined) {
         undatedCount += 1;
