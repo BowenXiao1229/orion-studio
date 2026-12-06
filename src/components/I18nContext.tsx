@@ -253,26 +253,33 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Hydrate persisted language preference from SQLite app_settings on boot
+  // Hydrate persisted language preference from SQLite app_settings on boot and after sync
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
-    settingsGetAll()
-      .then((settings) => {
-        if (!active || userChangedRef.current) return;
-        const dbPref = normalizeLanguagePref(settings.language);
-        setLanguagePrefState(dbPref);
-        try {
-          window.localStorage.setItem(LOCALE_STORAGE_KEY, dbPref);
-        } catch {
-          // Ignore storage write errors
-        }
-      })
-      .catch(() => {
-        // Non-fatal on startup
-      });
+    const hydrateFromDb = (force = false) => {
+      settingsGetAll()
+        .then((settings) => {
+          if (!active || (!force && userChangedRef.current)) return;
+          const dbPref = normalizeLanguagePref(settings.language);
+          setLanguagePrefState(dbPref);
+          try {
+            window.localStorage.setItem(LOCALE_STORAGE_KEY, dbPref);
+          } catch {
+            // Ignore storage write errors
+          }
+        })
+        .catch(() => {
+          // Non-fatal on startup/sync
+        });
+    };
+
+    hydrateFromDb(false);
+    const onSyncCompleted = () => hydrateFromDb(true);
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
     return () => {
       active = false;
+      window.removeEventListener("orion:sync-completed", onSyncCompleted);
     };
   }, []);
 

@@ -103,6 +103,8 @@ pub struct AppSettings {
     pub contrast: String,
 }
 
+pub const FACTORY_SEED_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
+
 pub fn now_iso() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
@@ -440,6 +442,28 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // v1.6.7 migration: add `updated_at` to `research_topics` and `scholar_papers` so edits
+    // (rename/color/keywords/active, read/star/abstract_zh/ai_summary) sync cleanly via LWW.
+    if !table_has_column(conn, "research_topics", "updated_at")? {
+        conn.execute(
+            "ALTER TABLE research_topics ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    conn.execute(
+        "UPDATE research_topics SET updated_at = created_at WHERE TRIM(updated_at) = ''",
+        [],
+    )?;
+    if !table_has_column(conn, "scholar_papers", "updated_at")? {
+        conn.execute(
+            "ALTER TABLE scholar_papers ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    conn.execute(
+        "UPDATE scholar_papers SET updated_at = created_at WHERE TRIM(updated_at) = ''",
+        [],
+    )?;
     Ok(())
 }
 
@@ -487,6 +511,20 @@ pub fn record_sync_tombstone(conn: &Connection, table_name: &str, record_id: &st
          VALUES (?1, ?2, ?3)
          ON CONFLICT(table_name, record_id) DO UPDATE SET deleted_at = excluded.deleted_at",
         params![table, id, now],
+    );
+}
+
+/// Best-effort deletion tombstone clearer used when an explicit record ID is re-created
+/// (e.g. re-importing a deleted built-in SOP or upserting a known ID).
+pub fn clear_sync_tombstone(conn: &Connection, table_name: &str, record_id: &str) {
+    let table = table_name.trim();
+    let id = record_id.trim();
+    if table.is_empty() || id.is_empty() {
+        return;
+    }
+    let _ = conn.execute(
+        "DELETE FROM sync_tombstones WHERE table_name = ?1 AND record_id = ?2",
+        params![table, id],
     );
 }
 
@@ -585,7 +623,9 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
 const DEFAULT_RESEARCH_KEYWORDS_JSON: &str = "[]";
 
 fn seed_default_settings(conn: &Connection) -> Result<()> {
-    let now = now_iso();
+    // Use fixed epoch timestamp for factory defaults so a freshly installed device's untouched
+    // defaults never beat real user-modified settings during cross-device LWW Smart Merge.
+    let seed_ts = FACTORY_SEED_TIMESTAMP;
     let zotero_dir = detect_default_zotero_dir();
     let codex_path = detect_default_codex_path();
     let codex_model = detect_default_codex_model();
@@ -630,7 +670,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
     )?;
     for (key, value) in defaults {
-        stmt.execute(params![key, value, &now])?;
+        stmt.execute(params![key, value, seed_ts])?;
     }
     Ok(())
 }
@@ -671,7 +711,8 @@ CREATE TABLE IF NOT EXISTS research_topics (
   description TEXT NOT NULL DEFAULT '',
   color TEXT NOT NULL DEFAULT '#6366f1',
   active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS scholar_papers (
@@ -697,7 +738,8 @@ CREATE TABLE IF NOT EXISTS scholar_papers (
   is_read INTEGER NOT NULL DEFAULT 0,
   is_starred INTEGER NOT NULL DEFAULT 0,
   imported_to_zotero INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_scholar_papers_scholar ON scholar_papers(scholar_id);
 CREATE INDEX IF NOT EXISTS idx_scholar_papers_date ON scholar_papers(published_date DESC);
@@ -1425,5 +1467,158 @@ model = "should-ignore-section"
             parse_codex_config_model("model = 'gpt-5.4'"),
             Some("gpt-5.4".to_string())
         );
+    }
+
+    #[test]
+    fn test_v167_research_topics_and_scholar_papers_updated_at_migration_idempotent() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE research_topics (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    description TEXT NOT NULL DEFAULT '',
+                    color TEXT NOT NULL DEFAULT '#6366f1',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at)
+                VALUES ('topic-1', 'Spatial Omics', '[\"Visium\"]', 'desc', '#10b981', 1, '2026-02-01T08:00:00Z');
+
+                CREATE TABLE scholar_papers (
+                    id TEXT PRIMARY KEY,
+                    scholar_id TEXT,
+                    topic_id TEXT,
+                    external_id TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    authors_json TEXT NOT NULL DEFAULT '[]',
+                    venue TEXT NOT NULL DEFAULT '',
+                    year INTEGER,
+                    published_date TEXT NOT NULL DEFAULT '',
+                    doi TEXT NOT NULL DEFAULT '',
+                    url TEXT NOT NULL DEFAULT '',
+                    pdf_url TEXT NOT NULL DEFAULT '',
+                    abstract_text TEXT NOT NULL DEFAULT '',
+                    abstract_zh TEXT NOT NULL DEFAULT '',
+                    ai_summary TEXT NOT NULL DEFAULT '',
+                    key_takeaway TEXT NOT NULL DEFAULT '',
+                    relevance_score INTEGER NOT NULL DEFAULT 50,
+                    matched_topics_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'openalex',
+                    is_read INTEGER NOT NULL DEFAULT 0,
+                    is_starred INTEGER NOT NULL DEFAULT 0,
+                    imported_to_zotero INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO scholar_papers (id, topic_id, external_id, title, created_at)
+                VALUES ('paper-1', 'topic-1', 'W111', 'Legacy Paper', '2026-02-02T09:00:00Z');",
+            )
+            .unwrap();
+
+        assert!(!table_has_column(&legacy, "research_topics", "updated_at").unwrap());
+        assert!(!table_has_column(&legacy, "scholar_papers", "updated_at").unwrap());
+
+        init_db(&legacy).unwrap();
+        assert!(table_has_column(&legacy, "research_topics", "updated_at").unwrap());
+        assert!(table_has_column(&legacy, "scholar_papers", "updated_at").unwrap());
+
+        let topic_upd: String = legacy
+            .query_row(
+                "SELECT updated_at FROM research_topics WHERE id = 'topic-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let paper_upd: String = legacy
+            .query_row(
+                "SELECT updated_at FROM scholar_papers WHERE id = 'paper-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(topic_upd, "2026-02-01T08:00:00Z");
+        assert_eq!(paper_upd, "2026-02-02T09:00:00Z");
+
+        // Update timestamps and re-run init_db: must be idempotent and preserve newer updated_at
+        legacy
+            .execute(
+                "UPDATE research_topics SET updated_at = '2026-05-01T10:00:00Z' WHERE id = 'topic-1'",
+                [],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "UPDATE scholar_papers SET updated_at = '2026-05-02T11:00:00Z' WHERE id = 'paper-1'",
+                [],
+            )
+            .unwrap();
+
+        init_db(&legacy).unwrap();
+        let topic_upd2: String = legacy
+            .query_row(
+                "SELECT updated_at FROM research_topics WHERE id = 'topic-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let paper_upd2: String = legacy
+            .query_row(
+                "SELECT updated_at FROM scholar_papers WHERE id = 'paper-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(topic_upd2, "2026-05-01T10:00:00Z");
+        assert_eq!(paper_upd2, "2026-05-02T11:00:00Z");
+    }
+
+    #[test]
+    fn test_factory_seed_settings_use_epoch_timestamp_and_clear_tombstone() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+
+        for key in ["theme", "contrast", "language", "onboarding_completed"] {
+            let ts: String = conn
+                .query_row(
+                    "SELECT updated_at FROM app_settings WHERE key = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                ts, FACTORY_SEED_TIMESTAMP,
+                "Factory default setting '{key}' should carry epoch timestamp"
+            );
+        }
+
+        set_setting(&conn, "theme", "light").unwrap();
+        let theme_ts: String = conn
+            .query_row(
+                "SELECT updated_at FROM app_settings WHERE key = 'theme'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(theme_ts.as_str() > FACTORY_SEED_TIMESTAMP);
+
+        record_sync_tombstone(&conn, "research_topics", "t-clear");
+        let before: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'research_topics' AND record_id = 't-clear'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(before, 1);
+        clear_sync_tombstone(&conn, "research_topics", "t-clear");
+        let after: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'research_topics' AND record_id = 't-clear'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(after, 0);
     }
 }

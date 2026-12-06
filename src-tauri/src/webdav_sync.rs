@@ -22,7 +22,7 @@ use crate::folder_sync::{
     is_lock_timestamp_stale, merge_sync_payloads,
     resolve_data_dir_from_db_path, resolve_rel_path_to_local_pathbuf, sha256_bytes_hex,
     sha256_file_hex, sync_folder_media_rel_for_local_rel, sync_operation_lock,
-    upsert_local_tombstones, FolderMediaEntry, FolderSyncManifest, FolderSyncSummary,
+    replace_local_tombstones, FolderMediaEntry, FolderSyncManifest, FolderSyncSummary,
     SyncFolderLockFile, SyncMode, SyncPayload, SyncableStats, FOLDER_SYNC_SCHEMA_VERSION,
     MAX_MEDIA_FILE_BYTES, SYNC_DATA_FILE_NAME, SYNC_LOCK_FILE_NAME, SYNC_MANIFEST_FILE_NAME,
 };
@@ -1041,7 +1041,7 @@ async fn run_webdav_sync_body(
                         backup_path_str = Some(bp.to_string_lossy().into_owned());
                         let _ = apply_sync_payload_to_local_db(&mut conn, &merged, data_dir)?;
                     } else if local_tombstones_changed {
-                        upsert_local_tombstones(&mut conn, &merged.tombstones)?;
+                        replace_local_tombstones(&mut conn, &merged.tombstones)?;
                     }
 
                     let target_media_paths = collect_media_paths_from_payload(&merged, data_dir);
@@ -2480,6 +2480,251 @@ mod tests {
         assert!(fetch_remote_manifest_signature_with_client(&client)
             .await
             .is_err());
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn webdav_research_lines_scholar_papers_and_legacy_v166_compat() {
+        use crate::core_commands::scholars;
+        use crate::core_models::ResearchTopicInput;
+
+        let mut store_init = MockDavStore::default();
+        store_init.dirs.insert("/dav".to_string());
+        let store = Arc::new(TokioMutex::new(store_init));
+        let (host, handle) = start_mock_webdav_server(store.clone()).await;
+
+        let ep = normalize_webdav_endpoint("http", &format!("{host}/dav")).unwrap();
+        let client = WebDavClient::new(ep.remote_root_url.clone(), "u", "p").unwrap();
+
+        let tmp_a = TestTempDir::new("dav_rl_a");
+        let tmp_b = TestTempDir::new("dav_rl_b");
+        let (dir_a, db_a) = init_test_device(&tmp_a);
+        let (dir_b, db_b) = init_test_device(&tmp_b);
+
+        // 1. Device A creates a research line + linked paper
+        let line_id = {
+            let conn = db_a.lock().unwrap();
+            let topic = scholars::topic_upsert_inner(
+                &conn,
+                ResearchTopicInput {
+                    id: None,
+                    name: "Tumor Atlas".into(),
+                    keywords: vec!["scRNA".into()],
+                    description: Some("v1".into()),
+                    color: Some("#2f81f7".into()),
+                    active: Some(true),
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE research_topics SET created_at = '2026-12-01T08:00:00Z', updated_at = '2026-12-01T08:00:00Z' WHERE id = ?1",
+                rusqlite::params![&topic.id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scholar_papers (id, topic_id, external_id, title, is_read, is_starred, created_at, updated_at)
+                 VALUES ('dav-p1', ?1, 'W-DAV-1', 'Tumor Paper', 0, 0, '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+                rusqlite::params![&topic.id],
+            )
+            .unwrap();
+            topic.id
+        };
+
+        sync_webdav_core(
+            &db_a,
+            &dir_a,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+        sync_webdav_core(
+            &db_b,
+            &dir_b,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // 2. Device B edits research line + updates paper flags/translation, then syncs via WebDAV
+        {
+            let conn = db_b.lock().unwrap();
+            scholars::topic_upsert_inner(
+                &conn,
+                ResearchTopicInput {
+                    id: Some(line_id.clone()),
+                    name: "Pan-Cancer Atlas".into(),
+                    keywords: vec!["scRNA".into(), "Spatial".into()],
+                    description: Some("v2 via WebDAV".into()),
+                    color: Some("#10b981".into()),
+                    active: Some(false),
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE research_topics SET updated_at = '2026-12-02T10:00:00Z' WHERE id = ?1",
+                rusqlite::params![&line_id],
+            )
+            .unwrap();
+            scholars::scholar_update_paper_flags_inner(&conn, "dav-p1", Some(true), Some(true), None)
+                .unwrap();
+            scholars::scholar_save_abstract_zh_inner(&conn, "dav-p1", "WebDAV 中文摘要").unwrap();
+            conn.execute(
+                "UPDATE scholar_papers SET updated_at = '2026-12-02T10:00:00Z' WHERE id = 'dav-p1'",
+                [],
+            )
+            .unwrap();
+        }
+        sync_webdav_core(
+            &db_b,
+            &dir_b,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+        sync_webdav_core(
+            &db_a,
+            &dir_a,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+
+        {
+            let conn = db_a.lock().unwrap();
+            let topics = scholars::topic_list_inner(&conn).unwrap();
+            assert_eq!(topics.len(), 1);
+            assert_eq!(topics[0].name, "Pan-Cancer Atlas");
+            assert_eq!(topics[0].color, "#10b981");
+            assert_eq!(topics[0].keywords, vec!["scRNA", "Spatial"]);
+            assert!(!topics[0].active);
+
+            let (r, s, zh): (i64, i64, String) = conn
+                .query_row(
+                    "SELECT is_read, is_starred, abstract_zh FROM scholar_papers WHERE id = 'dav-p1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!((r, s, zh.as_str()), (1, 1, "WebDAV 中文摘要"));
+        }
+
+        // 3. Delete research line on A -> propagates to B over WebDAV
+        {
+            let conn = db_a.lock().unwrap();
+            scholars::topic_delete_inner(&conn, &line_id).unwrap();
+            conn.execute(
+                "UPDATE sync_tombstones SET deleted_at = '2026-12-03T12:00:00Z' WHERE table_name = 'research_topics' AND record_id = ?1",
+                rusqlite::params![&line_id],
+            )
+            .unwrap();
+        }
+        sync_webdav_core(
+            &db_a,
+            &dir_a,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+        let res_b_del = sync_webdav_core(
+            &db_b,
+            &dir_b,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_b_del.deleted_locally, 1);
+        assert!(scholars::topic_list_inner(&db_b.lock().unwrap())
+            .unwrap()
+            .is_empty());
+
+        // 4. Legacy v1.6.6 WebDAV snapshot (no updated_at on research_topics) pulls cleanly without wiping
+        {
+            let conn = db_a.lock().unwrap();
+            conn.execute(
+                "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at, updated_at)
+                 VALUES ('local-keep', 'Keep Local', '[]', '', '#6366f1', 1, '2026-12-04T08:00:00Z', '2026-12-04T08:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let legacy_json = serde_json::json!({
+            "schemaVersion": 1,
+            "exportedAt": "2026-12-04T09:00:00Z",
+            "deviceId": "legacy-dav-dev",
+            "appVersion": "1.6.6",
+            "tables": {
+                "research_topics": [{
+                    "id": "dav-legacy-topic",
+                    "name": "Legacy WebDAV Topic",
+                    "keywords_json": "[\"NGS\"]",
+                    "description": "",
+                    "color": "#f0883e",
+                    "active": 1,
+                    "created_at": "2026-12-04T07:00:00Z"
+                }]
+            },
+            "tombstones": []
+        });
+        let legacy_bytes = serde_json::to_vec(&legacy_json).unwrap();
+        let legacy_mf = FolderSyncManifest {
+            schema_version: 1,
+            updated_at: "2026-12-04T09:00:00Z".into(),
+            last_device_id: "legacy-dav-dev".into(),
+            last_device_name: "OldWin".into(),
+            last_device_os: "Windows".into(),
+            data_file: SYNC_DATA_FILE_NAME.into(),
+            data_sha256: sha256_bytes_hex(&legacy_bytes),
+            total_records: 1,
+            media: BTreeMap::new(),
+        };
+        {
+            let mut st = store.lock().await;
+            st.files.insert(
+                format!("/dav/orion-studio/{SYNC_DATA_FILE_NAME}"),
+                legacy_bytes,
+            );
+            st.files.insert(
+                format!("/dav/orion-studio/{SYNC_MANIFEST_FILE_NAME}"),
+                serde_json::to_vec(&legacy_mf).unwrap(),
+            );
+        }
+
+        sync_webdav_core(
+            &db_a,
+            &dir_a,
+            &client,
+            SyncMode::SmartMerge,
+            WebDavMediaMode::DuringSync,
+            None,
+        )
+        .await
+        .unwrap();
+        {
+            let conn = db_a.lock().unwrap();
+            let topics = scholars::topic_list_inner(&conn).unwrap();
+            assert_eq!(topics.len(), 2);
+            let leg = topics.iter().find(|t| t.id == "dav-legacy-topic").unwrap();
+            assert_eq!(leg.updated_at, "2026-12-04T07:00:00Z");
+        }
 
         handle.abort();
     }

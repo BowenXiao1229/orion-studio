@@ -65,6 +65,15 @@ fn normalize_title(s: &str) -> String {
 /// Deduplication checks BOTH deterministic `id` and case-insensitive trimmed `title`,
 /// and NEVER overwrites existing (potentially user-edited) SOP records.
 pub fn import_missing_builtin_sops(conn: &Connection) -> Result<LabSopSeedReport> {
+    let now = db::now_iso();
+    import_missing_builtin_sops_with_timestamp(conn, &now, true)
+}
+
+fn import_missing_builtin_sops_with_timestamp(
+    conn: &Connection,
+    timestamp: &str,
+    clear_tombstones: bool,
+) -> Result<LabSopSeedReport> {
     let templates = load_builtin_sops()?;
     let total = templates.len();
 
@@ -82,7 +91,6 @@ pub fn import_missing_builtin_sops(conn: &Connection) -> Result<LabSopSeedReport
         }
     }
 
-    let now = db::now_iso();
     let mut insert_stmt = conn.prepare(
         "INSERT INTO lab_sops (
             id, category, group_name, title, tags_json, summary, objective,
@@ -127,8 +135,12 @@ pub fn import_missing_builtin_sops(conn: &Connection) -> Result<LabSopSeedReport
             sop.reagents_or_env,
             steps_json,
             version,
-            &now,
+            timestamp,
         ])?;
+
+        if clear_tombstones {
+            db::clear_sync_tombstone(conn, "lab_sops", &sop.id);
+        }
 
         existing_ids.insert(sop.id);
         existing_titles.insert(norm_title);
@@ -151,6 +163,8 @@ pub fn import_missing_builtin_sops(conn: &Connection) -> Result<LabSopSeedReport
 /// 2. Fresh v1.1 installs receive the full curated library.
 /// 3. If a user later deletes a built-in SOP, it will not silently resurrect on restart
 ///    (and can be manually re-imported anytime via `lab_sop_sync_builtin`).
+/// 4. Uses `db::FACTORY_SEED_TIMESTAMP` for initial factory seeding so a freshly installed device
+///    never overwrites edits or resurrects deleted built-in SOPs during cross-device Smart Merge.
 pub fn seed_builtin_lab_sops_once(conn: &Connection) -> Result<LabSopSeedReport> {
     let already_seeded = db::get_setting(conn, SEED_MARKER_KEY)?
         .map(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1")
@@ -166,8 +180,14 @@ pub fn seed_builtin_lab_sops_once(conn: &Connection) -> Result<LabSopSeedReport>
         });
     }
 
-    let report = import_missing_builtin_sops(conn)?;
-    db::set_setting(conn, SEED_MARKER_KEY, "true")?;
+    let report =
+        import_missing_builtin_sops_with_timestamp(conn, db::FACTORY_SEED_TIMESTAMP, false)?;
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at)
+         VALUES (?1, 'true', ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![SEED_MARKER_KEY, db::FACTORY_SEED_TIMESTAMP],
+    )?;
     Ok(report)
 }
 

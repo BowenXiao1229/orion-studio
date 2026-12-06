@@ -232,13 +232,22 @@ pub struct SyncTombstone {
     pub deleted_at: String,
 }
 
+fn default_sync_schema_version() -> u32 {
+    FOLDER_SYNC_SCHEMA_VERSION
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPayload {
+    #[serde(default = "default_sync_schema_version")]
     pub schema_version: u32,
+    #[serde(default)]
     pub exported_at: String,
+    #[serde(default)]
     pub device_id: String,
+    #[serde(default)]
     pub app_version: String,
+    #[serde(default)]
     pub tables: BTreeMap<String, Vec<Map<String, Value>>>,
     #[serde(default)]
     pub tombstones: Vec<SyncTombstone>,
@@ -529,7 +538,9 @@ pub fn is_safe_sync_media_rel_path(rel: &str) -> bool {
     {
         return false;
     }
-    let allowed_root = trimmed.starts_with("media/") || trimmed.starts_with("cache/avatars/");
+    let allowed_root = trimmed.starts_with("media/")
+        || trimmed.starts_with("cache/avatars/")
+        || trimmed.starts_with("cache/clips/");
     if !allowed_root {
         return false;
     }
@@ -589,7 +600,11 @@ pub fn normalize_path_for_sync(raw: &str, data_dir: &Path) -> Option<String> {
 
     // 3. Cross-OS fallback: extract managed subpath after `/OrionStudio/`
     let posix_lower = posix.to_ascii_lowercase();
-    for marker in ["/orionstudio/media/", "/orionstudio/cache/avatars/"] {
+    for marker in [
+        "/orionstudio/media/",
+        "/orionstudio/cache/avatars/",
+        "/orionstudio/cache/clips/",
+    ] {
         if let Some(idx) = posix_lower.rfind(marker) {
             let start = idx + "/orionstudio/".len();
             if posix.is_char_boundary(start) {
@@ -655,8 +670,8 @@ pub fn resolve_rel_path_to_local_pathbuf(rel_path: &str, data_dir: &Path) -> Res
     Ok(out)
 }
 
-/// Maps a local managed relative path (`media/...` or `cache/avatars/...`) into a clean relative
-/// path strictly under the sync folder's `media/` directory (`media/...` or `media/avatars/...`).
+/// Maps a local managed relative path (`media/...`, `cache/avatars/...`, or legacy `cache/clips/...`)
+/// into a clean relative path strictly under the sync folder's `media/` directory.
 pub fn sync_folder_media_rel_for_local_rel(local_rel: &str) -> Result<String> {
     if !is_safe_sync_media_rel_path(local_rel) {
         return Err(anyhow!(
@@ -667,6 +682,8 @@ pub fn sync_folder_media_rel_for_local_rel(local_rel: &str) -> Result<String> {
         Ok(local_rel.to_string())
     } else if let Some(rest) = local_rel.strip_prefix("cache/avatars/") {
         Ok(format!("{SYNC_MEDIA_DIR_NAME}/avatars/{rest}"))
+    } else if let Some(rest) = local_rel.strip_prefix("cache/clips/") {
+        Ok(format!("{SYNC_MEDIA_DIR_NAME}/clips/{rest}"))
     } else {
         Err(anyhow!("Unsupported managed media root: '{local_rel}'"))
     }
@@ -723,6 +740,11 @@ fn transform_lab_images_json(
                     *item = Value::String(rel);
                 }
             } else {
+                if is_safe_sync_media_rel_path(&path_str) {
+                    collected_media.insert(path_str.clone());
+                } else if let Some(rel) = normalize_path_for_sync(&path_str, data_dir) {
+                    collected_media.insert(rel);
+                }
                 let local = resolve_synced_path_to_local(&path_str, data_dir);
                 *item = Value::String(local);
             }
@@ -955,6 +977,7 @@ pub fn export_local_sync_payload(
                     continue;
                 }
             }
+            ensure_updated_at_fallback(table, &mut obj);
             normalize_row_paths_for_export(table, &mut obj, data_dir, &mut referenced_media);
             rows_out.push(obj);
         }
@@ -1015,6 +1038,156 @@ fn int_field(row: &Map<String, Value>, key: &str) -> i64 {
     row.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
+fn ensure_updated_at_fallback(table: &str, row: &mut Map<String, Value>) {
+    if !matches!(table, "research_topics" | "scholar_papers") {
+        return;
+    }
+    let has_updated = row
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_updated {
+        if let Some(created) = row
+            .get("created_at")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            row.insert("updated_at".to_string(), Value::String(created.to_string()));
+        }
+    }
+}
+
+fn patrol_run_is_finished(row: &Map<String, Value>) -> bool {
+    !str_field(row, "finished_at").is_empty()
+        || !str_field(row, "status").eq_ignore_ascii_case("running")
+}
+
+fn topic_row_beats(candidate: &Map<String, Value>, incumbent: &Map<String, Value>) -> bool {
+    let c_ts = row_timestamp(candidate);
+    let i_ts = row_timestamp(incumbent);
+    if c_ts != i_ts {
+        return c_ts > i_ts;
+    }
+    let c_active = int_field(candidate, "active") != 0;
+    let i_active = int_field(incumbent, "active") != 0;
+    if c_active != i_active {
+        return c_active;
+    }
+    str_field(candidate, "id") < str_field(incumbent, "id")
+}
+
+fn merge_topic_keywords_into(primary: &mut Map<String, Value>, secondary: &Map<String, Value>) {
+    let p_raw = str_field(primary, "keywords_json");
+    let s_raw = str_field(secondary, "keywords_json");
+    let p_list: Vec<String> = serde_json::from_str(&p_raw).unwrap_or_default();
+    let s_list: Vec<String> = serde_json::from_str(&s_raw).unwrap_or_default();
+    if s_list.is_empty() {
+        return;
+    }
+    let mut merged: Vec<String> = Vec::with_capacity(p_list.len() + s_list.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    for kw in &p_list {
+        let trimmed = kw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+            merged.push(trimmed.to_string());
+        }
+    }
+    let base_len = merged.len();
+    for kw in &s_list {
+        let trimmed = kw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+            merged.push(trimmed.to_string());
+        }
+    }
+    if merged.len() > base_len {
+        if let Ok(json_str) = serde_json::to_string(&merged) {
+            primary.insert("keywords_json".to_string(), Value::String(json_str));
+        }
+    }
+}
+
+fn merge_scholar_paper_rows(
+    mut primary: Map<String, Value>,
+    secondary: &Map<String, Value>,
+    or_merge_flags: bool,
+) -> Map<String, Value> {
+    if or_merge_flags {
+        for flag in ["is_read", "is_starred", "imported_to_zotero"] {
+            let merged_flag = if int_field(&primary, flag) != 0 || int_field(secondary, flag) != 0 {
+                1
+            } else {
+                0
+            };
+            primary.insert(flag.to_string(), Value::Number(merged_flag.into()));
+        }
+        let max_score = int_field(&primary, "relevance_score")
+            .max(int_field(secondary, "relevance_score"));
+        primary.insert(
+            "relevance_score".to_string(),
+            Value::Number(max_score.into()),
+        );
+    }
+    for text_col in [
+        "abstract_zh",
+        "ai_summary",
+        "key_takeaway",
+        "pdf_url",
+        "venue",
+        "doi",
+        "url",
+    ] {
+        if str_field(&primary, text_col).is_empty() && !str_field(secondary, text_col).is_empty() {
+            if let Some(v) = secondary.get(text_col).cloned() {
+                primary.insert(text_col.to_string(), v);
+            }
+        }
+    }
+    if str_field(&primary, "abstract_text").len() < str_field(secondary, "abstract_text").len() {
+        if let Some(v) = secondary.get("abstract_text").cloned() {
+            primary.insert("abstract_text".to_string(), v);
+        }
+    }
+    let primary_mt = str_field(&primary, "matched_topics_json");
+    let secondary_mt = str_field(secondary, "matched_topics_json");
+    if (primary_mt.is_empty() || primary_mt == "[]")
+        && !secondary_mt.is_empty()
+        && secondary_mt != "[]"
+    {
+        if let Some(v) = secondary.get("matched_topics_json").cloned() {
+            primary.insert("matched_topics_json".to_string(), v);
+        }
+    }
+    for fk_col in ["scholar_id", "topic_id"] {
+        if str_field(&primary, fk_col).is_empty() && !str_field(secondary, fk_col).is_empty() {
+            if let Some(v) = secondary.get(fk_col).cloned() {
+                primary.insert(fk_col.to_string(), v);
+            }
+        }
+    }
+    ensure_updated_at_fallback("scholar_papers", &mut primary);
+    primary
+}
+
+fn flatten_id_remap(remap: &mut HashMap<String, String>) {
+    let keys: Vec<String> = remap.keys().cloned().collect();
+    for k in keys {
+        let mut cur = k.clone();
+        let mut hops = 0usize;
+        while let Some(next) = remap.get(&cur) {
+            if next == &cur || hops > 32 {
+                break;
+            }
+            cur = next.clone();
+            hops += 1;
+        }
+        if cur != k {
+            remap.insert(k, cur);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MergeStats {
     pub pushed_records: usize,
@@ -1025,10 +1198,12 @@ pub struct MergeStats {
 }
 
 /// Pure, deterministic bidirectional smart-merge of local and remote `SyncPayload`s:
-/// - Last-Write-Wins (LWW) per record using ISO-8601 UTC timestamps (`updated_at`/`created_at`).
-/// - Honors `sync_tombstones` so a deletion newer than the other side's edit propagates cleanly.
-/// - Deduplicates `UNIQUE` secondary keys (`scholar_papers.external_id`, `zotero_sessions.zotero_item_key`)
-///   and remaps `zotero_messages.session_id` accordingly.
+/// - Last-Write-Wins (LWW) per record using ISO-8601 UTC timestamps (`updated_at`/`finished_at`/`created_at`/`started_at`).
+/// - Honors `sync_tombstones` (including same-second `deleted_at >= row_ts`) and prunes obsolete tombstones
+///   whenever a surviving row is strictly newer than the tombstone.
+/// - Deduplicates `research_topics` by case-insensitive trimmed name (uniting keywords, preserving descriptions,
+///   and remapping `scholar_papers.topic_id`) as well as secondary `UNIQUE` keys (`scholar_papers.external_id`,
+///   `zotero_sessions.zotero_item_key`).
 /// - Sanitizes foreign key references so transactional SQLite import can never fail FK checks.
 pub fn merge_sync_payloads(
     local: &SyncPayload,
@@ -1053,7 +1228,10 @@ pub fn merge_sync_payloads(
         }
     }
 
+    let mut local_by_table: BTreeMap<&str, BTreeMap<String, &Map<String, Value>>> = BTreeMap::new();
+    let mut remote_by_table: BTreeMap<&str, BTreeMap<String, &Map<String, Value>>> = BTreeMap::new();
     let mut merged_tables: BTreeMap<String, Vec<Map<String, Value>>> = BTreeMap::new();
+    let mut obsolete_tombstones: Vec<(String, String)> = Vec::new();
 
     for &table in SYNCABLE_TABLES {
         let local_rows = local.tables.get(table).map(Vec::as_slice).unwrap_or(&[]);
@@ -1086,63 +1264,145 @@ pub fn merge_sync_payloads(
         let mut out_rows: Vec<Map<String, Value>> = Vec::with_capacity(all_pks.len());
 
         for pk in all_pks {
-            let tomb_ts = tombstone_map
-                .get(&(table.to_string(), pk.clone()))
-                .map(String::as_str);
+            let tomb_key = (table.to_string(), pk.clone());
+            let tomb_ts = tombstone_map.get(&tomb_key).map(String::as_str);
 
             match (local_by_pk.get(&pk), remote_by_pk.get(&pk)) {
                 (Some(&l), None) => {
                     let l_ts = row_timestamp(l);
                     if let Some(del_ts) = tomb_ts {
-                        if del_ts > l_ts.as_str() {
-                            stats.deleted_locally += 1;
+                        if del_ts >= l_ts.as_str() {
                             continue;
                         }
+                        obsolete_tombstones.push(tomb_key);
                     }
-                    out_rows.push(l.clone());
-                    stats.pushed_records += 1;
+                    let mut row = l.clone();
+                    ensure_updated_at_fallback(table, &mut row);
+                    out_rows.push(row);
                 }
                 (None, Some(&r)) => {
                     let r_ts = row_timestamp(r);
                     if let Some(del_ts) = tomb_ts {
-                        if del_ts > r_ts.as_str() {
-                            stats.deleted_remotely += 1;
+                        if del_ts >= r_ts.as_str() {
                             continue;
                         }
+                        obsolete_tombstones.push(tomb_key);
                     }
-                    out_rows.push(r.clone());
-                    stats.pulled_records += 1;
+                    let mut row = r.clone();
+                    ensure_updated_at_fallback(table, &mut row);
+                    out_rows.push(row);
                 }
                 (Some(&l), Some(&r)) => {
                     let l_ts = row_timestamp(l);
                     let r_ts = row_timestamp(r);
-                    let remote_wins = r_ts > l_ts;
-                    let (winner, win_ts) = if remote_wins { (r, r_ts) } else { (l, l_ts) };
+                    let max_ts = if r_ts > l_ts {
+                        r_ts.as_str()
+                    } else {
+                        l_ts.as_str()
+                    };
 
                     if let Some(del_ts) = tomb_ts {
-                        if del_ts > win_ts.as_str() {
-                            stats.deleted_locally += 1;
+                        if del_ts >= max_ts {
                             continue;
                         }
+                        obsolete_tombstones.push(tomb_key);
                     }
 
-                    if l != r {
-                        if remote_wins {
-                            stats.pulled_records += 1;
+                    let mut winning = if table == "scholar_papers" {
+                        if r_ts > l_ts {
+                            merge_scholar_paper_rows(r.clone(), l, false)
+                        } else if l_ts > r_ts {
+                            merge_scholar_paper_rows(l.clone(), r, false)
                         } else {
-                            stats.pushed_records += 1;
+                            // Equal timestamp (including legacy v1.6.6 snapshots without updated_at):
+                            // preserve flags and enrichments from both sides cleanly.
+                            merge_scholar_paper_rows(l.clone(), r, true)
                         }
-                    }
-                    out_rows.push(winner.clone());
+                    } else if table == "patrol_runs" {
+                        let remote_wins = if r_ts != l_ts {
+                            r_ts > l_ts
+                        } else {
+                            !patrol_run_is_finished(l) && patrol_run_is_finished(r)
+                        };
+                        if remote_wins {
+                            r.clone()
+                        } else {
+                            l.clone()
+                        }
+                    } else if r_ts > l_ts {
+                        r.clone()
+                    } else {
+                        l.clone()
+                    };
+
+                    ensure_updated_at_fallback(table, &mut winning);
+                    out_rows.push(winning);
                 }
                 (None, None) => {}
             }
         }
 
+        local_by_table.insert(table, local_by_pk);
+        remote_by_table.insert(table, remote_by_pk);
         merged_tables.insert(table.to_string(), out_rows);
     }
 
-    // 2. Deduplicate secondary UNIQUE constraint on `scholar_papers.external_id`
+    for key in obsolete_tombstones {
+        tombstone_map.remove(&key);
+    }
+
+    // 2. Deduplicate `research_topics` by case-insensitive trimmed name across devices
+    //    and remap `scholar_papers.topic_id` from losing topic IDs to the winning ID.
+    let mut topic_id_remap: HashMap<String, String> = HashMap::new();
+    if let Some(topics) = merged_tables.get_mut("research_topics") {
+        let mut by_name: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+        let mut no_name: Vec<Map<String, Value>> = Vec::new();
+        for topic in topics.drain(..) {
+            let norm_name = str_field(&topic, "name").to_lowercase();
+            if norm_name.is_empty() {
+                no_name.push(topic);
+                continue;
+            }
+            if let Some(existing) = by_name.get_mut(&norm_name) {
+                let candidate_wins = topic_row_beats(&topic, existing);
+                let (mut winner, loser) = if candidate_wins {
+                    (topic, existing.clone())
+                } else {
+                    (existing.clone(), topic)
+                };
+                if str_field(&winner, "description").is_empty()
+                    && !str_field(&loser, "description").is_empty()
+                {
+                    if let Some(v) = loser.get("description").cloned() {
+                        winner.insert("description".to_string(), v);
+                    }
+                }
+                merge_topic_keywords_into(&mut winner, &loser);
+                let win_id = str_field(&winner, "id");
+                let lose_id = str_field(&loser, "id");
+                if !lose_id.is_empty() && !win_id.is_empty() && lose_id != win_id {
+                    topic_id_remap.insert(lose_id, win_id);
+                }
+                *existing = winner;
+            } else {
+                by_name.insert(norm_name, topic);
+            }
+        }
+        *topics = by_name.into_values().chain(no_name).collect();
+    }
+    if !topic_id_remap.is_empty() {
+        flatten_id_remap(&mut topic_id_remap);
+        if let Some(papers) = merged_tables.get_mut("scholar_papers") {
+            for paper in papers.iter_mut() {
+                let tid = str_field(paper, "topic_id");
+                if let Some(mapped) = topic_id_remap.get(&tid) {
+                    paper.insert("topic_id".to_string(), Value::String(mapped.clone()));
+                }
+            }
+        }
+    }
+
+    // 3. Deduplicate secondary UNIQUE constraint on `scholar_papers.external_id`
     if let Some(papers) = merged_tables.get_mut("scholar_papers") {
         let mut by_ext: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         let mut no_ext: Vec<Map<String, Value>> = Vec::new();
@@ -1153,31 +1413,19 @@ pub fn merge_sync_payloads(
                 continue;
             }
             if let Some(existing) = by_ext.get_mut(&ext_id) {
-                let keep_new = row_timestamp(&paper) > row_timestamp(existing);
-                let (mut primary, secondary) = if keep_new {
+                let p_ts = row_timestamp(&paper);
+                let e_ts = row_timestamp(existing);
+                let keep_new = if p_ts != e_ts {
+                    p_ts > e_ts
+                } else {
+                    str_field(&paper, "id") < str_field(existing, "id")
+                };
+                let (primary, secondary) = if keep_new {
                     (paper, existing.clone())
                 } else {
                     (existing.clone(), paper)
                 };
-                for flag in ["is_read", "is_starred", "imported_to_zotero"] {
-                    let merged_flag =
-                        if int_field(&primary, flag) != 0 || int_field(&secondary, flag) != 0 {
-                            1
-                        } else {
-                            0
-                        };
-                    primary.insert(flag.to_string(), Value::Number(merged_flag.into()));
-                }
-                for text_col in ["abstract_zh", "ai_summary", "key_takeaway"] {
-                    if str_field(&primary, text_col).is_empty()
-                        && !str_field(&secondary, text_col).is_empty()
-                    {
-                        if let Some(v) = secondary.get(text_col).cloned() {
-                            primary.insert(text_col.to_string(), v);
-                        }
-                    }
-                }
-                *existing = primary;
+                *existing = merge_scholar_paper_rows(primary, &secondary, true);
             } else {
                 by_ext.insert(ext_id, paper);
             }
@@ -1185,7 +1433,7 @@ pub fn merge_sync_payloads(
         *papers = by_ext.into_values().chain(no_ext).collect();
     }
 
-    // 3. Deduplicate secondary UNIQUE constraint on `zotero_sessions.zotero_item_key`
+    // 4. Deduplicate secondary UNIQUE constraint on `zotero_sessions.zotero_item_key`
     let mut session_id_remap: HashMap<String, String> = HashMap::new();
     if let Some(sessions) = merged_tables.get_mut("zotero_sessions") {
         let mut by_item_key: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
@@ -1199,12 +1447,19 @@ pub fn merge_sync_payloads(
             if let Some(existing) = by_item_key.get_mut(&item_key) {
                 let new_id = str_field(&sess, "id");
                 let old_id = str_field(existing, "id");
-                if row_timestamp(&sess) > row_timestamp(existing) {
-                    if !old_id.is_empty() && !new_id.is_empty() {
+                let s_ts = row_timestamp(&sess);
+                let e_ts = row_timestamp(existing);
+                let keep_new = if s_ts != e_ts {
+                    s_ts > e_ts
+                } else {
+                    new_id < old_id
+                };
+                if keep_new {
+                    if !old_id.is_empty() && !new_id.is_empty() && old_id != new_id {
                         session_id_remap.insert(old_id, new_id);
                     }
                     *existing = sess;
-                } else if !new_id.is_empty() && !old_id.is_empty() {
+                } else if !new_id.is_empty() && !old_id.is_empty() && new_id != old_id {
                     session_id_remap.insert(new_id, old_id);
                 }
             } else {
@@ -1214,6 +1469,7 @@ pub fn merge_sync_payloads(
         *sessions = by_item_key.into_values().chain(no_key).collect();
     }
     if !session_id_remap.is_empty() {
+        flatten_id_remap(&mut session_id_remap);
         if let Some(messages) = merged_tables.get_mut("zotero_messages") {
             for msg in messages.iter_mut() {
                 let sid = str_field(msg, "session_id");
@@ -1224,8 +1480,55 @@ pub fn merge_sync_payloads(
         }
     }
 
-    // 4. Sanitize foreign keys so SQLite import is guaranteed FK-consistent
+    // 5. Sanitize foreign keys so SQLite import is guaranteed FK-consistent
     sanitize_foreign_keys(&mut merged_tables);
+
+    // 6. Compute exact merge statistics by diffing final merged tables against local & remote inputs
+    for &table in SYNCABLE_TABLES {
+        let local_map = local_by_table.get(table);
+        let remote_map = remote_by_table.get(table);
+        let merged_rows = merged_tables.get(table).map(Vec::as_slice).unwrap_or(&[]);
+
+        let mut merged_by_pk: BTreeMap<String, &Map<String, Value>> = BTreeMap::new();
+        for row in merged_rows {
+            if let Some(pk) = row_pk(table, row) {
+                merged_by_pk.insert(pk, row);
+            }
+        }
+
+        if let Some(lmap) = local_map {
+            for pk in lmap.keys() {
+                if !merged_by_pk.contains_key(pk) {
+                    stats.deleted_locally += 1;
+                }
+            }
+        }
+        if let Some(rmap) = remote_map {
+            for pk in rmap.keys() {
+                if !merged_by_pk.contains_key(pk) {
+                    stats.deleted_remotely += 1;
+                }
+            }
+        }
+
+        for (pk, m_row) in &merged_by_pk {
+            let local_matches = local_map
+                .and_then(|m| m.get(pk))
+                .map(|l| *l == *m_row)
+                .unwrap_or(false);
+            if !local_matches {
+                stats.pulled_records += 1;
+            }
+
+            let remote_matches = remote_map
+                .and_then(|m| m.get(pk))
+                .map(|r| *r == *m_row)
+                .unwrap_or(false);
+            if !remote_matches {
+                stats.pushed_records += 1;
+            }
+        }
+    }
 
     stats.total_records = merged_tables.values().map(Vec::len).sum();
 
@@ -1257,6 +1560,37 @@ fn collect_ids(tables: &BTreeMap<String, Vec<Map<String, Value>>>, table: &str) 
         .unwrap_or_default()
 }
 
+fn collect_local_ids(conn: &Connection, table: &str) -> HashSet<String> {
+    let pk_col = table_pk_column(table);
+    let sql = format!("SELECT {pk_col} FROM {table}");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return HashSet::new();
+    };
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .ok()
+        .map(|rows| {
+            rows.filter_map(Result::ok)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_ids_or_local(
+    tables: &BTreeMap<String, Vec<Map<String, Value>>>,
+    table: &str,
+    existing_conn: Option<&Connection>,
+) -> HashSet<String> {
+    if tables.contains_key(table) {
+        collect_ids(tables, table)
+    } else if let Some(conn) = existing_conn {
+        collect_local_ids(conn, table)
+    } else {
+        HashSet::new()
+    }
+}
+
 fn nullify_dangling_fk(row: &mut Map<String, Value>, fk_col: &str, valid_ids: &HashSet<String>) {
     if let Some(Value::String(ref target)) = row.get(fk_col) {
         let trimmed = target.trim();
@@ -1267,13 +1601,20 @@ fn nullify_dangling_fk(row: &mut Map<String, Value>, fk_col: &str, valid_ids: &H
 }
 
 fn sanitize_foreign_keys(tables: &mut BTreeMap<String, Vec<Map<String, Value>>>) {
-    let topic_ids = collect_ids(tables, "research_topics");
-    let scholar_ids = collect_ids(tables, "scholars");
-    let idea_ids = collect_ids(tables, "ideas");
-    let timeline_ids = collect_ids(tables, "timeline_events");
-    let session_ids = collect_ids(tables, "zotero_sessions");
-    let sop_ids = collect_ids(tables, "lab_sops");
-    let log_ids = collect_ids(tables, "lab_logs");
+    sanitize_foreign_keys_with_fallback(tables, None);
+}
+
+fn sanitize_foreign_keys_with_fallback(
+    tables: &mut BTreeMap<String, Vec<Map<String, Value>>>,
+    existing_conn: Option<&Connection>,
+) {
+    let topic_ids = collect_ids_or_local(tables, "research_topics", existing_conn);
+    let scholar_ids = collect_ids_or_local(tables, "scholars", existing_conn);
+    let idea_ids = collect_ids_or_local(tables, "ideas", existing_conn);
+    let timeline_ids = collect_ids_or_local(tables, "timeline_events", existing_conn);
+    let session_ids = collect_ids_or_local(tables, "zotero_sessions", existing_conn);
+    let sop_ids = collect_ids_or_local(tables, "lab_sops", existing_conn);
+    let log_ids = collect_ids_or_local(tables, "lab_logs", existing_conn);
 
     if let Some(papers) = tables.get_mut("scholar_papers") {
         for r in papers.iter_mut() {
@@ -1309,6 +1650,8 @@ fn sanitize_foreign_keys(tables: &mut BTreeMap<String, Vec<Map<String, Value>>>)
 /// Applies a `SyncPayload` to the local SQLite database inside a single atomic transaction:
 /// - Preserves ALL machine-local & secret `app_settings` (`sync_folder_*`, `*_api_key`, `zotero_dir`, etc.)
 /// - Preserves local-only tables (`zotero_pending_writes`, `journal_metrics_cache`)
+/// - Preserves local rows of any table omitted from a legacy/partial snapshot (`!payload.tables.contains_key(table)`)
+/// - Backfills `updated_at` from `created_at` when importing legacy v1.6.6 `research_topics` / `scholar_papers`
 /// - Resolves normalized relative media paths back to local OS `<data_dir>` paths
 /// - Persists merged `sync_tombstones`
 pub fn apply_sync_payload_to_local_db(
@@ -1319,12 +1662,13 @@ pub fn apply_sync_payload_to_local_db(
     ensure_sync_tombstones_table(conn)?;
 
     let mut sanitized_tables = payload.tables.clone();
-    sanitize_foreign_keys(&mut sanitized_tables);
+    sanitize_foreign_keys_with_fallback(&mut sanitized_tables, Some(conn));
     let mut referenced_media = BTreeSet::new();
 
     for &table in SYNCABLE_TABLES {
         if let Some(rows) = sanitized_tables.get_mut(table) {
             for row in rows.iter_mut() {
+                ensure_updated_at_fallback(table, row);
                 resolve_row_paths_for_import(table, row, data_dir, &mut referenced_media);
             }
         }
@@ -1337,8 +1681,12 @@ pub fn apply_sync_payload_to_local_db(
 
     let tx = conn.transaction()?;
 
-    // 1. Delete existing syncable rows in reverse FK order (child -> parent)
+    // 1. Delete existing syncable rows in reverse FK order (child -> parent),
+    //    skipping any table absent from `sanitized_tables` so legacy/partial snapshots never wipe local data.
     for &table in SYNCABLE_TABLES.iter().rev() {
+        if !sanitized_tables.contains_key(table) {
+            continue;
+        }
         if table == "app_settings" {
             let mut stmt = tx.prepare("SELECT key FROM app_settings")?;
             let existing_keys: Vec<String> = stmt
@@ -1425,16 +1773,17 @@ pub fn apply_sync_payload_to_local_db(
     Ok(referenced_media)
 }
 
-pub(crate) fn upsert_local_tombstones(conn: &mut Connection, tombstones: &[SyncTombstone]) -> Result<()> {
+pub(crate) fn replace_local_tombstones(
+    conn: &mut Connection,
+    tombstones: &[SyncTombstone],
+) -> Result<()> {
     ensure_sync_tombstones_table(conn)?;
     let tx = conn.transaction()?;
+    tx.execute("DELETE FROM sync_tombstones", [])?;
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO sync_tombstones (table_name, record_id, deleted_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(table_name, record_id) DO UPDATE SET
-                deleted_at = CASE WHEN excluded.deleted_at > sync_tombstones.deleted_at
-                    THEN excluded.deleted_at ELSE sync_tombstones.deleted_at END",
+            "INSERT OR REPLACE INTO sync_tombstones (table_name, record_id, deleted_at)
+             VALUES (?1, ?2, ?3)",
         )?;
         for t in tombstones {
             if !t.table_name.trim().is_empty() && !t.record_id.trim().is_empty() {
@@ -1946,7 +2295,15 @@ pub fn inspect_sync_folder(sync_dir: &Path, data_dir: &Path) -> (SyncFolderPacka
                     info.total_records = Some(manifest.total_records);
                     info.media_count = Some(manifest.media.len());
 
-                    if !data_exists {
+                    if manifest.schema_version == 0
+                        || manifest.schema_version > FOLDER_SYNC_SCHEMA_VERSION
+                    {
+                        info.manifest_valid = false;
+                        info.integrity_error = Some(format!(
+                            "同步清单版本不受支持 (schemaVersion={})，请先升级 Orion Studio",
+                            manifest.schema_version
+                        ));
+                    } else if !data_exists {
                         info.manifest_valid = false;
                         info.integrity_error = Some(format!(
                             "检测到 {SYNC_MANIFEST_FILE_NAME} 但缺少 {SYNC_DATA_FILE_NAME}（网盘可能仍在同步中，请稍后再试）"
@@ -1955,7 +2312,7 @@ pub fn inspect_sync_folder(sync_dir: &Path, data_dir: &Path) -> (SyncFolderPacka
                         match sha256_file_hex(&data_path) {
                             Ok((actual_sha, actual_size)) => {
                                 info.data_size_bytes = Some(actual_size);
-                                if actual_sha == manifest.data_sha256 {
+                                if actual_sha.eq_ignore_ascii_case(manifest.data_sha256.trim()) {
                                     info.manifest_valid = true;
                                 } else {
                                     info.manifest_valid = false;
@@ -2034,13 +2391,19 @@ fn read_verified_remote_package(
             "同步清单 {SYNC_MANIFEST_FILE_NAME} 解析失败（网盘可能正在传输或文件已损坏），已中止以保护本地数据：{e}"
         )
     })?;
+    if manifest.schema_version == 0 || manifest.schema_version > FOLDER_SYNC_SCHEMA_VERSION {
+        return Err(anyhow!(
+            "同步清单版本不受支持 (schemaVersion={})，请先升级 Orion Studio",
+            manifest.schema_version
+        ));
+    }
 
     let data_bytes = fs::read(&data_path)
         .with_context(|| format!("无法读取同步数据文件 {}", data_path.display()))?;
 
     if !manifest.data_sha256.trim().is_empty() {
         let actual_sha = sha256_bytes_hex(&data_bytes);
-        if actual_sha != manifest.data_sha256 {
+        if !actual_sha.eq_ignore_ascii_case(manifest.data_sha256.trim()) {
             return Err(anyhow!(
                 "同步清单与数据文件 SHA-256 不一致（网盘可能仍在同步中，尚未达到一致快照），请等待网盘同步完成后重试"
             ));
@@ -2394,7 +2757,7 @@ pub fn sync_folder_with_conn(
                     backup_path_str = Some(bp.to_string_lossy().into_owned());
                     let _ = apply_sync_payload_to_local_db(conn, &merged, data_dir)?;
                 } else if local_tombstones_changed {
-                    upsert_local_tombstones(conn, &merged.tombstones)?;
+                    replace_local_tombstones(conn, &merged.tombstones)?;
                 }
 
                 target_media_paths = collect_media_paths_from_payload(&merged, data_dir);
@@ -2466,7 +2829,7 @@ pub fn sync_folder_with_conn(
                 if let Some((folder_sha, folder_size, _)) = folder_info {
                     // Guard against truncated cloud-drive download if manifest records an expected hash
                     if let Some(ref exp_sha) = manifest_expected_sha {
-                        if exp_sha != &folder_sha {
+                        if !exp_sha.eq_ignore_ascii_case(&folder_sha) {
                             continue;
                         }
                     }
@@ -2560,7 +2923,7 @@ pub fn sync_folder_with_conn(
                 }
                 (None, Some((folder_sha, folder_size, _))) => {
                     if let Some(ref exp_sha) = manifest_expected_sha {
-                        if exp_sha != &folder_sha {
+                        if !exp_sha.eq_ignore_ascii_case(&folder_sha) {
                             continue;
                         }
                     }
@@ -2619,6 +2982,10 @@ pub fn sync_folder_with_conn(
                         );
                         let bytes = fs::read(&folder_media_path)?;
                         atomic_write_bytes_same_dir(&local_path, &bytes)?;
+                        let manifest_stale = manifest_expected_sha
+                            .as_deref()
+                            .map(|s| !s.eq_ignore_ascii_case(&folder_sha))
+                            .unwrap_or(true);
                         remote_manifest.media.insert(
                             rel_path.clone(),
                             FolderMediaEntry {
@@ -2628,6 +2995,9 @@ pub fn sync_folder_with_conn(
                                 updated_at: db::now_iso(),
                             },
                         );
+                        if manifest_stale {
+                            should_write_folder_db = true;
+                        }
                         media_downloaded += 1;
                     } else {
                         emit_progress(
@@ -3580,6 +3950,702 @@ mod tests {
             drop(guard);
             assert!(sync_dir.join(SYNC_LOCK_FILE_NAME).is_file());
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_research_lines_full_lifecycle_edit_rename_delete_dedup_and_no_pingpong() {
+        use crate::core_commands::{scholars, settings};
+        use crate::core_models::ResearchTopicInput;
+
+        let root = make_temp_dir("research_lines_lifecycle");
+        let dir_a = root.join("dev_a");
+        let dir_b = root.join("dev_b");
+        let sync_dir = root.join("sync");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        fs::create_dir_all(&sync_dir).unwrap();
+
+        let mut conn_a = setup_test_db();
+        let mut conn_b = setup_test_db();
+
+        // 1. Device A creates a research line + linked idea/expense/paper
+        let line_a = scholars::topic_upsert_inner(
+            &conn_a,
+            ResearchTopicInput {
+                id: None,
+                name: "Single-Cell Spatial".into(),
+                keywords: vec!["scRNA".into()],
+                description: Some("Initial desc".into()),
+                color: Some("#6366f1".into()),
+                active: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(!line_a.updated_at.trim().is_empty());
+        conn_a
+            .execute(
+                "UPDATE research_topics SET created_at = '2026-12-01T08:00:00Z', updated_at = '2026-12-01T08:00:00Z' WHERE id = ?1",
+                params![&line_a.id],
+            )
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO ideas (id, title, content, status, research_line, tags_json, source, priority, organized_markdown, image_path, created_at, updated_at)
+                 VALUES ('idea-rl', 'Spatial Idea', 'notes', 'inbox', 'Single-Cell Spatial', '[]', '', 'high', '', '', '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+                [],
+            )
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO scholar_papers (id, topic_id, external_id, title, created_at, updated_at)
+                 VALUES ('paper-rl', ?1, 'W-RL-1', 'Spatial Paper', '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+                params![&line_a.id],
+            )
+            .unwrap();
+
+        // Sync A -> B
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        let res_b1 =
+            sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert!(res_b1.pulled_records >= 3);
+        let b_topics = scholars::topic_list_inner(&conn_b).unwrap();
+        assert_eq!(b_topics.len(), 1);
+        assert_eq!(b_topics[0].name, "Single-Cell Spatial");
+
+        // 2. Device B edits the research line (rename + color + keywords + pause + description) & cascades rename
+        let edited_b = scholars::topic_upsert_inner(
+            &conn_b,
+            ResearchTopicInput {
+                id: Some(line_a.id.clone()),
+                name: "Spatial Multi-Omics".into(),
+                keywords: vec!["scRNA".into(), "Visium".into(), "MERFISH".into()],
+                description: Some("Expanded spatial multi-omics line".into()),
+                color: Some("#10b981".into()),
+                active: Some(false),
+            },
+        )
+        .unwrap();
+        assert_eq!(edited_b.name, "Spatial Multi-Omics");
+        assert!(!edited_b.active);
+        settings::topic_rename_references_inner(
+            &conn_b,
+            "Single-Cell Spatial",
+            "Spatial Multi-Omics",
+        )
+        .unwrap();
+        // Ensure strictly later timestamp deterministic across fast test execution
+        conn_b
+            .execute(
+                "UPDATE research_topics SET updated_at = '2026-12-02T10:00:00Z' WHERE id = ?1",
+                params![&line_a.id],
+            )
+            .unwrap();
+        conn_b
+            .execute(
+                "UPDATE ideas SET updated_at = '2026-12-02T10:00:00Z' WHERE id = 'idea-rl'",
+                [],
+            )
+            .unwrap();
+
+        let res_b2 =
+            sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert!(res_b2.pushed_records >= 2);
+
+        // 3. Device A pulls B's edit — previously broken because research_topics had no updated_at!
+        let res_a2 =
+            sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert!(res_a2.pulled_records >= 2);
+        let a_topics = scholars::topic_list_inner(&conn_a).unwrap();
+        assert_eq!(a_topics.len(), 1);
+        assert_eq!(a_topics[0].id, line_a.id);
+        assert_eq!(a_topics[0].name, "Spatial Multi-Omics");
+        assert_eq!(a_topics[0].color, "#10b981");
+        assert_eq!(a_topics[0].description, "Expanded spatial multi-omics line");
+        assert_eq!(a_topics[0].keywords, vec!["scRNA", "Visium", "MERFISH"]);
+        assert!(!a_topics[0].active);
+        let idea_rl_after: String = conn_a
+            .query_row(
+                "SELECT research_line FROM ideas WHERE id = 'idea-rl'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idea_rl_after, "Spatial Multi-Omics");
+
+        // 4. Verify ZERO ping-pong on immediate follow-up SmartMerge on both devices
+        let res_a_idle =
+            sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert_eq!(res_a_idle.pushed_records, 0);
+        assert_eq!(res_a_idle.pulled_records, 0);
+        assert_eq!(res_a_idle.deleted_locally, 0);
+        assert_eq!(res_a_idle.deleted_remotely, 0);
+
+        // 5. Same-second create + delete tombstone propagation (deleted_at == updated_at must NOT resurrect)
+        conn_a
+            .execute(
+                "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at, updated_at)
+                 VALUES ('topic-ephemeral', 'Ephemeral Line', '[]', '', '#ec4899', 1, '2026-12-03T12:00:00Z', '2026-12-03T12:00:00Z')",
+                [],
+            )
+            .unwrap();
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        assert_eq!(scholars::topic_list_inner(&conn_b).unwrap().len(), 2);
+
+        // Device A deletes topic-ephemeral at the exact same second `2026-12-03T12:00:00Z`
+        conn_a
+            .execute("DELETE FROM research_topics WHERE id = 'topic-ephemeral'", [])
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT OR REPLACE INTO sync_tombstones (table_name, record_id, deleted_at)
+                 VALUES ('research_topics', 'topic-ephemeral', '2026-12-03T12:00:00Z')",
+                [],
+            )
+            .unwrap();
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        let res_b_del =
+            sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert_eq!(res_b_del.deleted_locally, 1);
+        assert_eq!(scholars::topic_list_inner(&conn_b).unwrap().len(), 1);
+
+        // 6. Offline duplicate-name research line creation on A & B merges cleanly & remaps scholar_papers.topic_id
+        conn_a
+            .execute(
+                "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at, updated_at)
+                 VALUES ('topic-imm-a', 'Immunotherapy', '[\"PD-1\",\"TIL\"]', '', '#2f81f7', 1, '2026-12-04T08:00:00Z', '2026-12-04T08:00:00Z')",
+                [],
+            )
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO scholar_papers (id, topic_id, external_id, title, created_at, updated_at)
+                 VALUES ('paper-imm-a', 'topic-imm-a', 'W-IMM-1', 'Checkpoint Paper', '2026-12-04T08:05:00Z', '2026-12-04T08:05:00Z')",
+                [],
+            )
+            .unwrap();
+        conn_b
+            .execute(
+                "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at, updated_at)
+                 VALUES ('topic-imm-b', '  immunotherapy ', '[\"pd-1\",\"CAR-T\"]', 'IO main track', '#a371f7', 1, '2026-12-04T09:00:00Z', '2026-12-04T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+
+        for conn in [&conn_a, &conn_b] {
+            let topics = scholars::topic_list_inner(conn).unwrap();
+            let imm: Vec<_> = topics
+                .iter()
+                .filter(|t| t.name.trim().eq_ignore_ascii_case("immunotherapy"))
+                .collect();
+            assert_eq!(imm.len(), 1, "Duplicate-name research lines must deduplicate to 1");
+            assert_eq!(imm[0].id, "topic-imm-b");
+            assert_eq!(imm[0].description, "IO main track");
+            assert_eq!(imm[0].keywords, vec!["pd-1", "CAR-T", "TIL"]);
+
+            let remapped_tid: Option<String> = conn
+                .query_row(
+                    "SELECT topic_id FROM scholar_papers WHERE id = 'paper-imm-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                remapped_tid.as_deref(),
+                Some("topic-imm-b"),
+                "scholar_papers.topic_id must be remapped to winning topic ID, never nullified"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_legacy_v166_snapshot_backward_compat_never_wipes_and_backfills_updated_at() {
+        let root = make_temp_dir("legacy_v166_compat");
+        let data_dir = root.join("data");
+        let sync_dir = root.join("sync");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&sync_dir).unwrap();
+
+        let mut conn = setup_test_db();
+        // Local device already has a research line and a linked paper
+        conn.execute(
+            "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at, updated_at)
+             VALUES ('local-topic-1', 'Local Line', '[\"CRISPR\"]', 'local', '#2f81f7', 1, '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scholar_papers (id, topic_id, external_id, title, is_read, is_starred, abstract_zh, created_at, updated_at)
+             VALUES ('same-paper-1', 'local-topic-1', 'W-SAME-1', 'Shared Paper', 1, 0, '', '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        // Case 1: Partial legacy snapshot omitting `"research_topics"` key completely.
+        // Pulling it MUST NOT wipe local `research_topics` and MUST preserve `scholar_papers.topic_id`!
+        let partial_payload_json = serde_json::json!({
+            "schemaVersion": 1,
+            "exportedAt": "2026-12-02T00:00:00Z",
+            "deviceId": "legacy-v166-dev",
+            "appVersion": "1.6.6",
+            "tables": {
+                "ideas": [{
+                    "id": "legacy-idea-1",
+                    "title": "From v1.6.6",
+                    "content": "hello",
+                    "status": "inbox",
+                    "research_line": "Local Line",
+                    "tags_json": "[]",
+                    "source": "",
+                    "priority": "medium",
+                    "organized_markdown": "",
+                    "image_path": "",
+                    "created_at": "2026-12-02T00:00:00Z",
+                    "updated_at": "2026-12-02T00:00:00Z"
+                }],
+                "scholar_papers": [{
+                    "id": "same-paper-1",
+                    "scholar_id": null,
+                    "topic_id": "local-topic-1",
+                    "external_id": "W-SAME-1",
+                    "title": "Shared Paper",
+                    "authors_json": "[]",
+                    "venue": "Nature",
+                    "year": 2026,
+                    "published_date": "2026-12-01",
+                    "doi": "",
+                    "url": "",
+                    "pdf_url": "",
+                    "abstract_text": "",
+                    "abstract_zh": "旧版译文",
+                    "ai_summary": "",
+                    "key_takeaway": "",
+                    "relevance_score": 80,
+                    "matched_topics_json": "[]",
+                    "source": "openalex",
+                    "is_read": 0,
+                    "is_starred": 1,
+                    "imported_to_zotero": 0,
+                    "created_at": "2026-12-01T09:00:00Z"
+                }]
+            }
+        });
+        let data_bytes = serde_json::to_vec(&partial_payload_json).unwrap();
+        let manifest = FolderSyncManifest {
+            schema_version: 1,
+            updated_at: "2026-12-02T00:00:00Z".into(),
+            last_device_id: "legacy-v166-dev".into(),
+            last_device_name: "LegacyMac".into(),
+            last_device_os: "macOS".into(),
+            data_file: SYNC_DATA_FILE_NAME.into(),
+            data_sha256: sha256_bytes_hex(&data_bytes),
+            total_records: 2,
+            media: BTreeMap::new(),
+        };
+        fs::write(sync_dir.join(SYNC_DATA_FILE_NAME), &data_bytes).unwrap();
+        fs::write(
+            sync_dir.join(SYNC_MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let pull_res =
+            sync_folder_with_conn(&mut conn, &data_dir, &sync_dir, SyncMode::Pull, None).unwrap();
+        assert!(pull_res.ok);
+        let local_topic_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM research_topics WHERE id = 'local-topic-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            local_topic_cnt, 1,
+            "Pulling a snapshot omitting research_topics MUST NOT wipe existing local research lines"
+        );
+        let (pulled_tid, pulled_upd): (Option<String>, String) = conn
+            .query_row(
+                "SELECT topic_id, updated_at FROM scholar_papers WHERE id = 'same-paper-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pulled_tid.as_deref(), Some("local-topic-1"));
+        assert_eq!(
+            pulled_upd, "2026-12-01T09:00:00Z",
+            "Legacy scholar_papers without updated_at must backfill from created_at"
+        );
+
+        // Case 2: SmartMerge against a v1.6.6 snapshot containing research_topics & scholar_papers WITHOUT updated_at
+        // Set local paper to is_read=1, is_starred=0 (at same timestamp) so tie-merge preserves BOTH flags + abstract_zh
+        conn.execute(
+            "UPDATE scholar_papers SET is_read = 1, is_starred = 0, abstract_zh = '' WHERE id = 'same-paper-1'",
+            [],
+        )
+        .unwrap();
+        let v166_full_json = serde_json::json!({
+            "schemaVersion": 1,
+            "exportedAt": "2026-12-02T01:00:00Z",
+            "deviceId": "legacy-v166-dev",
+            "appVersion": "1.6.6",
+            "tables": {
+                "research_topics": [{
+                    "id": "legacy-topic-2",
+                    "name": "Legacy v1.6.6 Topic",
+                    "keywords_json": "[\"Proteomics\"]",
+                    "description": "from 1.6.6",
+                    "color": "#f0883e",
+                    "active": 1,
+                    "created_at": "2026-11-15T08:00:00Z"
+                }],
+                "scholar_papers": [{
+                    "id": "same-paper-1",
+                    "scholar_id": null,
+                    "topic_id": "local-topic-1",
+                    "external_id": "W-SAME-1",
+                    "title": "Shared Paper",
+                    "authors_json": "[]",
+                    "venue": "Nature",
+                    "year": 2026,
+                    "published_date": "2026-12-01",
+                    "doi": "",
+                    "url": "",
+                    "pdf_url": "https://example.org/p.pdf",
+                    "abstract_text": "",
+                    "abstract_zh": "旧版译文",
+                    "ai_summary": "",
+                    "key_takeaway": "",
+                    "relevance_score": 88,
+                    "matched_topics_json": "[]",
+                    "source": "openalex",
+                    "is_read": 0,
+                    "is_starred": 1,
+                    "imported_to_zotero": 0,
+                    "created_at": "2026-12-01T09:00:00Z"
+                }]
+            },
+            "tombstones": []
+        });
+        let data_bytes2 = serde_json::to_vec(&v166_full_json).unwrap();
+        let manifest2 = FolderSyncManifest {
+            schema_version: 1,
+            updated_at: "2026-12-02T01:00:00Z".into(),
+            last_device_id: "legacy-v166-dev".into(),
+            last_device_name: "LegacyMac".into(),
+            last_device_os: "macOS".into(),
+            data_file: SYNC_DATA_FILE_NAME.into(),
+            data_sha256: sha256_bytes_hex(&data_bytes2),
+            total_records: 2,
+            media: BTreeMap::new(),
+        };
+        fs::write(sync_dir.join(SYNC_DATA_FILE_NAME), &data_bytes2).unwrap();
+        fs::write(
+            sync_dir.join(SYNC_MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest2).unwrap(),
+        )
+        .unwrap();
+
+        let merge_res =
+            sync_folder_with_conn(&mut conn, &data_dir, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert!(merge_res.ok);
+
+        // Both local and v1.6.6 research lines survive, and v1.6.6 topic has updated_at backfilled
+        let t2_upd: String = conn
+            .query_row(
+                "SELECT updated_at FROM research_topics WHERE id = 'legacy-topic-2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(t2_upd, "2026-11-15T08:00:00Z");
+        let total_topics: i64 = conn
+            .query_row("SELECT COUNT(*) FROM research_topics", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_topics, 2);
+
+        // Same-ID legacy paper tie-merge preserved local is_read=1 AND remote is_starred=1 + abstract_zh + pdf_url
+        let (is_read, is_starred, abs_zh, pdf_url): (i64, i64, String, String) = conn
+            .query_row(
+                "SELECT is_read, is_starred, abstract_zh, pdf_url FROM scholar_papers WHERE id = 'same-paper-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (is_read, is_starred, abs_zh.as_str(), pdf_url.as_str()),
+            (1, 1, "旧版译文", "https://example.org/p.pdf")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_fresh_device_factory_seeds_never_clobber_settings_or_resurrect_builtin_sops() {
+        let root = make_temp_dir("factory_seed_safety");
+        let dir_a = root.join("dev_a");
+        let dir_b = root.join("dev_b_fresh");
+        let sync_dir = root.join("sync");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        fs::create_dir_all(&sync_dir).unwrap();
+
+        // Established Device A: initialized earlier, customized settings & SOPs, deleted one built-in SOP
+        let mut conn_a = setup_test_db();
+        crate::lab_seed_sops::seed_builtin_lab_sops_once(&conn_a).unwrap();
+        db::set_setting(&conn_a, "theme", "light").unwrap();
+        db::set_setting(&conn_a, "user_name", "Dr. Lin").unwrap();
+        db::set_setting(&conn_a, "onboarding_completed", "true").unwrap();
+        conn_a
+            .execute(
+                "UPDATE app_settings SET updated_at = '2026-06-01T10:00:00Z'
+                 WHERE key IN ('theme', 'user_name', 'onboarding_completed')",
+                [],
+            )
+            .unwrap();
+        let all_sops: Vec<String> = {
+            let mut stmt = conn_a
+                .prepare("SELECT id FROM lab_sops ORDER BY id ASC")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert!(all_sops.len() >= 2);
+        let edited_sop_id = all_sops[0].clone();
+        let deleted_sop_id = all_sops[1].clone();
+        conn_a
+            .execute(
+                "UPDATE lab_sops SET title = 'Custom Edited SOP', updated_at = '2026-06-01T11:00:00Z' WHERE id = ?1",
+                params![&edited_sop_id],
+            )
+            .unwrap();
+        conn_a
+            .execute("DELETE FROM lab_sops WHERE id = ?1", params![&deleted_sop_id])
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT OR REPLACE INTO sync_tombstones (table_name, record_id, deleted_at)
+                 VALUES ('lab_sops', ?1, '2026-06-01T12:00:00Z')",
+                params![&deleted_sop_id],
+            )
+            .unwrap();
+
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+
+        // Brand-new Device B installed months later (uses FACTORY_SEED_TIMESTAMP for default settings & built-in SOPs)
+        let mut conn_b = setup_test_db();
+        crate::lab_seed_sops::seed_builtin_lab_sops_once(&conn_b).unwrap();
+
+        let res_b =
+            sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert!(res_b.ok);
+
+        // Device B MUST adopt Device A's real settings, edited SOP, and deleted SOP (never clobbering or resurrecting)
+        assert_eq!(
+            db::get_setting(&conn_b, "theme").unwrap().as_deref(),
+            Some("light")
+        );
+        assert_eq!(
+            db::get_setting(&conn_b, "user_name").unwrap().as_deref(),
+            Some("Dr. Lin")
+        );
+        assert_eq!(
+            db::get_setting(&conn_b, "onboarding_completed")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+        let b_edited_title: String = conn_b
+            .query_row(
+                "SELECT title FROM lab_sops WHERE id = ?1",
+                params![&edited_sop_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(b_edited_title, "Custom Edited SOP");
+        let b_deleted_exists: bool = conn_b
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM lab_sops WHERE id = ?1)",
+                params![&deleted_sop_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            !b_deleted_exists,
+            "Fresh Device B must NOT resurrect a built-in SOP deleted on Device A"
+        );
+
+        // If user on Device B explicitly clicks "Import Missing Built-in SOPs", it stamps now_iso() & clears tombstone,
+        // so the re-imported SOP legitimately syncs back to Device A and prunes the obsolete tombstone!
+        let reimported = crate::lab_seed_sops::import_missing_builtin_sops(&conn_b).unwrap();
+        assert_eq!(reimported.inserted, 1);
+        sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+
+        let a_restored_exists: bool = conn_a
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM lab_sops WHERE id = ?1)",
+                params![&deleted_sop_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(a_restored_exists);
+        let stale_tomb_exists: bool = conn_a
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_tombstones WHERE table_name = 'lab_sops' AND record_id = ?1)",
+                params![&deleted_sop_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            !stale_tomb_exists,
+            "Obsolete tombstone older than re-imported SOP must be pruned locally and remotely"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_scholar_paper_edits_patrol_tiebreak_legacy_clips_and_schema_guard() {
+        use crate::core_commands::scholars;
+
+        let root = make_temp_dir("papers_patrol_clips_schema");
+        let dir_a = root.join("dev_a");
+        let dir_b = root.join("dev_b");
+        let sync_dir = root.join("sync");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        fs::create_dir_all(&sync_dir).unwrap();
+
+        let mut conn_a = setup_test_db();
+        let mut conn_b = setup_test_db();
+
+        // Seed paper + legacy cache/clips image + string-array lab_daily_notes images_json + patrol_run
+        let clip_a = dir_a.join("cache").join("clips").join("pdf_crop_1.png");
+        fs::create_dir_all(clip_a.parent().unwrap()).unwrap();
+        fs::write(&clip_a, b"\x89PNG-legacy-clip").unwrap();
+        let note_img_a = dir_a.join("media").join("lab_notes").join("str_note.png");
+        fs::create_dir_all(note_img_a.parent().unwrap()).unwrap();
+        fs::write(&note_img_a, b"\x89PNG-str-note").unwrap();
+
+        conn_a
+            .execute(
+                "INSERT INTO scholar_papers (id, external_id, title, is_read, is_starred, abstract_zh, created_at, updated_at)
+                 VALUES ('sp-1', 'W-SP-1', 'Syncable Paper', 0, 1, '', '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+                [],
+            )
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO ideas (id, title, content, status, research_line, tags_json, source, priority, organized_markdown, image_path, created_at, updated_at)
+                 VALUES ('idea-clip', 'Clipped Fig', 'desc', 'inbox', '', '[]', '', 'medium', '', ?1, '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+                params![clip_a.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        let str_imgs_json =
+            serde_json::to_string(&vec![note_img_a.to_string_lossy().to_string()]).unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO lab_daily_notes (id, date, content, mentions_json, research_line, mood_tag, images_json, created_at, updated_at)
+                 VALUES ('note-str', '2026-12-01', 'str images', '[]', '', '', ?1, '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z')",
+                params![str_imgs_json],
+            )
+            .unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO patrol_runs (id, mode, status, scholars_checked, new_papers_count, summary_markdown, error_message, started_at, finished_at)
+                 VALUES ('pr-1', 'openalex', 'running', 0, 0, '', NULL, '2026-12-01T09:00:00Z', NULL)",
+                [],
+            )
+            .unwrap();
+
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        assert!(sync_dir.join("media").join("clips").join("pdf_crop_1.png").is_file());
+
+        let res_b =
+            sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None)
+                .unwrap();
+        assert_eq!(res_b.media_downloaded, 2);
+        assert!(dir_b.join("cache").join("clips").join("pdf_crop_1.png").is_file());
+        assert!(dir_b.join("media").join("lab_notes").join("str_note.png").is_file());
+
+        // Device B edits paper flags (mark read + UN-STAR) and saves Chinese abstract, and finishes patrol_run at same second
+        scholars::scholar_update_paper_flags_inner(&conn_b, "sp-1", Some(true), Some(false), None)
+            .unwrap();
+        scholars::scholar_save_abstract_zh_inner(&conn_b, "sp-1", "这是一段中文翻译摘要。").unwrap();
+        conn_b
+            .execute(
+                "UPDATE scholar_papers SET updated_at = '2026-12-02T10:00:00Z' WHERE id = 'sp-1'",
+                [],
+            )
+            .unwrap();
+        conn_b
+            .execute(
+                "UPDATE patrol_runs SET status = 'completed', scholars_checked = 3, new_papers_count = 5, finished_at = '2026-12-01T09:00:00Z' WHERE id = 'pr-1'",
+                [],
+            )
+            .unwrap();
+
+        sync_folder_with_conn(&mut conn_b, &dir_b, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+        sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None).unwrap();
+
+        let (a_read, a_starred, a_zh): (i64, i64, String) = conn_a
+            .query_row(
+                "SELECT is_read, is_starred, abstract_zh FROM scholar_papers WHERE id = 'sp-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (a_read, a_starred, a_zh.as_str()),
+            (1, 0, "这是一段中文翻译摘要。"),
+            "Newer scholar_papers read/unstar/abstract_zh edits must propagate via LWW"
+        );
+
+        let (pr_status, pr_count): (String, i64) = conn_a
+            .query_row(
+                "SELECT status, new_papers_count FROM patrol_runs WHERE id = 'pr-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pr_status, "completed");
+        assert_eq!(pr_count, 5);
+
+        // Future schema_version > FOLDER_SYNC_SCHEMA_VERSION must be rejected by both inspect & sync
+        let mf_path = sync_dir.join(SYNC_MANIFEST_FILE_NAME);
+        let mut mf: FolderSyncManifest =
+            serde_json::from_slice(&fs::read(&mf_path).unwrap()).unwrap();
+        mf.schema_version = FOLDER_SYNC_SCHEMA_VERSION + 10;
+        fs::write(&mf_path, serde_json::to_vec_pretty(&mf).unwrap()).unwrap();
+
+        let (pkg_info, _) = inspect_sync_folder(&sync_dir, &dir_a);
+        assert!(!pkg_info.manifest_valid);
+        assert!(pkg_info
+            .integrity_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("schemaVersion"));
+        let err = sync_folder_with_conn(&mut conn_a, &dir_a, &sync_dir, SyncMode::SmartMerge, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("schemaVersion"));
 
         let _ = fs::remove_dir_all(&root);
     }

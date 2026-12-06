@@ -54,6 +54,7 @@ fn map_topic_row(row: &Row<'_>) -> rusqlite::Result<ResearchTopic> {
         color: row.get(4)?,
         active: active_int != 0,
         created_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
@@ -88,6 +89,7 @@ fn map_paper_row(row: &Row<'_>) -> rusqlite::Result<ScholarPaper> {
         is_starred: is_starred != 0,
         imported_to_zotero: imported != 0,
         created_at: row.get(23)?,
+        updated_at: row.get(24)?,
         journal_metrics: None,
     })
 }
@@ -263,7 +265,8 @@ pub fn scholar_delete_inner(conn: &Connection, id: &str) -> Result<()> {
 
 pub fn topic_list_inner(conn: &Connection) -> Result<Vec<ResearchTopic>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, keywords_json, description, color, active, created_at
+        "SELECT id, name, keywords_json, description, color, active, created_at,
+                COALESCE(NULLIF(TRIM(updated_at), ''), created_at)
          FROM research_topics
          ORDER BY active DESC, created_at ASC",
     )?;
@@ -277,7 +280,8 @@ pub fn topic_list_inner(conn: &Connection) -> Result<Vec<ResearchTopic>> {
 
 fn topic_get_by_id(conn: &Connection, id: &str) -> Result<ResearchTopic> {
     conn.query_row(
-        "SELECT id, name, keywords_json, description, color, active, created_at
+        "SELECT id, name, keywords_json, description, color, active, created_at,
+                COALESCE(NULLIF(TRIM(updated_at), ''), created_at)
          FROM research_topics WHERE id = ?1",
         params![id],
         map_topic_row,
@@ -324,20 +328,22 @@ pub fn topic_upsert_inner(conn: &Connection, payload: ResearchTopicInput) -> Res
         if exists {
             conn.execute(
                 "UPDATE research_topics
-                 SET name = ?1, keywords_json = ?2, description = ?3, color = ?4, active = ?5
-                 WHERE id = ?6",
-                params![name, keywords_json, description, color, active_int, existing_id],
+                 SET name = ?1, keywords_json = ?2, description = ?3, color = ?4, active = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![name, keywords_json, description, color, active_int, now, existing_id],
             )?;
+            db::clear_sync_tombstone(conn, "research_topics", existing_id);
             return topic_get_by_id(conn, existing_id);
         }
     }
 
     let id = target_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     conn.execute(
-        "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO research_topics (id, name, keywords_json, description, color, active, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
         params![id, name, keywords_json, description, color, active_int, now],
     )?;
+    db::clear_sync_tombstone(conn, "research_topics", &id);
     topic_get_by_id(conn, &id)
 }
 
@@ -373,7 +379,7 @@ fn paper_get_by_id(conn: &Connection, id: &str) -> Result<ScholarPaper> {
                     p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
                     p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
                     p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
-                    p.source, p.created_at
+                    p.source, p.created_at, COALESCE(NULLIF(TRIM(p.updated_at), ''), p.created_at)
              FROM scholar_papers p
              LEFT JOIN scholars s ON p.scholar_id = s.id
              WHERE p.id = ?1",
@@ -395,7 +401,7 @@ pub fn scholar_list_papers_inner(
                 p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
                 p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
                 p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
-                p.source, p.created_at
+                p.source, p.created_at, COALESCE(NULLIF(TRIM(p.updated_at), ''), p.created_at)
          FROM scholar_papers p
          LEFT JOIN scholars s ON p.scholar_id = s.id
          WHERE 1=1",
@@ -479,9 +485,10 @@ pub fn scholar_update_paper_flags_inner(
     } else {
         0
     };
+    let now = db::now_iso();
     conn.execute(
-        "UPDATE scholar_papers SET is_read = ?1, is_starred = ?2, imported_to_zotero = ?3 WHERE id = ?4",
-        params![read_val, star_val, imp_val, id],
+        "UPDATE scholar_papers SET is_read = ?1, is_starred = ?2, imported_to_zotero = ?3, updated_at = ?4 WHERE id = ?5",
+        params![read_val, star_val, imp_val, now, id],
     )?;
     paper_get_by_id(conn, id)
 }
@@ -491,9 +498,10 @@ pub fn scholar_save_abstract_zh_inner(
     paper_id: &str,
     abstract_zh: &str,
 ) -> Result<usize> {
+    let now = db::now_iso();
     let updated = conn.execute(
-        "UPDATE scholar_papers SET abstract_zh = ?1 WHERE id = ?2",
-        params![abstract_zh, paper_id],
+        "UPDATE scholar_papers SET abstract_zh = ?1, updated_at = ?2 WHERE id = ?3",
+        params![abstract_zh, now, paper_id],
     )?;
     Ok(updated)
 }
@@ -625,8 +633,8 @@ pub fn insert_captured_paper_inner(
     if let Some(eid) = existing_id {
         if !why_read.is_empty() {
             conn.execute(
-                "UPDATE scholar_papers SET key_takeaway = ?1 WHERE id = ?2",
-                params![why_read, &eid],
+                "UPDATE scholar_papers SET key_takeaway = ?1, updated_at = ?2 WHERE id = ?3",
+                params![why_read, now, &eid],
             )?;
         }
         return paper_get_by_id(conn, &eid);
@@ -638,12 +646,12 @@ pub fn insert_captured_paper_inner(
             id, scholar_id, topic_id, external_id, title, authors_json, venue, year,
             published_date, doi, url, pdf_url, abstract_text, ai_summary, key_takeaway,
             relevance_score, matched_topics_json, source, is_read, is_starred,
-            imported_to_zotero, created_at
+            imported_to_zotero, created_at, updated_at
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
             ?9, ?10, ?11, ?12, ?13, '', ?14,
             ?15, ?16, 'manual', 0, 0,
-            0, ?17
+            0, ?17, ?17
          )",
         params![
             id,
@@ -716,14 +724,24 @@ fn upsert_synced_work(
     if let Some(eid) = existing_id {
         let _ = conn.execute(
             "UPDATE scholar_papers
-             SET scholar_id = COALESCE(scholar_id, ?1),
+             SET updated_at = CASE
+                     WHEN scholar_id IS NULL
+                       OR (topic_id IS NULL AND ?2 IS NOT NULL)
+                       OR (venue = '' AND ?3 != '')
+                       OR (pdf_url = '' AND ?4 != '')
+                       OR LENGTH(abstract_text) < LENGTH(?5)
+                       OR relevance_score < ?6
+                       OR (matched_topics_json = '[]' AND ?7 != '[]')
+                       OR TRIM(updated_at) = ''
+                     THEN ?8 ELSE updated_at END,
+                 scholar_id = COALESCE(scholar_id, ?1),
                  topic_id = COALESCE(topic_id, ?2),
                  venue = CASE WHEN venue = '' THEN ?3 ELSE venue END,
                  pdf_url = CASE WHEN pdf_url = '' THEN ?4 ELSE pdf_url END,
                  abstract_text = CASE WHEN LENGTH(abstract_text) < LENGTH(?5) THEN ?5 ELSE abstract_text END,
                  relevance_score = MAX(relevance_score, ?6),
                  matched_topics_json = CASE WHEN matched_topics_json = '[]' THEN ?7 ELSE matched_topics_json END
-             WHERE id = ?8",
+             WHERE id = ?9",
             params![
                 scholar_id,
                 topic_id,
@@ -732,6 +750,7 @@ fn upsert_synced_work(
                 &work.abstract_text,
                 score,
                 matched_json,
+                now,
                 eid
             ],
         );
@@ -742,12 +761,12 @@ fn upsert_synced_work(
                 id, scholar_id, topic_id, external_id, title, authors_json, venue,
                 year, published_date, doi, url, pdf_url, abstract_text, ai_summary,
                 key_takeaway, relevance_score, matched_topics_json, source,
-                is_read, is_starred, imported_to_zotero, created_at
+                is_read, is_starred, imported_to_zotero, created_at, updated_at
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13, '',
                 '', ?14, ?15, ?16,
-                0, 0, 0, ?17
+                0, 0, 0, ?17, ?17
              )",
             params![
                 Uuid::new_v4().to_string(),
@@ -1373,6 +1392,7 @@ pub fn scholar_batch_update_paper_flags_inner(
 
     let read_opt: Option<i64> = is_read.map(|b| if b { 1 } else { 0 });
     let star_opt: Option<i64> = is_starred.map(|b| if b { 1 } else { 0 });
+    let now = db::now_iso();
 
     let tx = conn.unchecked_transaction()?;
     let mut total_updated = 0usize;
@@ -1381,10 +1401,11 @@ pub fn scholar_batch_update_paper_flags_inner(
         let sql = format!(
             "UPDATE scholar_papers
              SET is_read = COALESCE(?1, is_read),
-                 is_starred = COALESCE(?2, is_starred)
+                 is_starred = COALESCE(?2, is_starred),
+                 updated_at = ?3
              WHERE id IN ({placeholders})"
         );
-        let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 2);
+        let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 3);
         values.push(match read_opt {
             Some(v) => rusqlite::types::Value::Integer(v),
             None => rusqlite::types::Value::Null,
@@ -1393,6 +1414,7 @@ pub fn scholar_batch_update_paper_flags_inner(
             Some(v) => rusqlite::types::Value::Integer(v),
             None => rusqlite::types::Value::Null,
         });
+        values.push(rusqlite::types::Value::Text(now.clone()));
         for id in chunk {
             values.push(rusqlite::types::Value::Text(id.clone()));
         }

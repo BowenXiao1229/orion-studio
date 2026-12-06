@@ -38,6 +38,7 @@ import {
   type WebDavScheme,
   type WebDavSyncResult,
   type WebDavSyncStatus,
+  dispatchSyncReloadEvents,
   formatSyncBytes,
   listenAutoSyncCompleted,
   listenAutoSyncState,
@@ -583,9 +584,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
           result.deletedLocally > 0 ||
           result.mediaDownloaded > 0
         ) {
-          window.dispatchEvent(new Event("orion:settings-updated"));
-          window.dispatchEvent(new Event("orion:research-lines-updated"));
-          window.dispatchEvent(new Event("orion:sync-completed"));
+          dispatchSyncReloadEvents();
         }
         onSynced?.(result);
 
@@ -611,9 +610,7 @@ export function FolderSyncPanel({ onSynced, className }: FolderSyncPanelProps) {
           result.deletedLocally > 0 ||
           result.mediaDownloaded > 0
         ) {
-          window.dispatchEvent(new Event("orion:settings-updated"));
-          window.dispatchEvent(new Event("orion:research-lines-updated"));
-          window.dispatchEvent(new Event("orion:sync-completed"));
+          dispatchSyncReloadEvents();
         }
         onSynced?.(result);
 

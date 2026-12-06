@@ -235,6 +235,16 @@ export function CodexChatPane({
   }, [itemKey, refreshSession]);
 
   useEffect(() => {
+    const onSyncCompleted = () => {
+      if (itemKeyRef.current && !activeRunIdRef.current) {
+        void refreshSession(itemKeyRef.current);
+      }
+    };
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
+    return () => window.removeEventListener("orion:sync-completed", onSyncCompleted);
+  }, [refreshSession]);
+
+  useEffect(() => {
     if (pendingQuote) {
       textareaRef.current?.focus();
     }

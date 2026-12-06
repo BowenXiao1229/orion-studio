@@ -263,6 +263,8 @@ pub struct ResearchTopic {
     pub color: String,
     pub active: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -341,6 +343,8 @@ pub struct ScholarPaper {
     pub is_starred: bool,
     pub imported_to_zotero: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
     #[serde(default)]
     pub journal_metrics: Option<JournalMetrics>,
 }

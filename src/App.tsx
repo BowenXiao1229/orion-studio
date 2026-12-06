@@ -119,6 +119,11 @@ function OrionAppShell() {
     };
     const onOpenResearchLines = () => setResearchLinesOpen(true);
     const onResearchLinesUpdated = () => refreshResearchLineCount();
+    const onSyncCompleted = () => {
+      refreshPendingWrites();
+      refreshResearchLineCount();
+      refreshProfileAndAi(false);
+    };
     const onOpenQuickIdea = (e: Event) => {
       const customEv = e as CustomEvent<QuickIdeaDraft | undefined>;
       setQuickIdeaDraft(customEv.detail ?? null);
@@ -132,6 +137,7 @@ function OrionAppShell() {
     window.addEventListener("orion:open-onboarding", onOpenOnboarding);
     window.addEventListener("orion:open-research-lines", onOpenResearchLines);
     window.addEventListener("orion:research-lines-updated", onResearchLinesUpdated);
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
     window.addEventListener("orion:open-quick-idea", onOpenQuickIdea);
     return () => {
       detachAutoSyncBridge();
@@ -142,6 +148,7 @@ function OrionAppShell() {
       window.removeEventListener("orion:open-onboarding", onOpenOnboarding);
       window.removeEventListener("orion:open-research-lines", onOpenResearchLines);
       window.removeEventListener("orion:research-lines-updated", onResearchLinesUpdated);
+      window.removeEventListener("orion:sync-completed", onSyncCompleted);
       window.removeEventListener("orion:open-quick-idea", onOpenQuickIdea);
     };
   }, [refreshPendingWrites, refreshResearchLineCount, refreshProfileAndAi]);
