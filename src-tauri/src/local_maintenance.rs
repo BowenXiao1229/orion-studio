@@ -33,6 +33,18 @@ pub const CAT_ORPHAN_CLIP_MEDIA: &str = "orphan_clip_media";
 pub const CAT_OA_PDFS: &str = "oa_pdfs";
 pub const CAT_PRE_SYNC_BACKUPS: &str = "pre_sync_backups";
 
+// Storage usage breakdown category keys (every file in data_dir / cache_dir maps to exactly one)
+pub const USAGE_CAT_DATABASE: &str = "database";
+pub const USAGE_CAT_LAB_MEDIA: &str = "lab_media";
+pub const USAGE_CAT_EXPENSE_MEDIA: &str = "expense_media";
+pub const USAGE_CAT_CLIP_MEDIA: &str = "clip_media";
+pub const USAGE_CAT_AVATARS: &str = "avatars";
+pub const USAGE_CAT_OA_PDFS: &str = "oa_pdfs";
+pub const USAGE_CAT_ZOTERO_SNAPSHOT: &str = "zotero_snapshot";
+pub const USAGE_CAT_BACKUPS: &str = "backups";
+pub const USAGE_CAT_UPDATES_TEMP: &str = "updates_temp";
+pub const USAGE_CAT_OTHER: &str = "other";
+
 const KNOWN_CATEGORY_IDS: &[&str] = &[
     CAT_UPDATES,
     CAT_TEMP_FILES,
@@ -101,6 +113,30 @@ pub struct LocalDataResetResult {
     pub cleared_tables: Vec<String>,
     pub warnings: Vec<String>,
     pub reinitialized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsageCategory {
+    pub key: String,
+    pub label_zh: String,
+    pub label_en: String,
+    pub bytes: u64,
+    pub file_count: usize,
+    pub percentage: f64,
+    pub reclaimable_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalStorageUsageReport {
+    pub total_bytes: u64,
+    pub total_files: usize,
+    pub reclaimable_bytes: u64,
+    pub scanned_at: String,
+    pub data_dir: String,
+    pub cache_dir: String,
+    pub categories: Vec<StorageUsageCategory>,
 }
 
 // ============================================================
@@ -1807,8 +1843,425 @@ pub fn reset_all_local_data_core(
 }
 
 // ============================================================
+// Full Software Storage Usage Breakdown (Zero Double-Counting)
+// ============================================================
+
+struct UsageCategorySpec {
+    key: &'static str,
+    label_zh: &'static str,
+    label_en: &'static str,
+    omit_when_empty: bool,
+}
+
+const USAGE_CATEGORY_SPECS: &[UsageCategorySpec] = &[
+    UsageCategorySpec {
+        key: USAGE_CAT_DATABASE,
+        label_zh: "核心数据库",
+        label_en: "Core Database",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_LAB_MEDIA,
+        label_zh: "实验图片媒体",
+        label_en: "Lab Images & Media",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_EXPENSE_MEDIA,
+        label_zh: "经费凭证附件",
+        label_en: "Expense Receipts & Images",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_CLIP_MEDIA,
+        label_zh: "文献剪藏截图",
+        label_en: "Paper Clip Screenshots",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_AVATARS,
+        label_zh: "学者头像缓存",
+        label_en: "Scholar Avatars",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_OA_PDFS,
+        label_zh: "OA 论文 PDF",
+        label_en: "Cached OA PDFs",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_ZOTERO_SNAPSHOT,
+        label_zh: "Zotero 阅读快照",
+        label_en: "Zotero Reader Snapshot",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_BACKUPS,
+        label_zh: "同步备份快照",
+        label_en: "Pre-Sync Backups",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_UPDATES_TEMP,
+        label_zh: "更新与临时缓存",
+        label_en: "Updates & Temp Cache",
+        omit_when_empty: false,
+    },
+    UsageCategorySpec {
+        key: USAGE_CAT_OTHER,
+        label_zh: "其他应用文件",
+        label_en: "Other App Files",
+        omit_when_empty: true,
+    },
+];
+
+fn relative_lowercase_components(
+    root: &Path,
+    canon_root: Option<&Path>,
+    path: &Path,
+    canon_path: Option<&Path>,
+) -> Option<Vec<String>> {
+    let parts = strip_path_prefix_case_aware(root, path)
+        .or_else(|| canon_root.and_then(|cr| strip_path_prefix_case_aware(cr, path)))
+        .or_else(|| {
+            canon_root
+                .zip(canon_path)
+                .and_then(|(cr, cp)| strip_path_prefix_case_aware(cr, cp))
+        })?;
+    if parts.is_empty() {
+        return None;
+    }
+    Some(
+        parts
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_ascii_lowercase())
+            .collect(),
+    )
+}
+
+fn classify_storage_file(
+    path: &Path,
+    canon_path: Option<&Path>,
+    db_path: &Path,
+    data_dir: &Path,
+    canon_data_dir: Option<&Path>,
+    cache_dir: &Path,
+    canon_cache_dir: Option<&Path>,
+    refs: Option<&ReferencedMediaIndex>,
+) -> (&'static str, bool) {
+    // 1. Active SQLite database bundle (`orion.db`, `-wal`, `-shm`, `-journal`)
+    if is_protected_sqlite_file(db_path, path) {
+        return (USAGE_CAT_DATABASE, false);
+    }
+
+    // 2. Cache-root specific buckets (checked before data_dir since cache_dir usually lives inside data_dir)
+    if let Some(cache_parts) =
+        relative_lowercase_components(cache_dir, canon_cache_dir, path, canon_path)
+    {
+        if cache_parts.len() == 1 {
+            let name = &cache_parts[0];
+            if ZOTERO_SNAPSHOT_FILENAMES
+                .iter()
+                .any(|z| z.eq_ignore_ascii_case(name))
+            {
+                return (USAGE_CAT_ZOTERO_SNAPSHOT, true);
+            }
+            if is_stray_cache_temp_filename(name) {
+                return (USAGE_CAT_UPDATES_TEMP, true);
+            }
+        } else {
+            match cache_parts[0].as_str() {
+                "avatars" => {
+                    let reclaimable = refs
+                        .map(|r| !r.is_referenced(MediaScope::Avatars, path, data_dir, cache_dir))
+                        .unwrap_or(false);
+                    return (USAGE_CAT_AVATARS, reclaimable);
+                }
+                "oa_pdfs" => return (USAGE_CAT_OA_PDFS, true),
+                "clips" => {
+                    let reclaimable = refs
+                        .map(|r| !r.is_referenced(MediaScope::Clips, path, data_dir, cache_dir))
+                        .unwrap_or(false);
+                    return (USAGE_CAT_CLIP_MEDIA, reclaimable);
+                }
+                "updates" | "pdf_exports" => return (USAGE_CAT_UPDATES_TEMP, true),
+                _ => {}
+            }
+        }
+    }
+
+    // 3. Data-root specific buckets
+    if let Some(data_parts) =
+        relative_lowercase_components(data_dir, canon_data_dir, path, canon_path)
+    {
+        if data_parts.len() >= 2 {
+            match data_parts[0].as_str() {
+                "media" if data_parts.len() >= 3 => match data_parts[1].as_str() {
+                    "lab_notes" => {
+                        let reclaimable = refs
+                            .map(|r| {
+                                !r.is_referenced(MediaScope::LabNotes, path, data_dir, cache_dir)
+                            })
+                            .unwrap_or(false);
+                        return (USAGE_CAT_LAB_MEDIA, reclaimable);
+                    }
+                    "expenses" => {
+                        let reclaimable = refs
+                            .map(|r| {
+                                !r.is_referenced(MediaScope::Expenses, path, data_dir, cache_dir)
+                            })
+                            .unwrap_or(false);
+                        return (USAGE_CAT_EXPENSE_MEDIA, reclaimable);
+                    }
+                    "clips" => {
+                        let reclaimable = refs
+                            .map(|r| !r.is_referenced(MediaScope::Clips, path, data_dir, cache_dir))
+                            .unwrap_or(false);
+                        return (USAGE_CAT_CLIP_MEDIA, reclaimable);
+                    }
+                    "avatars" => {
+                        return (USAGE_CAT_AVATARS, false);
+                    }
+                    _ => {}
+                },
+                "backups" => {
+                    let reclaimable =
+                        data_parts.len() == 2 && is_pre_sync_backup_filename(&data_parts[1]);
+                    return (USAGE_CAT_BACKUPS, reclaimable);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 4. Catch-all for any remaining regular file inside data_dir or cache_dir
+    (USAGE_CAT_OTHER, false)
+}
+
+fn compute_usage_percentage(bytes: u64, total_bytes: u64) -> f64 {
+    if total_bytes == 0 || bytes == 0 {
+        return 0.0;
+    }
+    let raw = (bytes as f64) * 100.0 / (total_bytes as f64);
+    ((raw * 100.0).round() / 100.0).clamp(0.0, 100.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_storage_usage_root(
+    dir: &Path,
+    db_path: &Path,
+    data_dir: &Path,
+    canon_data_dir: Option<&Path>,
+    cache_dir: &Path,
+    canon_cache_dir: Option<&Path>,
+    refs: Option<&ReferencedMediaIndex>,
+    visited_dirs: &mut HashSet<String>,
+    seen_files: &mut HashSet<String>,
+    buckets: &mut HashMap<&'static str, (u64, usize, u64)>,
+) {
+    let Ok(dir_meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let dir_key = fs::canonicalize(dir)
+        .map(|p| normalize_path_key(&p))
+        .unwrap_or_else(|_| normalize_path_key(dir));
+    if !visited_dirs.insert(dir_key) {
+        return;
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            // Never follow symlinks or count external targets in Orion Studio disk footprint.
+            continue;
+        }
+        if meta.is_dir() {
+            walk_storage_usage_root(
+                &path,
+                db_path,
+                data_dir,
+                canon_data_dir,
+                cache_dir,
+                canon_cache_dir,
+                refs,
+                visited_dirs,
+                seen_files,
+                buckets,
+            );
+        } else if meta.is_file() {
+            let canon_path = fs::canonicalize(&path).ok();
+            let file_key = canon_path
+                .as_deref()
+                .map(normalize_path_key)
+                .unwrap_or_else(|| normalize_path_key(&path));
+            if !seen_files.insert(file_key) {
+                continue;
+            }
+            let bytes = meta.len();
+            let (cat_key, is_reclaimable) = classify_storage_file(
+                &path,
+                canon_path.as_deref(),
+                db_path,
+                data_dir,
+                canon_data_dir,
+                cache_dir,
+                canon_cache_dir,
+                refs,
+            );
+            let slot = buckets.entry(cat_key).or_insert((0, 0, 0));
+            slot.0 = slot.0.saturating_add(bytes);
+            slot.1 = slot.1.saturating_add(1);
+            if is_reclaimable {
+                slot.2 = slot.2.saturating_add(bytes);
+            }
+        }
+    }
+}
+
+fn build_storage_usage_report(
+    refs: Option<&ReferencedMediaIndex>,
+    data_dir: &Path,
+    cache_dir: &Path,
+    db_path: &Path,
+) -> LocalStorageUsageReport {
+    let canon_data_dir = fs::canonicalize(data_dir).ok();
+    let canon_cache_dir = fs::canonicalize(cache_dir).ok();
+    let mut visited_dirs: HashSet<String> = HashSet::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut buckets: HashMap<&'static str, (u64, usize, u64)> = HashMap::new();
+
+    walk_storage_usage_root(
+        data_dir,
+        db_path,
+        data_dir,
+        canon_data_dir.as_deref(),
+        cache_dir,
+        canon_cache_dir.as_deref(),
+        refs,
+        &mut visited_dirs,
+        &mut seen_files,
+        &mut buckets,
+    );
+    walk_storage_usage_root(
+        cache_dir,
+        db_path,
+        data_dir,
+        canon_data_dir.as_deref(),
+        cache_dir,
+        canon_cache_dir.as_deref(),
+        refs,
+        &mut visited_dirs,
+        &mut seen_files,
+        &mut buckets,
+    );
+
+    let total_bytes: u64 = buckets
+        .values()
+        .fold(0u64, |acc, (b, _, _)| acc.saturating_add(*b));
+    let total_files: usize = buckets
+        .values()
+        .fold(0usize, |acc, (_, f, _)| acc.saturating_add(*f));
+    let reclaimable_bytes: u64 = buckets
+        .values()
+        .fold(0u64, |acc, (_, _, r)| acc.saturating_add(*r));
+
+    let mut ranked: Vec<(usize, StorageUsageCategory)> = Vec::new();
+    for (idx, spec) in USAGE_CATEGORY_SPECS.iter().enumerate() {
+        let (bytes, file_count, cat_reclaimable) =
+            buckets.get(spec.key).copied().unwrap_or((0, 0, 0));
+        if spec.omit_when_empty && bytes == 0 && file_count == 0 {
+            continue;
+        }
+        ranked.push((
+            idx,
+            StorageUsageCategory {
+                key: spec.key.to_string(),
+                label_zh: spec.label_zh.to_string(),
+                label_en: spec.label_en.to_string(),
+                bytes,
+                file_count,
+                percentage: compute_usage_percentage(bytes, total_bytes),
+                reclaimable_bytes: cat_reclaimable,
+            },
+        ));
+    }
+
+    ranked.sort_by(|(idx_a, a), (idx_b, b)| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| b.file_count.cmp(&a.file_count))
+            .then_with(|| idx_a.cmp(idx_b))
+    });
+
+    let categories: Vec<StorageUsageCategory> = ranked.into_iter().map(|(_, cat)| cat).collect();
+
+    LocalStorageUsageReport {
+        total_bytes,
+        total_files,
+        reclaimable_bytes,
+        scanned_at: db::now_iso(),
+        data_dir: strip_verbatim_prefix(&data_dir.to_string_lossy()).to_string(),
+        cache_dir: strip_verbatim_prefix(&cache_dir.to_string_lossy()).to_string(),
+        categories,
+    }
+}
+
+/// Core testable software storage usage scanner operating on explicit directories (and optional DB
+/// connection for accurate reclaimable-orphan attribution). Every file under `data_dir` and
+/// `cache_dir` is counted strictly once (`sum(category.bytes) == total_bytes`).
+pub fn scan_storage_usage_core(
+    conn: Option<&Connection>,
+    data_dir: &Path,
+    cache_dir: &Path,
+    db_path: &Path,
+) -> Result<LocalStorageUsageReport> {
+    let refs = match conn {
+        Some(c) => Some(collect_referenced_media(c, data_dir, cache_dir)?),
+        None => None,
+    };
+    Ok(build_storage_usage_report(
+        refs.as_ref(),
+        data_dir,
+        cache_dir,
+        db_path,
+    ))
+}
+
+// ============================================================
 // Tauri Commands
 // ============================================================
+
+#[tauri::command]
+pub async fn storage_get_usage(
+    state: State<'_, AppState>,
+) -> Result<LocalStorageUsageReport, String> {
+    let db_path = state.db_path.clone();
+    let data_dir = folder_sync::resolve_data_dir_from_db_path(&db_path);
+    let cache_dir = state.cache_dir.clone();
+
+    // Short DB lock ONLY — dropped before filesystem traversal.
+    let refs = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        collect_referenced_media(&conn, &data_dir, &cache_dir).ok()
+    };
+
+    tokio::task::spawn_blocking(move || {
+        build_storage_usage_report(refs.as_ref(), &data_dir, &cache_dir, &db_path)
+    })
+    .await
+    .map_err(|e| format!("统计软件存储占用任务异常: {e}"))
+}
 
 #[tauri::command]
 pub async fn storage_scan_unused_cache(
@@ -2712,5 +3165,320 @@ mod tests {
         assert!(!after.pending_changes);
         assert!(after.next_push_at.is_none());
         assert!(after.next_poll_at.is_none());
+    }
+
+    #[test]
+    fn test_storage_usage_categorizes_all_orion_parts_with_zero_double_counting() {
+        let tmp = TestTempDir::new("usage_full");
+        let data_dir = tmp.path().join("OrionStudio");
+        let (db_path, cache_dir, conn) = setup_file_db(&data_dir);
+        let now = db::now_iso();
+
+        // Active referenced files
+        let lab_active = data_dir.join("media").join("lab_notes").join("ln_active.png");
+        let exp_active = data_dir.join("media").join("expenses").join("exp_active.pdf");
+        let clip_active = data_dir.join("media").join("clips").join("clip_active.png");
+        let avatar_active = cache_dir.join("avatars").join("av_active.jpg");
+        write_bytes(&lab_active, 1200);
+        write_bytes(&exp_active, 2300);
+        write_bytes(&clip_active, 1400);
+        write_bytes(&avatar_active, 900);
+
+        let images_json = serde_json::json!([
+            { "id": "1", "path": "media/lab_notes/ln_active.png", "caption": "", "createdAt": &now }
+        ])
+        .to_string();
+        conn.execute(
+            "INSERT INTO lab_daily_notes (id, date, content, mentions_json, images_json, research_line, mood_tag, created_at, updated_at)
+             VALUES ('dn-u1', '2026-12-06', 'gel', '[]', ?1, '', '', ?2, ?2)",
+            params![images_json, &now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO expenses (id, item_name, delivery_note_path, purchase_date, created_at, updated_at)
+             VALUES ('exp-u1', 'Kit', 'media/expenses/exp_active.pdf', '2026-12-06', ?1, ?1)",
+            params![&now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scholars (id, name, avatar_url, created_at, updated_at)
+             VALUES ('sch-u1', 'Prof. Test', ?1, ?2, ?2)",
+            params![avatar_active.to_string_lossy().as_ref(), &now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ideas (id, title, image_path, created_at, updated_at)
+             VALUES ('idea-u1', 'Clip', 'media/clips/clip_active.png', ?1, ?1)",
+            params![&now],
+        )
+        .unwrap();
+
+        // Nested & orphan files across every category + `other`
+        let lab_orphan_nested = data_dir
+            .join("media")
+            .join("lab_notes")
+            .join("2026")
+            .join("12")
+            .join("ln_orphan.png");
+        let exp_orphan_nested = data_dir
+            .join("media")
+            .join("expenses")
+            .join("sub")
+            .join("exp_orphan.jpg");
+        let clip_legacy_orphan = cache_dir.join("clips").join("nested").join("clip_old.png");
+        let avatar_orphan = cache_dir.join("avatars").join("cand_99.jpg");
+        let oa_pdf_nested = cache_dir.join("oa_pdfs").join("doi_10").join("paper.pdf");
+        let zot_snap_db = cache_dir.join("zotero_snapshot.sqlite");
+        let zot_snap_meta = cache_dir.join("zotero_snapshot.meta");
+        let pre_sync_bak = data_dir
+            .join("backups")
+            .join("pre-sync-20261206-080000-123456.db");
+        let custom_bak_nested = data_dir.join("backups").join("archive").join("manual.db");
+        let update_exe = cache_dir
+            .join("updates")
+            .join("v1.6.7")
+            .join("OrionStudio_setup.exe");
+        let pdf_export_tmp = cache_dir
+            .join("pdf_exports")
+            .join("profile_a")
+            .join("Default")
+            .join("report.html");
+        let stray_schema = cache_dir.join("patrol_rag_schema_99.json");
+        let other_root = data_dir.join("custom_notes.txt");
+        let other_cache = cache_dir.join("misc_folder").join("blob.bin");
+        let other_media = data_dir.join("media").join("unknown_kind").join("x.dat");
+
+        write_bytes(&lab_orphan_nested, 800);
+        write_bytes(&exp_orphan_nested, 700);
+        write_bytes(&clip_legacy_orphan, 600);
+        write_bytes(&avatar_orphan, 500);
+        write_bytes(&oa_pdf_nested, 4000);
+        write_bytes(&zot_snap_db, 3000);
+        write_bytes(&zot_snap_meta, 200);
+        write_bytes(&pre_sync_bak, 2500);
+        write_bytes(&custom_bak_nested, 1500);
+        write_bytes(&update_exe, 6000);
+        write_bytes(&pdf_export_tmp, 450);
+        write_bytes(&stray_schema, 350);
+        write_bytes(&other_root, 1100);
+        write_bytes(&other_cache, 950);
+        write_bytes(&other_media, 450);
+
+        let expected_db_bytes = sqlite_bundle_total_bytes(&db_path);
+        assert!(expected_db_bytes > 0);
+
+        let usage = scan_storage_usage_core(Some(&conn), &data_dir, &cache_dir, &db_path).unwrap();
+        let cache_scan =
+            scan_unused_cache_core(&conn, &data_dir, &cache_dir, &db_path, false).unwrap();
+
+        // Invariant 1: Exact sum of categories == total (zero double-counting!)
+        let sum_bytes: u64 = usage.categories.iter().map(|c| c.bytes).sum();
+        let sum_files: usize = usage.categories.iter().map(|c| c.file_count).sum();
+        let sum_reclaimable: u64 = usage.categories.iter().map(|c| c.reclaimable_bytes).sum();
+        assert_eq!(sum_bytes, usage.total_bytes);
+        assert_eq!(sum_files, usage.total_files);
+        assert_eq!(sum_reclaimable, usage.reclaimable_bytes);
+
+        // Invariant 2: Reclaimable bytes match unused cache scanner byte-for-byte
+        assert_eq!(usage.reclaimable_bytes, cache_scan.total_bytes);
+
+        // Invariant 3: Exact categorization of every bucket
+        let by_key: HashMap<&str, &StorageUsageCategory> = usage
+            .categories
+            .iter()
+            .map(|c| (c.key.as_str(), c))
+            .collect();
+        assert_eq!(by_key.len(), 10);
+
+        assert_eq!(by_key[USAGE_CAT_DATABASE].bytes, expected_db_bytes);
+        assert_eq!(by_key[USAGE_CAT_DATABASE].reclaimable_bytes, 0);
+
+        assert_eq!(by_key[USAGE_CAT_LAB_MEDIA].bytes, 1200 + 800);
+        assert_eq!(by_key[USAGE_CAT_LAB_MEDIA].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_LAB_MEDIA].reclaimable_bytes, 800);
+
+        assert_eq!(by_key[USAGE_CAT_EXPENSE_MEDIA].bytes, 2300 + 700);
+        assert_eq!(by_key[USAGE_CAT_EXPENSE_MEDIA].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_EXPENSE_MEDIA].reclaimable_bytes, 700);
+
+        assert_eq!(by_key[USAGE_CAT_CLIP_MEDIA].bytes, 1400 + 600);
+        assert_eq!(by_key[USAGE_CAT_CLIP_MEDIA].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_CLIP_MEDIA].reclaimable_bytes, 600);
+
+        assert_eq!(by_key[USAGE_CAT_AVATARS].bytes, 900 + 500);
+        assert_eq!(by_key[USAGE_CAT_AVATARS].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_AVATARS].reclaimable_bytes, 500);
+
+        assert_eq!(by_key[USAGE_CAT_OA_PDFS].bytes, 4000);
+        assert_eq!(by_key[USAGE_CAT_OA_PDFS].file_count, 1);
+        assert_eq!(by_key[USAGE_CAT_OA_PDFS].reclaimable_bytes, 4000);
+
+        assert_eq!(by_key[USAGE_CAT_ZOTERO_SNAPSHOT].bytes, 3200);
+        assert_eq!(by_key[USAGE_CAT_ZOTERO_SNAPSHOT].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_ZOTERO_SNAPSHOT].reclaimable_bytes, 3200);
+
+        assert_eq!(by_key[USAGE_CAT_BACKUPS].bytes, 2500 + 1500);
+        assert_eq!(by_key[USAGE_CAT_BACKUPS].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_BACKUPS].reclaimable_bytes, 2500);
+
+        assert_eq!(by_key[USAGE_CAT_UPDATES_TEMP].bytes, 6000 + 450 + 350);
+        assert_eq!(by_key[USAGE_CAT_UPDATES_TEMP].file_count, 3);
+        assert_eq!(by_key[USAGE_CAT_UPDATES_TEMP].reclaimable_bytes, 6800);
+
+        assert_eq!(by_key[USAGE_CAT_OTHER].bytes, 1100 + 950 + 450);
+        assert_eq!(by_key[USAGE_CAT_OTHER].file_count, 3);
+        assert_eq!(by_key[USAGE_CAT_OTHER].reclaimable_bytes, 0);
+
+        // Invariant 4: Categories sorted descending by bytes
+        for pair in usage.categories.windows(2) {
+            assert!(pair[0].bytes >= pair[1].bytes);
+        }
+
+        // Invariant 5: Percentages sum close to 100.0 (within rounding error)
+        let pct_sum: f64 = usage.categories.iter().map(|c| c.percentage).sum();
+        assert!(
+            (pct_sum - 100.0).abs() <= 0.1,
+            "Expected percentage sum near 100.0, got {pct_sum}"
+        );
+
+        // Invariant 6: Verify camelCase JSON contract
+        let json = serde_json::to_string(&usage).unwrap();
+        for field in [
+            "\"totalBytes\"",
+            "\"totalFiles\"",
+            "\"reclaimableBytes\"",
+            "\"scannedAt\"",
+            "\"dataDir\"",
+            "\"cacheDir\"",
+            "\"fileCount\"",
+            "\"percentage\"",
+            "\"labelZh\"",
+            "\"labelEn\"",
+        ] {
+            assert!(json.contains(field), "Missing expected JSON field {field}");
+        }
+    }
+
+    #[test]
+    fn test_storage_usage_handles_empty_dirs_and_zero_byte_files() {
+        let tmp = TestTempDir::new("usage_empty");
+        let missing_data = tmp.path().join("does_not_exist");
+        let missing_cache = missing_data.join("cache");
+        let missing_db = missing_data.join("orion.db");
+
+        // 1. Nonexistent roots return clean 0 totals and 0.0% across all known categories
+        let empty_report =
+            scan_storage_usage_core(None, &missing_data, &missing_cache, &missing_db).unwrap();
+        assert_eq!(empty_report.total_bytes, 0);
+        assert_eq!(empty_report.total_files, 0);
+        assert_eq!(empty_report.reclaimable_bytes, 0);
+        assert_eq!(empty_report.categories.len(), 9); // `other` omitted when empty
+        for cat in &empty_report.categories {
+            assert_eq!(cat.bytes, 0);
+            assert_eq!(cat.file_count, 0);
+            assert_eq!(cat.percentage, 0.0);
+        }
+
+        // 2. Existing empty subdirs + a 0-byte file produces no NaN and exact file count
+        let data_dir = tmp.path().join("empty_shell");
+        let cache_dir = data_dir.join("cache");
+        fs::create_dir_all(data_dir.join("media").join("lab_notes")).unwrap();
+        fs::create_dir_all(cache_dir.join("updates")).unwrap();
+        write_bytes(&data_dir.join("media").join("lab_notes").join("zero.png"), 0);
+
+        let zero_report = scan_storage_usage_core(
+            None,
+            &data_dir,
+            &cache_dir,
+            &data_dir.join("orion.db"),
+        )
+        .unwrap();
+        assert_eq!(zero_report.total_bytes, 0);
+        assert_eq!(zero_report.total_files, 1);
+        let lab_cat = zero_report
+            .categories
+            .iter()
+            .find(|c| c.key == USAGE_CAT_LAB_MEDIA)
+            .unwrap();
+        assert_eq!(lab_cat.file_count, 1);
+        assert_eq!(lab_cat.bytes, 0);
+        assert_eq!(lab_cat.percentage, 0.0);
+        assert!(!lab_cat.percentage.is_nan());
+    }
+
+    #[test]
+    fn test_storage_usage_separate_cache_dir_and_exact_percentages() {
+        let tmp = TestTempDir::new("usage_separate_cache");
+        let data_dir = tmp.path().join("data_root");
+        let cache_dir = tmp.path().join("separate_cache_root");
+        let db_path = data_dir.join("orion.db");
+
+        // Exact 10,000 bytes distributed across both roots
+        write_bytes(&db_path, 4500);
+        write_bytes(&data_dir.join("orion.db-wal"), 500); // total DB = 5000 (50.0%)
+        write_bytes(&data_dir.join("media").join("lab_notes").join("a.png"), 2500); // 25.0%
+        write_bytes(&cache_dir.join("oa_pdfs").join("p.pdf"), 1500); // 15.0%
+        write_bytes(&cache_dir.join("updates").join("u.exe"), 1000); // 10.0%
+
+        let report = scan_storage_usage_core(None, &data_dir, &cache_dir, &db_path).unwrap();
+        assert_eq!(report.total_bytes, 10_000);
+        assert_eq!(report.total_files, 5);
+        assert_eq!(report.reclaimable_bytes, 2500); // oa_pdfs + updates
+
+        let by_key: HashMap<&str, &StorageUsageCategory> = report
+            .categories
+            .iter()
+            .map(|c| (c.key.as_str(), c))
+            .collect();
+        assert_eq!(by_key[USAGE_CAT_DATABASE].bytes, 5000);
+        assert_eq!(by_key[USAGE_CAT_DATABASE].file_count, 2);
+        assert_eq!(by_key[USAGE_CAT_DATABASE].percentage, 50.0);
+
+        assert_eq!(by_key[USAGE_CAT_LAB_MEDIA].bytes, 2500);
+        assert_eq!(by_key[USAGE_CAT_LAB_MEDIA].percentage, 25.0);
+
+        assert_eq!(by_key[USAGE_CAT_OA_PDFS].bytes, 1500);
+        assert_eq!(by_key[USAGE_CAT_OA_PDFS].percentage, 15.0);
+
+        assert_eq!(by_key[USAGE_CAT_UPDATES_TEMP].bytes, 1000);
+        assert_eq!(by_key[USAGE_CAT_UPDATES_TEMP].percentage, 10.0);
+
+        assert_eq!(by_key[USAGE_CAT_EXPENSE_MEDIA].bytes, 0);
+        assert_eq!(by_key[USAGE_CAT_EXPENSE_MEDIA].percentage, 0.0);
+
+        let sum_bytes: u64 = report.categories.iter().map(|c| c.bytes).sum();
+        let sum_pct: f64 = report.categories.iter().map(|c| c.percentage).sum();
+        assert_eq!(sum_bytes, 10_000);
+        assert_eq!(sum_pct, 100.0);
+    }
+
+    #[test]
+    fn test_storage_usage_same_data_and_cache_dir_no_double_counting() {
+        let tmp = TestTempDir::new("usage_same_root");
+        let root = tmp.path().join("unified_root");
+        let db_path = root.join("orion.db");
+
+        write_bytes(&db_path, 1000);
+        write_bytes(&root.join("media").join("lab_notes").join("img.png"), 2000);
+        write_bytes(&root.join("avatars").join("av.jpg"), 3000);
+        write_bytes(&root.join("misc.txt"), 4000);
+
+        let report = scan_storage_usage_core(None, &root, &root, &db_path).unwrap();
+        assert_eq!(report.total_bytes, 10_000);
+        assert_eq!(report.total_files, 4);
+
+        let by_key: HashMap<&str, &StorageUsageCategory> = report
+            .categories
+            .iter()
+            .map(|c| (c.key.as_str(), c))
+            .collect();
+        assert_eq!(by_key[USAGE_CAT_DATABASE].bytes, 1000);
+        assert_eq!(by_key[USAGE_CAT_LAB_MEDIA].bytes, 2000);
+        assert_eq!(by_key[USAGE_CAT_AVATARS].bytes, 3000);
+        assert_eq!(by_key[USAGE_CAT_OTHER].bytes, 4000);
+        assert_eq!(
+            report.categories.iter().map(|c| c.bytes).sum::<u64>(),
+            10_000
+        );
     }
 }
