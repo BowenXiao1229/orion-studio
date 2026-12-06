@@ -113,10 +113,12 @@ pub fn run() {
             core_commands::timeline::timeline_list,
             core_commands::timeline::timeline_upsert,
             core_commands::timeline::timeline_delete,
-            // Lab SOPs, Experiment Logs, Daily Notes, Images & Export (17)
+            // Lab SOPs, Experiment Logs, Daily Notes, Images & Export (19)
             core_commands::lab::lab_sop_list,
             core_commands::lab::lab_sop_upsert,
             core_commands::lab::lab_sop_delete,
+            core_commands::lab::lab_sop_batch_delete,
+            core_commands::lab::lab_sop_batch_update,
             core_commands::lab::lab_sop_sync_builtin,
             core_commands::lab::lab_sop_import_markdown,
             core_commands::lab::lab_log_list,

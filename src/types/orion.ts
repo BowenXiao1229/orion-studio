@@ -1121,6 +1121,29 @@ export interface LabSopInput {
   version?: string;
 }
 
+export interface LabSopBatchDeleteResult {
+  deletedCount: number;
+  deletedIds: string[];
+  notFoundIds: string[];
+}
+
+export interface LabSopBatchUpdatePayload {
+  ids: string[];
+  category?: LabCategory;
+  groupName?: string;
+  version?: string;
+  replaceTags?: string[];
+  addTags?: string[];
+  removeTags?: string[];
+}
+
+export interface LabSopBatchUpdateResult {
+  updatedCount: number;
+  updatedIds: string[];
+  notFoundIds: string[];
+  updatedSops: LabSop[];
+}
+
 export interface LabLogStepCheck {
   step: number;
   checked: boolean;

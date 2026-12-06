@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   BookOpen,
   CalendarCheck2,
+  Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   ClipboardList,
@@ -14,16 +16,21 @@ import {
   FlaskConical,
   GitBranch,
   Loader2,
+  Minus,
   Plus,
   Printer,
   Search,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
+  X,
 } from "lucide-react";
 import type {
   LabCategory,
   LabLog,
   LabLogInput,
   LabSop,
+  LabSopBatchUpdatePayload,
   LabSopInput,
   TimelineEvent,
 } from "../types/orion";
@@ -38,11 +45,14 @@ import {
   labSopUpsert,
   timelineList,
 } from "../lib/tauri";
+import { labSopBatchDelete, labSopBatchUpdate } from "../lib/labApi";
 import type { PageProps } from "../components/SharedUi";
 import { type AppLocale, useI18n } from "../components/I18nContext";
 import {
   formatSopGroupName,
   parseMarkdownToSopDraft,
+  SopBatchDeleteModal,
+  SopBatchEditModal,
   SopEditorView,
 } from "../components/lab/SopEditorView";
 import { LabNotebookView } from "../components/lab/LabNotebookView";
@@ -53,6 +63,7 @@ import {
   ActivePill,
   AnimatedNumber,
   DocumentStage,
+  FloatingToolbar,
   MotionCollapse,
   StaggerItem,
 } from "../components/Motion";
@@ -235,6 +246,14 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  // Batch SOP selection & editing
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(() => new Set());
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const lastBatchClickedIdRef = useRef<string | null>(null);
+
   const mdImportInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -244,29 +263,38 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
     }, 3400);
   }, []);
 
-  const loadSopsAndTimeline = useCallback(async () => {
-    setLoading(true);
-    setErrorBanner(null);
-    try {
-      const [sopData, tlData] = await Promise.all([
-        labSopList(),
-        timelineList().catch(() => [] as TimelineEvent[]),
-      ]);
-      setSops(sopData);
-      setTimelineEvents(tlData);
-      setSelectedSopId((curr) => {
-        if (navContext?.sopId && sopData.some((s) => s.id === navContext.sopId)) {
-          return navContext.sopId;
-        }
-        if (curr && sopData.some((s) => s.id === curr)) return curr;
-        return sopData[0]?.id ?? null;
-      });
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [navContext?.sopId]);
+  const loadSopsAndTimeline = useCallback(
+    async (preferredSopId?: string | null) => {
+      setLoading(true);
+      setErrorBanner(null);
+      try {
+        const [sopData, tlData] = await Promise.all([
+          labSopList(),
+          timelineList().catch(() => [] as TimelineEvent[]),
+        ]);
+        setSops(sopData);
+        setTimelineEvents(tlData);
+        setSelectedSopId((curr) => {
+          if (preferredSopId !== undefined) {
+            if (preferredSopId && sopData.some((s) => s.id === preferredSopId)) {
+              return preferredSopId;
+            }
+            return sopData[0]?.id ?? null;
+          }
+          if (curr && sopData.some((s) => s.id === curr)) return curr;
+          if (navContext?.sopId && sopData.some((s) => s.id === navContext.sopId)) {
+            return navContext.sopId;
+          }
+          return sopData[0]?.id ?? null;
+        });
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [navContext?.sopId],
+  );
 
   const loadLogsForSop = useCallback(async (sopId: string | null) => {
     if (!sopId) {
@@ -338,6 +366,212 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
     [sops, selectedSopId],
   );
 
+  const visibleOrderedSops = useMemo(
+    () => [
+      ...wetGroups.flatMap((g) => g.items),
+      ...dryGroups.flatMap((g) => g.items),
+    ],
+    [wetGroups, dryGroups],
+  );
+
+  const selectedBatchSops = useMemo(
+    () => sops.filter((s) => selectedBatchIds.has(s.id)),
+    [sops, selectedBatchIds],
+  );
+
+  const filteredSelectedCount = useMemo(
+    () => filteredSops.reduce((acc, s) => acc + (selectedBatchIds.has(s.id) ? 1 : 0), 0),
+    [filteredSops, selectedBatchIds],
+  );
+
+  const allFilteredSelected =
+    filteredSops.length > 0 && filteredSelectedCount === filteredSops.length;
+
+  const exitBatchMode = useCallback(() => {
+    setBatchMode(false);
+    setSelectedBatchIds(new Set());
+    setBatchEditOpen(false);
+    setBatchDeleteOpen(false);
+    lastBatchClickedIdRef.current = null;
+  }, []);
+
+  // Prune any deleted SOP IDs from batch selection after reloads
+  useEffect(() => {
+    const validIds = new Set(sops.map((s) => s.id));
+    setSelectedBatchIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [sops]);
+
+  // Escape exits batch edit mode when no modal is open
+  useEffect(() => {
+    if (!batchMode || workspaceTab !== "library") return;
+    if (batchEditOpen || batchDeleteOpen || codexOpen || exportOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        exitBatchMode();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    batchMode,
+    workspaceTab,
+    batchEditOpen,
+    batchDeleteOpen,
+    codexOpen,
+    exportOpen,
+    exitBatchMode,
+  ]);
+
+  function handleToggleBatchMode() {
+    if (batchMode) {
+      exitBatchMode();
+      return;
+    }
+    setCreatingNew(false);
+    if (rightMode === "edit") setRightMode("preview");
+    setBatchMode(true);
+  }
+
+  const handleToggleBatchSop = useCallback(
+    (sopId: string, shiftKey: boolean) => {
+      const anchorId = lastBatchClickedIdRef.current;
+      lastBatchClickedIdRef.current = sopId;
+      setSelectedBatchIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && anchorId) {
+          const anchorIdx = visibleOrderedSops.findIndex((s) => s.id === anchorId);
+          const targetIdx = visibleOrderedSops.findIndex((s) => s.id === sopId);
+          if (anchorIdx !== -1 && targetIdx !== -1) {
+            const [start, end] =
+              anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+            for (let i = start; i <= end; i += 1) {
+              next.add(visibleOrderedSops[i].id);
+            }
+            return next;
+          }
+        }
+        if (next.has(sopId)) {
+          next.delete(sopId);
+        } else {
+          next.add(sopId);
+        }
+        return next;
+      });
+    },
+    [visibleOrderedSops],
+  );
+
+  function handleToggleGroupSelection(items: LabSop[]) {
+    if (items.length === 0) return;
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = items.every((s) => next.has(s.id));
+      for (const s of items) {
+        if (allSelected) next.delete(s.id);
+        else next.add(s.id);
+      }
+      return next;
+    });
+    lastBatchClickedIdRef.current = null;
+  }
+
+  function handleSelectAllFiltered() {
+    if (filteredSops.length === 0) return;
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const s of filteredSops) next.delete(s.id);
+      } else {
+        for (const s of filteredSops) next.add(s.id);
+      }
+      return next;
+    });
+    lastBatchClickedIdRef.current = null;
+  }
+
+  function handleClearBatchSelection() {
+    setSelectedBatchIds(new Set());
+    lastBatchClickedIdRef.current = null;
+  }
+
+  async function handleBatchDeleteConfirm() {
+    const ids = Array.from(selectedBatchIds);
+    if (ids.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setErrorBanner(null);
+    try {
+      const deletingSet = new Set(ids);
+      const remainingVisible = visibleOrderedSops.filter((s) => !deletingSet.has(s.id));
+      const fallbackId =
+        selectedSopId && !deletingSet.has(selectedSopId)
+          ? selectedSopId
+          : remainingVisible[0]?.id ?? sops.find((s) => !deletingSet.has(s.id))?.id ?? null;
+
+      const res = await labSopBatchDelete(ids);
+      setBatchDeleteOpen(false);
+      setCreatingNew(false);
+      if (selectedSopId && res.deletedIds.includes(selectedSopId)) {
+        setRightMode("preview");
+      }
+      await loadSopsAndTimeline(fallbackId);
+      exitBatchMode();
+      showToast(
+        tr("已批量删除 {n} 份 SOP", "Deleted {n} SOPs", { n: res.deletedCount }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorBanner(
+        tr("批量删除 SOP 失败：{err}", "Failed to batch delete SOPs: {err}", { err: msg }),
+      );
+      throw err;
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function handleBatchUpdateApply(payload: LabSopBatchUpdatePayload) {
+    if (payload.ids.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await labSopBatchUpdate(payload);
+      setBatchEditOpen(false);
+      if (payload.category === "wet") setWetExpanded(true);
+      if (payload.category === "dry") setDryExpanded(true);
+      if (payload.groupName !== undefined) {
+        const formattedTarget = formatSopGroupName(payload.groupName, isEn);
+        setCollapsedGroups((prev) => {
+          const next = { ...prev };
+          delete next[`wet:${formattedTarget}`];
+          delete next[`dry:${formattedTarget}`];
+          return next;
+        });
+      }
+      await loadSopsAndTimeline(selectedSopId);
+      showToast(
+        tr("已批量更新 {n} 份 SOP", "Updated {n} SOPs", { n: res.updatedCount }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorBanner(
+        tr("批量更新 SOP 失败：{err}", "Failed to batch update SOPs: {err}", { err: msg }),
+      );
+      throw err;
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
   function toggleGroup(key: string) {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   }
@@ -367,7 +601,8 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
     await labSopDelete(id);
     setCreatingNew(false);
     setRightMode("preview");
-    await loadSopsAndTimeline();
+    const fallbackId = sops.find((s) => s.id !== id)?.id ?? null;
+    await loadSopsAndTimeline(fallbackId);
     showToast(tr("已删除该 SOP", "SOP deleted"));
   }
 
@@ -550,7 +785,12 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                 key={tab.id}
                 type="button"
                 data-ripple=""
-                onClick={() => setWorkspaceTab(tab.id)}
+                onClick={() => {
+                  setWorkspaceTab(tab.id);
+                  if (tab.id !== "library" && batchMode) {
+                    exitBatchMode();
+                  }
+                }}
                 className={`relative inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium transition-colors ${
                   active
                     ? "text-white"
@@ -643,17 +883,46 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
           />
         ) : (
           <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
-            <aside className="orion-lab-no-print flex h-full w-[276px] shrink-0 flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-xs">
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
-                  {tr("SOP 目录", "SOP Catalog")}
-                </h2>
-                <span className="rounded-md bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
-                  <AnimatedNumber value={filteredSops.length} />/<AnimatedNumber value={sops.length} />
-                </span>
+            <aside className="orion-lab-no-print flex h-full w-[292px] shrink-0 flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-xs">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <h2 className="truncate text-sm font-bold tracking-tight text-[var(--text-primary)]">
+                    {tr("SOP 目录", "SOP Catalog")}
+                  </h2>
+                  <span className="shrink-0 rounded-md bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
+                    <AnimatedNumber value={filteredSops.length} />/<AnimatedNumber value={sops.length} />
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={sops.length === 0 && !batchMode}
+                  onClick={handleToggleBatchMode}
+                  title={
+                    batchMode
+                      ? tr("退出批量编辑 (Esc)", "Exit batch edit (Esc)")
+                      : tr("进入批量编辑模式", "Enter batch edit mode")
+                  }
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                  style={
+                    batchMode
+                      ? {
+                          borderColor: "var(--accent)",
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)",
+                        }
+                      : {
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "var(--bg-canvas)",
+                          color: "var(--text-secondary)",
+                        }
+                  }
+                >
+                  {batchMode ? <X className="h-3 w-3" /> : <CheckSquare className="h-3 w-3" />}
+                  <span>{batchMode ? tr("完成", "Done") : tr("批量编辑", "Batch Edit")}</span>
+                </button>
               </div>
 
-              <div className="relative mb-3">
+              <div className="relative mb-2.5">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                   type="text"
@@ -664,229 +933,417 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                 />
               </div>
 
-              <div className="flex-1 space-y-3 overflow-y-auto pr-0.5">
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setWetExpanded((v) => !v)}
-                    className="flex w-full items-center gap-1.5 px-1.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    {wetExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    <FlaskConical className="h-3.5 w-3.5 text-sky-400" />
-                    <span>{tr("湿实验 Wet Lab", "Wet Lab")}</span>
-                    <span className="ml-auto text-[11px] tabular-nums opacity-75">
-                      <AnimatedNumber value={wetSops.length} />
-                    </span>
-                  </button>
-
-                  <MotionCollapse open={wetExpanded}>
-                    <div className="mt-1 space-y-2">
-                      {wetGroups.map(({ groupName, items }) => {
-                        const groupKey = `wet:${groupName}`;
-                        const isGroupCollapsed =
-                          Boolean(collapsedGroups[groupKey]) && !searchQuery.trim();
-                        return (
-                          <div key={groupKey} className="pl-1">
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(groupKey)}
-                              className="flex w-full items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                            >
-                              {isGroupCollapsed ? (
-                                <ChevronRight className="h-3 w-3 opacity-70" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3 opacity-70" />
-                              )}
-                              <span className="truncate">{groupName}</span>
-                              <span className="ml-auto tabular-nums opacity-65">
-                                {items.length}
-                              </span>
-                            </button>
-
-                            <MotionCollapse open={!isGroupCollapsed}>
-                              <div className="mt-0.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
-                                {items.map((sop) => {
-                                  const active = !creatingNew && selectedSopId === sop.id;
-                                  const draft = isDraftSop(sop);
-                                  return (
-                                    <button
-                                      key={sop.id}
-                                      type="button"
-                                      title={sop.title}
-                                      onClick={() => {
-                                        setSelectedSopId(sop.id);
-                                        setCreatingNew(false);
-                                        if (rightMode === "edit") setRightMode("preview");
-                                      }}
-                                      className={`flex w-full items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                        active
-                                          ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                      }`}
-                                    >
-                                      <span className="truncate">{sop.title}</span>
-                                      {draft && (
-                                        <span
-                                          title={tr(
-                                            "含待校准/待完善项",
-                                            "Contains items pending calibration / refinement",
-                                          )}
-                                          className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-medium text-amber-500"
-                                        >
-                                          {tr("待校", "Draft")}
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </MotionCollapse>
-                          </div>
-                        );
-                      })}
-                      {wetSops.length === 0 && (
-                        <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-                          {tr("暂无匹配条目", "No matching items")}
-                        </div>
-                      )}
-                    </div>
-                  </MotionCollapse>
-                </div>
-
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setDryExpanded((v) => !v)}
-                    className="flex w-full items-center gap-1.5 px-1.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    {dryExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    <Cpu className="h-3.5 w-3.5 text-violet-400" />
-                    <span>{tr("干实验 Dry Lab", "Dry Lab")}</span>
-                    <span className="ml-auto text-[11px] tabular-nums opacity-75">
-                      <AnimatedNumber value={drySops.length} />
-                    </span>
-                  </button>
-
-                  <MotionCollapse open={dryExpanded}>
-                    <div className="mt-1 space-y-2">
-                      {dryGroups.map(({ groupName, items }) => {
-                        const groupKey = `dry:${groupName}`;
-                        const isGroupCollapsed =
-                          Boolean(collapsedGroups[groupKey]) && !searchQuery.trim();
-                        return (
-                          <div key={groupKey} className="pl-1">
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(groupKey)}
-                              className="flex w-full items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                            >
-                              {isGroupCollapsed ? (
-                                <ChevronRight className="h-3 w-3 opacity-70" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3 opacity-70" />
-                              )}
-                              <span className="truncate">{groupName}</span>
-                              <span className="ml-auto tabular-nums opacity-65">
-                                {items.length}
-                              </span>
-                            </button>
-
-                            <MotionCollapse open={!isGroupCollapsed}>
-                              <div className="mt-0.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
-                                {items.map((sop) => {
-                                  const active = !creatingNew && selectedSopId === sop.id;
-                                  return (
-                                    <button
-                                      key={sop.id}
-                                      type="button"
-                                      title={sop.title}
-                                      onClick={() => {
-                                        setSelectedSopId(sop.id);
-                                        setCreatingNew(false);
-                                        if (rightMode === "edit") setRightMode("preview");
-                                      }}
-                                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                        active
-                                          ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                      }`}
-                                    >
-                                      <span className="truncate">{sop.title}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </MotionCollapse>
-                          </div>
-                        );
-                      })}
-                      {drySops.length === 0 && (
-                        <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-                          {tr("暂无匹配条目", "No matching items")}
-                        </div>
-                      )}
-                    </div>
-                  </MotionCollapse>
-                </div>
-              </div>
-
-              <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewCategory(activeSop?.category ?? "wet");
-                    setCreatingNew(true);
-                    setRightMode("edit");
+              <MotionCollapse open={batchMode}>
+                <div
+                  className="mb-2.5 rounded-xl border px-2.5 py-2"
+                  style={{
+                    borderColor: "var(--accent-border)",
+                    backgroundColor: "var(--accent-soft)",
                   }}
-                  className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/50 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  {tr("新建 SOP", "New SOP")}
-                </button>
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="font-semibold text-[var(--accent)] tabular-nums">
+                      {tr("已选 {n} 项", "{n} selected", { n: selectedBatchIds.size })}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={filteredSops.length === 0}
+                        onClick={handleSelectAllFiltered}
+                        className="rounded-md px-1.5 py-0.5 font-medium text-[var(--accent)] transition-colors hover:bg-[var(--bg-surface)]/70 disabled:opacity-40"
+                      >
+                        {allFilteredSelected
+                          ? tr("取消全选", "Deselect All")
+                          : tr("全选", "Select All")}
+                      </button>
+                      {selectedBatchIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearBatchSelection}
+                          className="rounded-md px-1.5 py-0.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)]/70 hover:text-[var(--text-primary)]"
+                        >
+                          {tr("清空", "Clear")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[10px] text-[var(--text-secondary)]">
+                    {tr(
+                      "点击勾选，Shift+点击可连选 · Esc 退出",
+                      "Click to toggle, Shift+click range · Esc to exit",
+                    )}
+                  </div>
+                </div>
+              </MotionCollapse>
 
-                <div className="grid grid-cols-2 gap-1.5">
+              <div className="flex-1 space-y-3 overflow-y-auto pr-0.5">
+                {(
+                  [
+                    {
+                      cat: "wet" as LabCategory,
+                      label: tr("湿实验 Wet Lab", "Wet Lab"),
+                      icon: FlaskConical,
+                      iconColor: "var(--accent)",
+                      expanded: wetExpanded,
+                      toggleExpanded: () => setWetExpanded((v) => !v),
+                      sopsList: wetSops,
+                      groups: wetGroups,
+                    },
+                    {
+                      cat: "dry" as LabCategory,
+                      label: tr("干实验 Dry Lab", "Dry Lab"),
+                      icon: Cpu,
+                      iconColor: "var(--purple)",
+                      expanded: dryExpanded,
+                      toggleExpanded: () => setDryExpanded((v) => !v),
+                      sopsList: drySops,
+                      groups: dryGroups,
+                    },
+                  ] as const
+                ).map((section) => {
+                  const SectionIcon = section.icon;
+                  const catSelectedCount = section.sopsList.reduce(
+                    (acc, s) => acc + (selectedBatchIds.has(s.id) ? 1 : 0),
+                    0,
+                  );
+                  const catAllSelected =
+                    section.sopsList.length > 0 && catSelectedCount === section.sopsList.length;
+                  const catPartialSelected = catSelectedCount > 0 && !catAllSelected;
+
+                  return (
+                    <div key={section.cat}>
+                      <div className="flex items-center gap-1">
+                        {batchMode && section.sopsList.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleGroupSelection(section.sopsList)}
+                            aria-label={tr(
+                              catAllSelected ? "取消全选{label}" : "全选{label}",
+                              catAllSelected ? "Deselect all {label}" : "Select all {label}",
+                              { label: section.label },
+                            )}
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
+                            style={
+                              catAllSelected || catPartialSelected
+                                ? {
+                                    borderColor: "var(--accent)",
+                                    backgroundColor: "var(--accent)",
+                                    color: "#ffffff",
+                                  }
+                                : {
+                                    borderColor: "var(--border-strong)",
+                                    backgroundColor: "var(--bg-canvas)",
+                                  }
+                            }
+                          >
+                            {catAllSelected ? (
+                              <Check className="h-3 w-3" />
+                            ) : catPartialSelected ? (
+                              <Minus className="h-3 w-3" />
+                            ) : null}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={section.toggleExpanded}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          {section.expanded ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <SectionIcon
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: section.iconColor }}
+                          />
+                          <span className="truncate">{section.label}</span>
+                          <span className="ml-auto text-[11px] tabular-nums opacity-75">
+                            <AnimatedNumber value={section.sopsList.length} />
+                          </span>
+                        </button>
+                      </div>
+
+                      <MotionCollapse open={section.expanded}>
+                        <div className="mt-1 space-y-2">
+                          {section.groups.map(({ groupName, items }) => {
+                            const groupKey = `${section.cat}:${groupName}`;
+                            const isGroupCollapsed =
+                              Boolean(collapsedGroups[groupKey]) && !searchQuery.trim();
+                            const grpSelectedCount = items.reduce(
+                              (acc, s) => acc + (selectedBatchIds.has(s.id) ? 1 : 0),
+                              0,
+                            );
+                            const grpAllSelected =
+                              items.length > 0 && grpSelectedCount === items.length;
+                            const grpPartialSelected = grpSelectedCount > 0 && !grpAllSelected;
+
+                            return (
+                              <div key={groupKey} className="pl-1">
+                                <div className="flex items-center gap-1">
+                                  {batchMode && items.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleGroupSelection(items)}
+                                      aria-label={tr(
+                                        grpAllSelected ? "取消全选分组 {g}" : "全选分组 {g}",
+                                        grpAllSelected ? "Deselect group {g}" : "Select group {g}",
+                                        { g: groupName },
+                                      )}
+                                      className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors"
+                                      style={
+                                        grpAllSelected || grpPartialSelected
+                                          ? {
+                                              borderColor: "var(--accent)",
+                                              backgroundColor: "var(--accent)",
+                                              color: "#ffffff",
+                                            }
+                                          : {
+                                              borderColor: "var(--border-strong)",
+                                              backgroundColor: "var(--bg-canvas)",
+                                            }
+                                      }
+                                    >
+                                      {grpAllSelected ? (
+                                        <Check className="h-2.5 w-2.5" />
+                                      ) : grpPartialSelected ? (
+                                        <Minus className="h-2.5 w-2.5" />
+                                      ) : null}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleGroup(groupKey)}
+                                    className="flex min-w-0 flex-1 items-center gap-1 px-1 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                                  >
+                                    {isGroupCollapsed ? (
+                                      <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
+                                    ) : (
+                                      <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                                    )}
+                                    <span className="truncate">{groupName}</span>
+                                    <span className="ml-auto tabular-nums opacity-65">
+                                      {items.length}
+                                    </span>
+                                  </button>
+                                </div>
+
+                                <MotionCollapse open={!isGroupCollapsed}>
+                                  <div className="mt-0.5 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
+                                    {items.map((sop) => {
+                                      const active = !creatingNew && selectedSopId === sop.id;
+                                      const draft = isDraftSop(sop);
+                                      const checked = selectedBatchIds.has(sop.id);
+
+                                      if (batchMode) {
+                                        return (
+                                          <div
+                                            key={sop.id}
+                                            className={`group flex w-full items-center gap-1 rounded-xl px-1.5 py-1 text-xs transition-colors ${
+                                              checked
+                                                ? "bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                          >
+                                            <button
+                                              type="button"
+                                              title={sop.title}
+                                              onClick={(e) => handleToggleBatchSop(sop.id, e.shiftKey)}
+                                              className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
+                                            >
+                                              <span
+                                                className="flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
+                                                style={
+                                                  checked
+                                                    ? {
+                                                        borderColor: "var(--accent)",
+                                                        backgroundColor: "var(--accent)",
+                                                        color: "#ffffff",
+                                                      }
+                                                    : {
+                                                        borderColor: "var(--border-strong)",
+                                                        backgroundColor: "var(--bg-canvas)",
+                                                      }
+                                                }
+                                              >
+                                                {checked && <Check className="h-3 w-3" />}
+                                              </span>
+                                              <span className="truncate">{sop.title}</span>
+                                              {draft && (
+                                                <span
+                                                  title={tr(
+                                                    "含待校准/待完善项",
+                                                    "Contains items pending calibration / refinement",
+                                                  )}
+                                                  className="shrink-0 rounded bg-[var(--amber-soft)] px-1 py-0.5 text-[9px] font-medium text-[var(--amber)]"
+                                                >
+                                                  {tr("待校", "Draft")}
+                                                </span>
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setSelectedSopId(sop.id);
+                                                setCreatingNew(false);
+                                                setRightMode("preview");
+                                              }}
+                                              title={tr("预览此 SOP", "Preview SOP")}
+                                              aria-label={tr("预览此 SOP", "Preview SOP")}
+                                              className={`shrink-0 rounded-md p-1 transition-opacity ${
+                                                active
+                                                  ? "text-[var(--accent)] opacity-100"
+                                                  : "text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus:opacity-100"
+                                              }`}
+                                            >
+                                              <Eye className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        );
+                                      }
+
+                                      return (
+                                        <button
+                                          key={sop.id}
+                                          type="button"
+                                          title={sop.title}
+                                          onClick={() => {
+                                            setSelectedSopId(sop.id);
+                                            setCreatingNew(false);
+                                            if (rightMode === "edit") setRightMode("preview");
+                                          }}
+                                          className={`flex w-full items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                            active
+                                              ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                          }`}
+                                        >
+                                          <span className="truncate">{sop.title}</span>
+                                          {draft && (
+                                            <span
+                                              title={tr(
+                                                "含待校准/待完善项",
+                                                "Contains items pending calibration / refinement",
+                                              )}
+                                              className="shrink-0 rounded bg-[var(--amber-soft)] px-1 py-0.5 text-[9px] font-medium text-[var(--amber)]"
+                                            >
+                                              {tr("待校", "Draft")}
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </MotionCollapse>
+                              </div>
+                            );
+                          })}
+                          {section.sopsList.length === 0 && (
+                            <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
+                              {tr("暂无匹配条目", "No matching items")}
+                            </div>
+                          )}
+                        </div>
+                      </MotionCollapse>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {batchMode ? (
+                <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      data-ripple=""
+                      disabled={selectedBatchIds.size === 0 || batchBusy}
+                      onClick={() => setBatchEditOpen(true)}
+                      className="inline-flex h-8 items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {batchBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                      )}
+                      <span className="truncate">{tr("批量修改", "Batch Edit")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-ripple=""
+                      disabled={selectedBatchIds.size === 0 || batchBusy}
+                      onClick={() => setBatchDeleteOpen(true)}
+                      className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border px-2 text-xs font-semibold transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                      style={{
+                        borderColor: "var(--danger-border)",
+                        backgroundColor: "var(--danger-soft)",
+                        color: "var(--danger)",
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span className="truncate">{tr("批量删除", "Batch Delete")}</span>
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    disabled={syncingBuiltin}
-                    onClick={() => void handleSyncBuiltinSops()}
-                    title={tr(
-                      "补全内置湿/干实验 SOP 模板（不覆盖个人修改）",
-                      "Import built-in wet/dry lab SOP templates without overwriting edits",
-                    )}
-                    className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                    disabled={batchBusy}
+                    onClick={exitBatchMode}
+                    className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
                   >
-                    {syncingBuiltin ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <BookOpen className="h-3 w-3" />
-                    )}
-                    <span className="truncate">{tr("导入内置库", "Built-in SOPs")}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={importingMd}
-                    onClick={() => mdImportInputRef.current?.click()}
-                    title={tr("导入本地 .md 文件为 SOP", "Import local .md files as SOPs")}
-                    className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
-                  >
-                    {importingMd ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <FileUp className="h-3 w-3" />
-                    )}
-                    <span className="truncate">{tr("导入 MD", "Import MD")}</span>
+                    <X className="h-3.5 w-3.5" />
+                    {tr("退出批量编辑", "Exit Batch Mode")}
                   </button>
                 </div>
-              </div>
+              ) : (
+                <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewCategory(activeSop?.category ?? "wet");
+                      setCreatingNew(true);
+                      setRightMode("edit");
+                    }}
+                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/50 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {tr("新建 SOP", "New SOP")}
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={syncingBuiltin}
+                      onClick={() => void handleSyncBuiltinSops()}
+                      title={tr(
+                        "补全内置湿/干实验 SOP 模板（不覆盖个人修改）",
+                        "Import built-in wet/dry lab SOP templates without overwriting edits",
+                      )}
+                      className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                    >
+                      {syncingBuiltin ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <BookOpen className="h-3 w-3" />
+                      )}
+                      <span className="truncate">{tr("导入内置库", "Built-in SOPs")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={importingMd}
+                      onClick={() => mdImportInputRef.current?.click()}
+                      title={tr("导入本地 .md 文件为 SOP", "Import local .md files as SOPs")}
+                      className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                    >
+                      {importingMd ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <FileUp className="h-3 w-3" />
+                      )}
+                      <span className="truncate">{tr("导入 MD", "Import MD")}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </aside>
 
             <main className="orion-lab-printable flex min-w-0 flex-1 flex-col overflow-y-auto pr-1">
@@ -951,7 +1408,10 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
                   </div>
                 </div>
               ) : (
-                <DocumentStage docKey={activeSop.id} className="space-y-4 pb-6">
+                <DocumentStage
+                  docKey={activeSop.id}
+                  className={`space-y-4 ${batchMode && selectedBatchIds.size > 0 ? "pb-20" : "pb-6"}`}
+                >
                   <header className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4 shadow-xs">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-2.5">
@@ -1257,7 +1717,7 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
 
                   {rightMode === "edit" && (
                     <SopEditorView
-                      key={activeSop.id}
+                      key={`${activeSop.id}:${activeSop.updatedAt}`}
                       initialSop={activeSop}
                       saving={savingSop}
                       onSave={handleSaveSop}
@@ -1282,6 +1742,100 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
           </div>
         )}
       </DocumentStage>
+
+      {/* Floating Batch Action Dock */}
+      <div className="orion-lab-no-print pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
+        <FloatingToolbar
+          open={workspaceTab === "library" && batchMode && selectedBatchIds.size > 0}
+          placement="bottom"
+          className="orion-glass-surface pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl px-3.5 py-2"
+        >
+          <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-medium text-[var(--text-primary)]">
+            {isEn ? (
+              <>
+                <span>Selected</span>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                  <AnimatedNumber value={selectedBatchIds.size} />
+                </span>
+              </>
+            ) : (
+              <>
+                <span>已选</span>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                  <AnimatedNumber value={selectedBatchIds.size} />
+                </span>
+                <span>项</span>
+              </>
+            )}
+          </span>
+          <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            onClick={handleSelectAllFiltered}
+            className="rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {allFilteredSelected
+              ? tr("取消全选", "Deselect All")
+              : tr("全选 ({n})", "Select All ({n})", { n: filteredSops.length })}
+          </button>
+          <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            data-ripple=""
+            disabled={batchBusy}
+            onClick={() => setBatchEditOpen(true)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {batchBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            )}
+            {tr("批量修改", "Batch Edit")}
+          </button>
+          <button
+            type="button"
+            data-ripple=""
+            disabled={batchBusy}
+            onClick={() => setBatchDeleteOpen(true)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors hover:opacity-90 disabled:opacity-50"
+            style={{
+              borderColor: "var(--danger-border)",
+              backgroundColor: "var(--danger-soft)",
+              color: "var(--danger)",
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {tr("批量删除", "Batch Delete")}
+          </button>
+          <button
+            type="button"
+            onClick={exitBatchMode}
+            title={tr("退出批量编辑 (Esc)", "Exit batch edit (Esc)")}
+            aria-label={tr("退出批量编辑 (Esc)", "Exit batch edit (Esc)")}
+            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </FloatingToolbar>
+      </div>
+
+      <SopBatchEditModal
+        open={batchEditOpen}
+        selectedSops={selectedBatchSops}
+        allSops={sops}
+        saving={batchBusy}
+        onApply={handleBatchUpdateApply}
+        onClose={() => setBatchEditOpen(false)}
+      />
+
+      <SopBatchDeleteModal
+        open={batchDeleteOpen}
+        selectedSops={selectedBatchSops}
+        deleting={batchBusy}
+        onConfirm={handleBatchDeleteConfirm}
+        onClose={() => setBatchDeleteOpen(false)}
+      />
 
       <LabCodexModal
         open={codexOpen}

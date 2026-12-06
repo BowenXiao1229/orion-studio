@@ -1,18 +1,30 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
+  Cpu,
   FileText,
+  FlaskConical,
+  FolderTree,
   Loader2,
   Plus,
+  Tag,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import type { LabCategory, LabSop, LabSopInput, LabSopStep } from "../../types/orion";
+import type {
+  LabCategory,
+  LabSop,
+  LabSopBatchUpdatePayload,
+  LabSopInput,
+  LabSopStep,
+} from "../../types/orion";
 import { type AppLocale, useI18n } from "../I18nContext";
 import { MotionCollapse } from "../Motion";
+import { Modal } from "../SharedUi";
 
 interface SopEditorViewProps {
   initialSop: LabSop | null;
@@ -51,7 +63,7 @@ export function formatSopGroupName(name: string, isEn: boolean): string {
   return trimmed;
 }
 
-const WET_GROUP_SUGGESTIONS = [
+export const WET_GROUP_SUGGESTIONS = [
   "组织染色",
   "分子生物学",
   "蛋白与免疫",
@@ -60,7 +72,7 @@ const WET_GROUP_SUGGESTIONS = [
   "导入协议",
 ];
 
-const DRY_GROUP_SUGGESTIONS = [
+export const DRY_GROUP_SUGGESTIONS = [
   "生物信息学",
   "数据科学",
   "计算建模",
@@ -1027,5 +1039,965 @@ export function SopEditorView({
         </div>
       </div>
     </form>
+  );
+}
+
+// ============================================================
+// Batch SOP Delete Confirmation Modal
+// ============================================================
+export interface SopBatchDeleteModalProps {
+  open: boolean;
+  selectedSops: LabSop[];
+  deleting: boolean;
+  onConfirm: () => Promise<void>;
+  onClose: () => void;
+}
+
+export function SopBatchDeleteModal({
+  open,
+  selectedSops,
+  deleting,
+  onConfirm,
+  onClose,
+}: SopBatchDeleteModalProps) {
+  const { isEn, tr } = useI18n();
+  const [localError, setLocalError] = useState<string | null>(null);
+  const count = selectedSops.length;
+  const previewLimit = 8;
+  const previewItems = selectedSops.slice(0, previewLimit);
+  const remainingCount = Math.max(0, count - previewItems.length);
+
+  useEffect(() => {
+    setLocalError(null);
+  }, [open]);
+
+  async function handleConfirm() {
+    if (deleting || count === 0) return;
+    setLocalError(null);
+    try {
+      await onConfirm();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!deleting) onClose();
+      }}
+      closeOnBackdrop={!deleting}
+      size="sm"
+      title={tr("批量删除 SOP", "Batch Delete SOPs")}
+      subtitle={tr(
+        "已选 {n} 份 SOP，删除后不可撤销",
+        "{n} SOPs selected · This action cannot be undone",
+        { n: count },
+      )}
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={onClose}
+            className="orion-btn-secondary h-8 px-3.5 text-xs"
+          >
+            {tr("取消", "Cancel")}
+          </button>
+          <button
+            type="button"
+            disabled={deleting || count === 0}
+            onClick={() => void handleConfirm()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--danger)] px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {deleting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            {tr("确认删除 ({n})", "Delete {n} SOPs", { n: count })}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3.5">
+        {localError && (
+          <div className="rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2 text-xs text-[var(--danger)]">
+            {tr("批量删除 SOP 失败：{err}", "Failed to batch delete SOPs: {err}", {
+              err: localError,
+            })}
+          </div>
+        )}
+        <div className="flex items-start gap-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs leading-relaxed text-[var(--danger)]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            {tr(
+              "确定永久删除这 {n} 份 SOP 吗？关联的实验记录与记账条目会保留，其 SOP 引用将自动解除。",
+              "Permanently delete these {n} SOPs? Linked lab logs and expense records will be kept with their SOP reference cleared.",
+              { n: count },
+            )}
+          </span>
+        </div>
+
+        {previewItems.length > 0 && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+            <div className="mb-2 flex items-center justify-between px-1 text-[11px] font-medium text-[var(--text-muted)]">
+              <span>{tr("待删除 SOP 列表", "SOPs to be deleted")}</span>
+              <span className="tabular-nums">{count}</span>
+            </div>
+            <div className="max-h-56 space-y-1 overflow-y-auto pr-0.5">
+              {previewItems.map((sop) => (
+                <div
+                  key={sop.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={
+                        sop.category === "wet"
+                          ? {
+                              backgroundColor: "var(--accent-soft)",
+                              color: "var(--accent)",
+                            }
+                          : {
+                              backgroundColor: "var(--purple-soft)",
+                              color: "var(--purple)",
+                            }
+                      }
+                    >
+                      {sop.category === "wet" ? tr("湿实验", "Wet") : tr("干实验", "Dry")}
+                    </span>
+                    <span className="truncate font-medium text-[var(--text-primary)]" title={sop.title}>
+                      {sop.title}
+                    </span>
+                  </div>
+                  <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                    {formatSopGroupName(sop.groupName || "", isEn)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {remainingCount > 0 && (
+              <div className="mt-2 px-1 text-[11px] text-[var(--text-muted)]">
+                {tr("...以及另外 {n} 份 SOP", "...and {n} more SOPs", { n: remainingCount })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ============================================================
+// Batch SOP Metadata Edit Modal
+// ============================================================
+type BatchTagMode = "add" | "remove" | "replace";
+
+const BATCH_VERSION_PRESETS = ["v1.0", "v1.1", "v2.0", "v1.0-draft"] as const;
+
+function parseTagTokens(raw: string): string[] {
+  return raw
+    .split(/[,，\n]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+function mergeUniqueTags(existing: string[], draft: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of [...existing, ...parseTagTokens(draft)]) {
+    const clean = t.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+export interface SopBatchEditModalProps {
+  open: boolean;
+  selectedSops: LabSop[];
+  allSops: LabSop[];
+  saving: boolean;
+  onApply: (payload: LabSopBatchUpdatePayload) => Promise<void>;
+  onClose: () => void;
+}
+
+export function SopBatchEditModal({
+  open,
+  selectedSops,
+  allSops,
+  saving,
+  onApply,
+  onClose,
+}: SopBatchEditModalProps) {
+  const { isEn, tr } = useI18n();
+
+  const [editCategory, setEditCategory] = useState(false);
+  const [category, setCategory] = useState<LabCategory>("wet");
+
+  const [editGroupName, setEditGroupName] = useState(false);
+  const [groupName, setGroupName] = useState("");
+
+  const [editTags, setEditTags] = useState(false);
+  const [tagMode, setTagMode] = useState<BatchTagMode>("add");
+  const [tagChips, setTagChips] = useState<string[]>([]);
+  const [tagDraft, setTagDraft] = useState("");
+
+  const [editVersion, setEditVersion] = useState(false);
+  const [version, setVersion] = useState("v1.0");
+
+  const [localError, setLocalError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const defaultCat: LabCategory = selectedSops[0]?.category ?? "wet";
+      setEditCategory(false);
+      setCategory(defaultCat);
+      setEditGroupName(false);
+      setGroupName("");
+      setEditTags(false);
+      setTagMode("add");
+      setTagChips([]);
+      setTagDraft("");
+      setEditVersion(false);
+      setVersion(selectedSops[0]?.version || "v1.0");
+      setLocalError(null);
+    }
+    wasOpenRef.current = open;
+  }, [open, selectedSops]);
+
+  const selectedCounts = useMemo(() => {
+    let wet = 0;
+    let dry = 0;
+    for (const s of selectedSops) {
+      if (s.category === "dry") dry += 1;
+      else wet += 1;
+    }
+    return { total: selectedSops.length, wet, dry };
+  }, [selectedSops]);
+
+  // Existing + built-in domain group suggestions
+  const groupOptions = useMemo(() => {
+    const targetCat: LabCategory | "mixed" = editCategory
+      ? category
+      : selectedCounts.wet > 0 && selectedCounts.dry === 0
+        ? "wet"
+        : selectedCounts.dry > 0 && selectedCounts.wet === 0
+          ? "dry"
+          : "mixed";
+
+    const seeds =
+      targetCat === "wet"
+        ? WET_GROUP_SUGGESTIONS
+        : targetCat === "dry"
+          ? DRY_GROUP_SUGGESTIONS
+          : [...WET_GROUP_SUGGESTIONS, ...DRY_GROUP_SUGGESTIONS];
+
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const g of seeds) {
+      const display = formatSopGroupName(g, isEn);
+      const key = display.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(display);
+      }
+    }
+    for (const sop of allSops) {
+      const raw = sop.groupName?.trim();
+      if (!raw) continue;
+      const display = formatSopGroupName(raw, isEn);
+      const key = display.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(display);
+      }
+    }
+    return out;
+  }, [editCategory, category, selectedCounts.wet, selectedCounts.dry, allSops, isEn]);
+
+  // Tag frequency across selected SOPs (great for 1-click removal)
+  const selectedTagStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sop of selectedSops) {
+      for (const raw of sop.tags) {
+        const tag = raw.trim();
+        if (!tag) continue;
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [selectedSops]);
+
+  // Popular tags across all SOPs (great for 1-click add/replace)
+  const libraryTagSuggestions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sop of allSops) {
+      for (const raw of sop.tags) {
+        const tag = raw.trim();
+        if (!tag) continue;
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([t]) => t)
+      .slice(0, 12);
+  }, [allSops]);
+
+  const effectiveTags = useMemo(
+    () => mergeUniqueTags(tagChips, tagDraft),
+    [tagChips, tagDraft],
+  );
+
+  const versionInvalid = editVersion && version.trim().length === 0;
+  const tagActionEffective =
+    editTags && (tagMode === "replace" || effectiveTags.length > 0);
+  const hasAnyValidChange =
+    editCategory || editGroupName || tagActionEffective || (editVersion && !versionInvalid);
+  const canSubmit = !saving && selectedSops.length > 0 && hasAnyValidChange && !versionInvalid;
+
+  const summaryParts = useMemo(() => {
+    const parts: string[] = [];
+    if (editCategory) {
+      parts.push(
+        tr("分类 → {cat}", "Category → {cat}", {
+          cat: category === "wet" ? tr("湿实验", "Wet Lab") : tr("干实验", "Dry Lab"),
+        }),
+      );
+    }
+    if (editGroupName) {
+      const displayGroup = groupName.trim()
+        ? formatSopGroupName(groupName.trim(), isEn)
+        : tr("未分组", "Ungrouped");
+      parts.push(tr("子分组 → {g}", "Group → {g}", { g: displayGroup }));
+    }
+    if (tagActionEffective) {
+      if (tagMode === "add") {
+        parts.push(
+          tr("追加标签 {tags}", "Add tags {tags}", {
+            tags: effectiveTags.map((t) => `#${t}`).join(" "),
+          }),
+        );
+      } else if (tagMode === "remove") {
+        parts.push(
+          tr("移除标签 {tags}", "Remove tags {tags}", {
+            tags: effectiveTags.map((t) => `#${t}`).join(" "),
+          }),
+        );
+      } else {
+        parts.push(
+          effectiveTags.length > 0
+            ? tr("替换标签 → {tags}", "Replace tags → {tags}", {
+                tags: effectiveTags.map((t) => `#${t}`).join(" "),
+              })
+            : tr("清空全部标签", "Clear all tags"),
+        );
+      }
+    }
+    if (editVersion && !versionInvalid) {
+      parts.push(tr("版本 → {v}", "Version → {v}", { v: version.trim() }));
+    }
+    return parts;
+  }, [
+    editCategory,
+    category,
+    editGroupName,
+    groupName,
+    tagActionEffective,
+    tagMode,
+    effectiveTags,
+    editVersion,
+    version,
+    versionInvalid,
+    isEn,
+    tr,
+  ]);
+
+  function commitTagDraft() {
+    const tokens = parseTagTokens(tagDraft);
+    if (tokens.length === 0) return;
+    setTagChips((prev) => {
+      const next = [...prev];
+      for (const tok of tokens) {
+        if (!next.includes(tok)) next.push(tok);
+      }
+      return next;
+    });
+    setTagDraft("");
+  }
+
+  function toggleTagChip(tag: string) {
+    setTagChips((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+    );
+  }
+
+  async function handleSubmit() {
+    if (!canSubmit) return;
+    setLocalError(null);
+    const payload: LabSopBatchUpdatePayload = {
+      ids: selectedSops.map((s) => s.id),
+    };
+    if (editCategory) {
+      payload.category = category;
+    }
+    if (editGroupName) {
+      payload.groupName = groupName.trim();
+    }
+    if (editVersion) {
+      payload.version = version.trim();
+    }
+    if (tagActionEffective) {
+      if (tagMode === "replace") {
+        payload.replaceTags = effectiveTags;
+      } else if (tagMode === "add") {
+        payload.addTags = effectiveTags;
+      } else {
+        payload.removeTags = effectiveTags;
+      }
+    }
+
+    try {
+      await onApply(payload);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      closeOnBackdrop={!saving}
+      size="md"
+      title={tr("批量修改 SOP 属性", "Batch Edit SOP Metadata")}
+      subtitle={tr(
+        "勾选需要统一更新的字段；未勾选的字段保持各 SOP 原有内容不变",
+        "Check fields to update across selected SOPs. Unchecked fields stay unchanged.",
+      )}
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="orion-btn-secondary h-8 px-3.5 text-xs"
+          >
+            {tr("取消", "Cancel")}
+          </button>
+          <button
+            type="button"
+            disabled={!canSubmit}
+            onClick={() => void handleSubmit()}
+            className="orion-btn-primary h-8 px-4 text-xs"
+          >
+            {saving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
+            {tr("应用到 {n} 份 SOP", "Apply to {n} SOPs", { n: selectedCounts.total })}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3.5">
+        {localError && (
+          <div className="rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2 text-xs text-[var(--danger)]">
+            {localError}
+          </div>
+        )}
+
+        {/* Selected SOPs overview */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[var(--text-primary)]">
+              {tr("已选 {n} 份 SOP", "{n} SOPs selected", { n: selectedCounts.total })}
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              {tr("湿实验 {wet} · 干实验 {dry}", "{wet} Wet · {dry} Dry", {
+                wet: selectedCounts.wet,
+                dry: selectedCounts.dry,
+              })}
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {selectedSops.slice(0, 4).map((sop) => (
+              <span
+                key={sop.id}
+                title={sop.title}
+                className="max-w-[180px] truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+              >
+                {sop.title}
+              </span>
+            ))}
+            {selectedSops.length > 4 && (
+              <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                +{selectedSops.length - 4}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 1. Category */}
+        <div
+          className="rounded-xl border p-3.5 transition-colors"
+          style={
+            editCategory
+              ? {
+                  borderColor: "var(--accent-border)",
+                  backgroundColor: "var(--bg-surface)",
+                }
+              : {
+                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--bg-canvas)",
+                }
+          }
+        >
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={editCategory}
+              onChange={(e) => setEditCategory(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--accent)]"
+            />
+            <FlaskConical className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>{tr("修改实验分类", "Change Category")}</span>
+          </label>
+          {editCategory && (
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: "wet" as LabCategory, label: tr("湿实验 Wet Lab", "Wet Lab"), icon: FlaskConical },
+                  { id: "dry" as LabCategory, label: tr("干实验 Dry Lab", "Dry Lab"), icon: Cpu },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const active = category === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCategory(opt.id)}
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors"
+                    style={
+                      active
+                        ? {
+                            borderColor: "var(--accent)",
+                            backgroundColor: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }
+                        : {
+                            borderColor: "var(--border-subtle)",
+                            backgroundColor: "var(--bg-canvas)",
+                            color: "var(--text-secondary)",
+                          }
+                    }
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 2. Group / Domain */}
+        <div
+          className="rounded-xl border p-3.5 transition-colors"
+          style={
+            editGroupName
+              ? {
+                  borderColor: "var(--accent-border)",
+                  backgroundColor: "var(--bg-surface)",
+                }
+              : {
+                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--bg-canvas)",
+                }
+          }
+        >
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={editGroupName}
+              onChange={(e) => setEditGroupName(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--accent)]"
+            />
+            <FolderTree className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>{tr("修改子分组 / 领域", "Change Group / Domain")}</span>
+          </label>
+          {editGroupName && (
+            <div className="mt-2.5 space-y-2">
+              <div className="relative">
+                <input
+                  list="orion-lab-batch-group-suggestions"
+                  value={groupName}
+                  onChange={(e) => setGroupName(e.target.value)}
+                  placeholder={tr(
+                    "输入新分组名称（留空设为未分组）",
+                    "Enter group name (leave blank for Ungrouped)",
+                  )}
+                  className="orion-input h-9 w-full pr-8 pl-3 text-xs"
+                />
+                {groupName && (
+                  <button
+                    type="button"
+                    onClick={() => setGroupName("")}
+                    aria-label={tr("清空分组", "Clear group")}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <datalist id="orion-lab-batch-group-suggestions">
+                  {groupOptions.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
+              </div>
+              {groupOptions.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {groupOptions.slice(0, 10).map((g) => {
+                    const active = groupName.trim() === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setGroupName(g)}
+                        className="rounded-md border px-2 py-0.5 text-[11px] transition-colors"
+                        style={
+                          active
+                            ? {
+                                borderColor: "var(--accent)",
+                                backgroundColor: "var(--accent-soft)",
+                                color: "var(--accent)",
+                              }
+                            : {
+                                borderColor: "var(--border-subtle)",
+                                backgroundColor: "var(--bg-canvas)",
+                                color: "var(--text-secondary)",
+                              }
+                        }
+                      >
+                        {g}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {!groupName.trim() && (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {tr(
+                    "留空将把所选 SOP 移至「未分组」。",
+                    'Leaving blank moves selected SOPs to "Ungrouped".',
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Tags */}
+        <div
+          className="rounded-xl border p-3.5 transition-colors"
+          style={
+            editTags
+              ? {
+                  borderColor: "var(--accent-border)",
+                  backgroundColor: "var(--bg-surface)",
+                }
+              : {
+                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--bg-canvas)",
+                }
+          }
+        >
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={editTags}
+              onChange={(e) => setEditTags(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--accent)]"
+            />
+            <Tag className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>{tr("批量编辑标签", "Edit Tags")}</span>
+          </label>
+          {editTags && (
+            <div className="mt-2.5 space-y-2.5">
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "add" as BatchTagMode, label: tr("追加标签", "Add Tags") },
+                    { id: "remove" as BatchTagMode, label: tr("移除标签", "Remove Tags") },
+                    { id: "replace" as BatchTagMode, label: tr("替换全部", "Replace All") },
+                  ] as const
+                ).map((m) => {
+                  const active = tagMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setTagMode(m.id);
+                        setTagChips([]);
+                        setTagDraft("");
+                      }}
+                      className="h-8 rounded-lg border text-xs font-medium transition-colors"
+                      style={
+                        active
+                          ? {
+                              borderColor: "var(--accent)",
+                              backgroundColor: "var(--accent-soft)",
+                              color: "var(--accent)",
+                            }
+                          : {
+                              borderColor: "var(--border-subtle)",
+                              backgroundColor: "var(--bg-canvas)",
+                              color: "var(--text-secondary)",
+                            }
+                      }
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2">
+                {tagChips.map((t) => (
+                  <span
+                    key={t}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium"
+                    style={
+                      tagMode === "remove"
+                        ? {
+                            backgroundColor: "var(--danger-soft)",
+                            color: "var(--danger)",
+                          }
+                        : {
+                            backgroundColor: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }
+                    }
+                  >
+                    #{t}
+                    <button
+                      type="button"
+                      aria-label={tr("移除标签 {tag}", "Remove tag {tag}", { tag: t })}
+                      onClick={() => toggleTagChip(t)}
+                      className="hover:opacity-75"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+                <input
+                  value={tagDraft}
+                  onChange={(e) => setTagDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "," || e.key === "，") {
+                      e.preventDefault();
+                      commitTagDraft();
+                    }
+                  }}
+                  onBlur={commitTagDraft}
+                  placeholder={
+                    tagMode === "remove"
+                      ? tr("输入要移除的标签并回车，或点选下方已有标签...", "Type tags to remove or click below...")
+                      : tr("输入标签回车添加（支持逗号分隔）...", "Type tags and press Enter (comma-separated)...")
+                  }
+                  className="h-6 min-w-[160px] flex-1 bg-transparent px-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                />
+              </div>
+
+              {tagMode === "remove" ? (
+                selectedTagStats.length > 0 ? (
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {tr("点击选择要从所选 SOP 移除的现有标签：", "Click existing tags on selected SOPs to remove:")}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedTagStats.map(([tag, freq]) => {
+                        const picked = tagChips.includes(tag);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => toggleTagChip(tag)}
+                            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors"
+                            style={
+                              picked
+                                ? {
+                                    borderColor: "var(--danger-border)",
+                                    backgroundColor: "var(--danger-soft)",
+                                    color: "var(--danger)",
+                                  }
+                                : {
+                                    borderColor: "var(--border-subtle)",
+                                    backgroundColor: "var(--bg-canvas)",
+                                    color: "var(--text-secondary)",
+                                  }
+                            }
+                          >
+                            <span>#{tag}</span>
+                            <span className="tabular-nums opacity-75">({freq})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {tr("所选 SOP 当前均未设置标签。", "None of the selected SOPs currently have tags.")}
+                  </p>
+                )
+              ) : (
+                <>
+                  {libraryTagSuggestions.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {tr("快速选用已有标签：", "Quick-pick existing tags:")}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {libraryTagSuggestions.map((tag) => {
+                          const picked = tagChips.includes(tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => toggleTagChip(tag)}
+                              className="rounded-md border px-2 py-0.5 text-[11px] transition-colors"
+                              style={
+                                picked
+                                  ? {
+                                      borderColor: "var(--accent)",
+                                      backgroundColor: "var(--accent-soft)",
+                                      color: "var(--accent)",
+                                    }
+                                  : {
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-canvas)",
+                                      color: "var(--text-secondary)",
+                                    }
+                              }
+                            >
+                              #{tag}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {tagMode === "replace" && effectiveTags.length === 0 && (
+                    <p className="text-[11px] text-[var(--amber)]">
+                      {tr(
+                        "当前标签为空：应用后将清空所选 SOP 的全部现有标签。",
+                        "Empty tag list: applying will clear all tags on selected SOPs.",
+                      )}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 4. Version */}
+        <div
+          className="rounded-xl border p-3.5 transition-colors"
+          style={
+            editVersion
+              ? {
+                  borderColor: "var(--accent-border)",
+                  backgroundColor: "var(--bg-surface)",
+                }
+              : {
+                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--bg-canvas)",
+                }
+          }
+        >
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={editVersion}
+              onChange={(e) => setEditVersion(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--accent)]"
+            />
+            <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>{tr("修改版本号", "Change Version")}</span>
+          </label>
+          {editVersion && (
+            <div className="mt-2.5 space-y-2">
+              <input
+                value={version}
+                onChange={(e) => setVersion(e.target.value)}
+                placeholder="v1.0"
+                className="orion-input h-9 w-full px-3 font-mono text-xs"
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {BATCH_VERSION_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setVersion(preset)}
+                    className="rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors"
+                    style={
+                      version.trim() === preset
+                        ? {
+                            borderColor: "var(--accent)",
+                            backgroundColor: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }
+                        : {
+                            borderColor: "var(--border-subtle)",
+                            backgroundColor: "var(--bg-canvas)",
+                            color: "var(--text-secondary)",
+                          }
+                    }
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              {versionInvalid && (
+                <p className="text-[11px] text-[var(--danger)]">
+                  {tr("版本号不能为空", "Version cannot be empty")}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Live change summary */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs">
+          {summaryParts.length > 0 ? (
+            <div className="space-y-1">
+              <div className="font-medium text-[var(--text-primary)]">
+                {tr("将应用以下更改：", "Changes to apply:")}
+              </div>
+              <div className="leading-relaxed text-[var(--text-secondary)]">
+                {summaryParts.join(" · ")}
+              </div>
+            </div>
+          ) : (
+            <span className="text-[var(--text-muted)]">
+              {tr("请至少勾选并配置一项要批量修改的属性。", "Enable and configure at least one field above.")}
+            </span>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
