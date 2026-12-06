@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { LabDailyNote, LabMentionRef } from "../types/orion";
+import type {
+  LabDailyNote,
+  LabMentionRef,
+  LabSopBatchDeleteResult,
+  LabSopBatchUpdatePayload,
+  LabSopBatchUpdateResult,
+} from "../types/orion";
 import { isTauriRuntime } from "./tauri";
 
 // ============================================================
@@ -117,6 +123,20 @@ function normalizeNote(note: LabDailyNoteWithImages): LabDailyNoteWithImages {
     mentions: Array.isArray(note.mentions) ? note.mentions : [],
     images: Array.isArray(note.images) ? note.images : [],
   };
+}
+
+// ============================================================
+// Lab SOP Batch Operations
+// ============================================================
+
+export function labSopBatchDelete(ids: string[]): Promise<LabSopBatchDeleteResult> {
+  return invokeLab<LabSopBatchDeleteResult>("lab_sop_batch_delete", { ids });
+}
+
+export function labSopBatchUpdate(
+  payload: LabSopBatchUpdatePayload,
+): Promise<LabSopBatchUpdateResult> {
+  return invokeLab<LabSopBatchUpdateResult>("lab_sop_batch_update", { payload });
 }
 
 // ============================================================

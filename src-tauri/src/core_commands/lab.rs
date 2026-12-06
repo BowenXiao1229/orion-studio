@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
@@ -286,6 +287,233 @@ pub fn lab_sop_delete_inner(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM lab_sops WHERE id = ?1", params![id])?;
     record_sync_tombstone_if_exists(conn, "lab_sops", id);
     Ok(())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LabSopBatchDeleteResult {
+    pub deleted_count: usize,
+    pub deleted_ids: Vec<String>,
+    pub not_found_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabSopBatchUpdatePayload {
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub replace_tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub add_tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub remove_tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabSopBatchUpdateResult {
+    pub updated_count: usize,
+    pub updated_ids: Vec<String>,
+    pub not_found_ids: Vec<String>,
+    pub updated_sops: Vec<LabSop>,
+}
+
+fn deduplicate_trimmed_strings(items: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = HashSet::with_capacity(items.len());
+    for raw in items {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn lab_sop_batch_delete_inner(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<LabSopBatchDeleteResult> {
+    let clean_ids = deduplicate_trimmed_strings(ids);
+    if clean_ids.is_empty() {
+        return Ok(LabSopBatchDeleteResult::default());
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    let mut deleted_ids = Vec::with_capacity(clean_ids.len());
+    let mut not_found_ids = Vec::new();
+
+    for id in clean_ids {
+        let affected = tx.execute("DELETE FROM lab_sops WHERE id = ?1", params![&id])?;
+        if affected > 0 {
+            record_sync_tombstone_if_exists(&tx, "lab_sops", &id);
+            deleted_ids.push(id);
+        } else {
+            not_found_ids.push(id);
+        }
+    }
+
+    tx.commit()?;
+
+    Ok(LabSopBatchDeleteResult {
+        deleted_count: deleted_ids.len(),
+        deleted_ids,
+        not_found_ids,
+    })
+}
+
+pub fn lab_sop_batch_update_inner(
+    conn: &Connection,
+    payload: LabSopBatchUpdatePayload,
+) -> Result<LabSopBatchUpdateResult> {
+    let next_category: Option<&'static str> = match payload.category.as_deref() {
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "wet" => Some("wet"),
+            "dry" => Some("dry"),
+            other => {
+                return Err(anyhow!(
+                    "Invalid SOP category '{other}': expected 'wet' or 'dry'"
+                ));
+            }
+        },
+        None => None,
+    };
+
+    let next_group_name: Option<String> = payload.group_name.map(|g| g.trim().to_string());
+
+    let next_version: Option<String> = match payload.version {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(anyhow!("SOP version cannot be empty"));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    let replace_tags: Option<Vec<String>> = payload
+        .replace_tags
+        .as_deref()
+        .map(deduplicate_trimmed_strings);
+    let add_tags: Vec<String> = payload
+        .add_tags
+        .as_deref()
+        .map(deduplicate_trimmed_strings)
+        .unwrap_or_default();
+    let remove_tags: Vec<String> = payload
+        .remove_tags
+        .as_deref()
+        .map(deduplicate_trimmed_strings)
+        .unwrap_or_default();
+
+    if replace_tags.is_some() && (!add_tags.is_empty() || !remove_tags.is_empty()) {
+        return Err(anyhow!(
+            "Cannot combine replaceTags with addTags or removeTags in the same batch update"
+        ));
+    }
+
+    let clean_ids = deduplicate_trimmed_strings(&payload.ids);
+    let has_any_change = next_category.is_some()
+        || next_group_name.is_some()
+        || next_version.is_some()
+        || replace_tags.is_some()
+        || !add_tags.is_empty()
+        || !remove_tags.is_empty();
+
+    if clean_ids.is_empty() || !has_any_change {
+        return Ok(LabSopBatchUpdateResult::default());
+    }
+
+    let remove_set: HashSet<&str> = remove_tags.iter().map(String::as_str).collect();
+    let now = db::now_iso();
+    let tx = conn.unchecked_transaction()?;
+
+    let mut updated_ids = Vec::with_capacity(clean_ids.len());
+    let mut not_found_ids = Vec::new();
+    let mut updated_sops = Vec::with_capacity(clean_ids.len());
+
+    for id in clean_ids {
+        let existing: Option<LabSop> = tx
+            .query_row(
+                "SELECT id, category, group_name, title, tags_json, summary, objective, principle,
+                        sample_types, reagents_or_env, steps_json, version, created_at, updated_at
+                 FROM lab_sops WHERE id = ?1",
+                params![&id],
+                map_sop_row,
+            )
+            .optional()?;
+
+        let Some(existing) = existing else {
+            not_found_ids.push(id);
+            continue;
+        };
+
+        let final_category = next_category.unwrap_or(existing.category.as_str());
+        let final_group_name = next_group_name
+            .as_deref()
+            .unwrap_or(existing.group_name.as_str());
+        let final_version = next_version.as_deref().unwrap_or(existing.version.as_str());
+
+        let final_tags: Vec<String> = if let Some(ref replacement) = replace_tags {
+            replacement.clone()
+        } else if !add_tags.is_empty() || !remove_set.is_empty() {
+            let mut merged: Vec<String> = Vec::with_capacity(existing.tags.len() + add_tags.len());
+            let mut seen: HashSet<String> =
+                HashSet::with_capacity(existing.tags.len() + add_tags.len());
+            for tag in &existing.tags {
+                let trimmed = tag.trim();
+                if !trimmed.is_empty()
+                    && !remove_set.contains(trimmed)
+                    && seen.insert(trimmed.to_string())
+                {
+                    merged.push(trimmed.to_string());
+                }
+            }
+            for tag in &add_tags {
+                if seen.insert(tag.clone()) {
+                    merged.push(tag.clone());
+                }
+            }
+            merged
+        } else {
+            existing.tags.clone()
+        };
+
+        let tags_json = serde_json::to_string(&final_tags)?;
+        tx.execute(
+            "UPDATE lab_sops
+             SET category = ?1, group_name = ?2, tags_json = ?3, version = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![
+                final_category,
+                final_group_name,
+                tags_json,
+                final_version,
+                &now,
+                &id
+            ],
+        )?;
+
+        let updated = lab_sop_get_by_id(&tx, &id)?;
+        updated_ids.push(id);
+        updated_sops.push(updated);
+    }
+
+    tx.commit()?;
+
+    Ok(LabSopBatchUpdateResult {
+        updated_count: updated_ids.len(),
+        updated_ids,
+        not_found_ids,
+        updated_sops,
+    })
 }
 
 pub fn lab_sop_sync_builtin_inner(conn: &Connection) -> Result<LabSopSeedReport> {
@@ -839,6 +1067,24 @@ pub fn lab_sop_delete(state: State<'_, AppState>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub fn lab_sop_batch_delete(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<LabSopBatchDeleteResult, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    lab_sop_batch_delete_inner(&conn, &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn lab_sop_batch_update(
+    state: State<'_, AppState>,
+    payload: LabSopBatchUpdatePayload,
+) -> Result<LabSopBatchUpdateResult, String> {
+    let conn = state.lock_db().map_err(|e| e.to_string())?;
+    lab_sop_batch_update_inner(&conn, payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn lab_sop_sync_builtin(state: State<'_, AppState>) -> Result<LabSopSeedReport, String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
     lab_sop_sync_builtin_inner(&conn).map_err(|e| e.to_string())
@@ -1141,5 +1387,346 @@ mod tests {
         assert_eq!(tomb_count, 1);
 
         let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    fn seed_test_sop(
+        conn: &Connection,
+        id: &str,
+        category: &str,
+        group_name: &str,
+        title: &str,
+        tags: &[&str],
+        version: &str,
+    ) -> LabSop {
+        lab_sop_upsert_inner(
+            conn,
+            LabSopInput {
+                id: Some(id.to_string()),
+                category: category.to_string(),
+                group_name: group_name.to_string(),
+                title: title.to_string(),
+                tags: Some(tags.iter().map(|t| (*t).to_string()).collect()),
+                summary: Some(format!("Summary for {title}")),
+                version: Some(version.to_string()),
+                steps: vec![LabSopStep {
+                    step: 1,
+                    title: "Prepare".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_lab_sop_batch_delete_tombstones_fk_and_edges() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let s1 = seed_test_sop(&conn, "sop-b1", "wet", "分子生物学", "PCR A", &["qPCR"], "v1.0");
+        let s2 = seed_test_sop(&conn, "sop-b2", "wet", "蛋白与免疫", "WB B", &["WB"], "v1.0");
+        let s3 = seed_test_sop(&conn, "sop-b3", "dry", "生物信息学", "RNA-seq C", &["RNA"], "v1.0");
+
+        // Link a lab log to s1 to verify ON DELETE SET NULL works cleanly during batch delete
+        let linked_log = lab_log_upsert_inner(
+            &conn,
+            LabLogInput {
+                sop_id: Some(s1.id.clone()),
+                title: "Linked PCR Run".into(),
+                date: "2026-12-05".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(linked_log.sop_id.as_deref(), Some(s1.id.as_str()));
+
+        // Empty selection is a clean no-op
+        let empty_res = lab_sop_batch_delete_inner(&conn, &[]).unwrap();
+        assert_eq!(empty_res.deleted_count, 0);
+        assert!(empty_res.deleted_ids.is_empty());
+        assert!(empty_res.not_found_ids.is_empty());
+
+        // Whitespace-only IDs also no-op
+        let blank_res = lab_sop_batch_delete_inner(&conn, &["  ".into(), "".into()]).unwrap();
+        assert_eq!(blank_res.deleted_count, 0);
+
+        // Batch delete with duplicates + non-existent ID
+        let res = lab_sop_batch_delete_inner(
+            &conn,
+            &[
+                s1.id.clone(),
+                format!(" {} ", s1.id),
+                "non-existent-sop".into(),
+                s2.id.clone(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(res.deleted_count, 2);
+        assert_eq!(res.deleted_ids, vec![s1.id.clone(), s2.id.clone()]);
+        assert_eq!(res.not_found_ids, vec!["non-existent-sop".to_string()]);
+
+        // Remaining SOP untouched
+        assert!(lab_sop_get_by_id(&conn, &s1.id).is_err());
+        assert!(lab_sop_get_by_id(&conn, &s2.id).is_err());
+        assert_eq!(lab_sop_get_by_id(&conn, &s3.id).unwrap().title, "RNA-seq C");
+
+        // Sync tombstones recorded ONLY for actually deleted SOPs
+        let tomb_s1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'lab_sops' AND record_id = ?1",
+                params![s1.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tomb_s2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'lab_sops' AND record_id = ?1",
+                params![s2.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tomb_missing: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'lab_sops' AND record_id = 'non-existent-sop'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tomb_s1, 1);
+        assert_eq!(tomb_s2, 1);
+        assert_eq!(tomb_missing, 0);
+
+        // Linked log preserved with sop_id cleanly nulled
+        let reloaded_log = lab_log_get_by_id(&conn, &linked_log.id).unwrap();
+        assert_eq!(reloaded_log.sop_id, None);
+    }
+
+    #[test]
+    fn test_lab_sop_batch_update_metadata_tags_and_edges() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let s1 = seed_test_sop(
+            &conn,
+            "sop-u1",
+            "wet",
+            "分子生物学",
+            "Extraction 1",
+            &["DNA", "待校准"],
+            "v1.0-draft",
+        );
+        let s2 = seed_test_sop(
+            &conn,
+            "sop-u2",
+            "wet",
+            "组织染色",
+            "Staining 2",
+            &["IHC", "待校准"],
+            "v1.0-draft",
+        );
+        let s3 = seed_test_sop(
+            &conn,
+            "sop-u3",
+            "dry",
+            "生物信息学",
+            "Untouched 3",
+            &["RNA"],
+            "v1.0",
+        );
+
+        // Empty selection is no-op
+        let empty = lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![],
+                group_name: Some("新分组".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(empty.updated_count, 0);
+
+        // No fields specified is no-op
+        let noop = lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(noop.updated_count, 0);
+
+        // Invalid category rejected
+        assert!(lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone()],
+                category: Some("hybrid".into()),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Empty version rejected
+        assert!(lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone()],
+                version: Some("   ".into()),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Combining replace_tags + add_tags rejected
+        assert!(lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone()],
+                replace_tags: Some(vec!["A".into()]),
+                add_tags: Some(vec!["B".into()]),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Update category, group_name, version, add_tags + remove_tags together + handle missing ID
+        let res = lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone(), s2.id.clone(), "missing-id".into(), s1.id.clone()],
+                category: Some("dry".into()),
+                group_name: Some(" 数据科学 ".into()),
+                version: Some(" v2.0 ".into()),
+                add_tags: Some(vec!["已验证".into(), "DNA".into(), "已验证".into()]),
+                remove_tags: Some(vec!["待校准".into()]),
+                replace_tags: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(res.updated_count, 2);
+        assert_eq!(res.updated_ids, vec![s1.id.clone(), s2.id.clone()]);
+        assert_eq!(res.not_found_ids, vec!["missing-id".to_string()]);
+        assert_eq!(res.updated_sops.len(), 2);
+
+        let u1 = lab_sop_get_by_id(&conn, &s1.id).unwrap();
+        assert_eq!(u1.category, "dry");
+        assert_eq!(u1.group_name, "数据科学");
+        assert_eq!(u1.version, "v2.0");
+        assert_eq!(u1.tags, vec!["DNA", "已验证"]);
+        // Unrelated body fields remain untouched
+        assert_eq!(u1.summary, "Summary for Extraction 1");
+        assert_eq!(u1.steps.len(), 1);
+
+        let u2 = lab_sop_get_by_id(&conn, &s2.id).unwrap();
+        assert_eq!(u2.category, "dry");
+        assert_eq!(u2.group_name, "数据科学");
+        assert_eq!(u2.version, "v2.0");
+        assert_eq!(u2.tags, vec!["IHC", "已验证", "DNA"]);
+
+        // Replace tags (including clearing to empty and setting explicit list)
+        let replaced = lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone(), s2.id.clone()],
+                replace_tags: Some(vec![" 核心流程 ".into(), "标准".into(), "核心流程".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(replaced.updated_count, 2);
+        assert_eq!(
+            lab_sop_get_by_id(&conn, &s1.id).unwrap().tags,
+            vec!["核心流程", "标准"]
+        );
+        assert_eq!(
+            lab_sop_get_by_id(&conn, &s2.id).unwrap().tags,
+            vec!["核心流程", "标准"]
+        );
+
+        // Clearing tags to [] with replace_tags: Some(vec![]) works
+        let cleared = lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone()],
+                replace_tags: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cleared.updated_count, 1);
+        assert!(lab_sop_get_by_id(&conn, &s1.id).unwrap().tags.is_empty());
+
+        // s3 must remain completely untouched
+        let u3 = lab_sop_get_by_id(&conn, &s3.id).unwrap();
+        assert_eq!(u3.category, "dry");
+        assert_eq!(u3.group_name, "生物信息学");
+        assert_eq!(u3.tags, vec!["RNA"]);
+        assert_eq!(u3.version, "v1.0");
+    }
+
+    #[test]
+    fn test_lab_sop_batch_operations_rollback_atomically_on_error() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let s1 = seed_test_sop(&conn, "sop-tx1", "wet", "分子生物学", "Tx 1", &["t1"], "v1.0");
+        let s2 = seed_test_sop(&conn, "sop-tx2", "wet", "分子生物学", "Tx 2", &["t2"], "v1.0");
+
+        // Trigger fails on the second SOP update to verify transaction rolls back the first SOP too
+        conn.execute_batch(
+            "CREATE TRIGGER fail_on_tx2_update
+             BEFORE UPDATE ON lab_sops
+             WHEN OLD.id = 'sop-tx2'
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated update failure');
+             END;",
+        )
+        .unwrap();
+
+        let upd_err = lab_sop_batch_update_inner(
+            &conn,
+            LabSopBatchUpdatePayload {
+                ids: vec![s1.id.clone(), s2.id.clone()],
+                group_name: Some("蛋白与免疫".into()),
+                version: Some("v9.9".into()),
+                ..Default::default()
+            },
+        );
+        assert!(upd_err.is_err());
+
+        // s1 MUST have rolled back to its original state
+        let after_upd_s1 = lab_sop_get_by_id(&conn, &s1.id).unwrap();
+        assert_eq!(after_upd_s1.group_name, "分子生物学");
+        assert_eq!(after_upd_s1.version, "v1.0");
+
+        // Trigger fails on the second SOP delete to verify batch delete rolls back first delete + tombstone
+        conn.execute_batch(
+            "CREATE TRIGGER fail_on_tx2_delete
+             BEFORE DELETE ON lab_sops
+             WHEN OLD.id = 'sop-tx2'
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated delete failure');
+             END;",
+        )
+        .unwrap();
+
+        let del_err = lab_sop_batch_delete_inner(&conn, &[s1.id.clone(), s2.id.clone()]);
+        assert!(del_err.is_err());
+
+        // Both s1 and s2 MUST still exist, and no tombstone for s1 may remain
+        assert!(lab_sop_get_by_id(&conn, &s1.id).is_ok());
+        assert!(lab_sop_get_by_id(&conn, &s2.id).is_ok());
+        let tomb_s1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE table_name = 'lab_sops' AND record_id = ?1",
+                params![s1.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tomb_s1, 0);
     }
 }
