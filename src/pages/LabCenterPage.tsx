@@ -255,6 +255,13 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
   const lastBatchClickedIdRef = useRef<string | null>(null);
 
   const mdImportInputRef = useRef<HTMLInputElement | null>(null);
+  const isEditingSopDraft =
+    workspaceTab === "library" && (creatingNew || rightMode === "edit");
+  const isEditingSopDraftRef = useRef(isEditingSopDraft);
+  isEditingSopDraftRef.current = isEditingSopDraft;
+  const selectedSopIdRef = useRef(selectedSopId);
+  selectedSopIdRef.current = selectedSopId;
+  const pendingSyncReloadRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -263,15 +270,35 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
     }, 3400);
   }, []);
 
+  const loadLogsForSop = useCallback(async (sopId: string | null) => {
+    if (!sopId) {
+      setLogs([]);
+      return;
+    }
+    try {
+      const list = await labLogList({ sopId });
+      setLogs(list);
+    } catch {
+      setLogs([]);
+    }
+  }, []);
+
   const loadSopsAndTimeline = useCallback(
-    async (preferredSopId?: string | null) => {
-      setLoading(true);
-      setErrorBanner(null);
+    async (preferredSopId?: string | null, silent = false) => {
+      pendingSyncReloadRef.current = false;
+      if (!silent) {
+        setLoading(true);
+        setErrorBanner(null);
+      }
       try {
         const [sopData, tlData] = await Promise.all([
           labSopList(),
           timelineList().catch(() => [] as TimelineEvent[]),
         ]);
+        if (silent && isEditingSopDraftRef.current) {
+          pendingSyncReloadRef.current = true;
+          return;
+        }
         setSops(sopData);
         setTimelineEvents(tlData);
         setSelectedSopId((curr) => {
@@ -287,31 +314,45 @@ export function LabCenterPage({ onNavigate, navContext }: PageProps) {
           }
           return sopData[0]?.id ?? null;
         });
+        if (silent) {
+          const curr = selectedSopIdRef.current;
+          if (curr && sopData.some((s) => s.id === curr)) {
+            void loadLogsForSop(curr);
+          }
+        }
       } catch (err) {
-        setErrorBanner(err instanceof Error ? err.message : String(err));
+        if (!silent) {
+          setErrorBanner(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
-    [navContext?.sopId],
+    [navContext?.sopId, loadLogsForSop],
   );
-
-  const loadLogsForSop = useCallback(async (sopId: string | null) => {
-    if (!sopId) {
-      setLogs([]);
-      return;
-    }
-    try {
-      const list = await labLogList({ sopId });
-      setLogs(list);
-    } catch {
-      setLogs([]);
-    }
-  }, []);
 
   useEffect(() => {
     void loadSopsAndTimeline();
   }, [loadSopsAndTimeline]);
+
+  useEffect(() => {
+    const onSyncCompleted = () => {
+      if (isEditingSopDraftRef.current) {
+        pendingSyncReloadRef.current = true;
+        return;
+      }
+      void loadSopsAndTimeline(undefined, true);
+    };
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
+    return () => window.removeEventListener("orion:sync-completed", onSyncCompleted);
+  }, [loadSopsAndTimeline]);
+
+  useEffect(() => {
+    if (!isEditingSopDraft && pendingSyncReloadRef.current) {
+      pendingSyncReloadRef.current = false;
+      void loadSopsAndTimeline(undefined, true);
+    }
+  }, [isEditingSopDraft, loadSopsAndTimeline]);
 
   useEffect(() => {
     if (navContext?.sopId) {
