@@ -80,7 +80,8 @@ pub fn run() {
             core_commands::settings::autostart_get_status,
             core_commands::settings::autostart_set_enabled,
             core_commands::settings::topic_rename_references,
-            // Local Storage Maintenance & Reset (3)
+            // Local Storage Maintenance & Reset (4)
+            local_maintenance::storage_get_usage,
             local_maintenance::storage_scan_unused_cache,
             local_maintenance::storage_clean_unused_cache,
             local_maintenance::storage_reset_all_local_data,

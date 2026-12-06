@@ -1377,6 +1377,38 @@ export interface ExpensePdfExportResult {
 // ============================================================
 // Local Storage Maintenance & Data Reset
 // ============================================================
+export type StorageUsageCategoryKey =
+  | "database"
+  | "lab_media"
+  | "expense_media"
+  | "clip_media"
+  | "avatars"
+  | "oa_pdfs"
+  | "zotero_snapshot"
+  | "backups"
+  | "updates_temp"
+  | "other";
+
+export interface StorageUsageCategory {
+  key: StorageUsageCategoryKey | string;
+  labelZh: string;
+  labelEn: string;
+  bytes: number;
+  fileCount: number;
+  percentage: number;
+  reclaimableBytes: number;
+}
+
+export interface LocalStorageUsageReport {
+  totalBytes: number;
+  totalFiles: number;
+  reclaimableBytes: number;
+  scannedAt: string;
+  dataDir: string;
+  cacheDir: string;
+  categories: StorageUsageCategory[];
+}
+
 export interface CacheCategoryItem {
   id: string;
   labelZh: string;

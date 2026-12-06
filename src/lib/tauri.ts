@@ -61,6 +61,7 @@ import type {
   LabSopInput,
   LabSopSeedReport,
   LocalDataResetResult,
+  LocalStorageUsageReport,
   MeshTermEntry,
   OaPdfDownloadResult,
   OaPdfResolveResult,
@@ -305,6 +306,10 @@ export function settingsGetAll(): Promise<AppSettings> {
 
 export function settingsUpdate(updates: Record<string, string>): Promise<AppSettings> {
   return assertTauri<AppSettings>("settings_update", { updates });
+}
+
+export function storageGetUsage(): Promise<LocalStorageUsageReport> {
+  return assertTauri<LocalStorageUsageReport>("storage_get_usage");
 }
 
 export function storageScanUnusedCache(): Promise<UnusedCacheScanReport> {
@@ -874,6 +879,7 @@ export const orionApi = {
     update: settingsUpdate,
   },
   storage: {
+    getUsage: storageGetUsage,
     scanUnusedCache: storageScanUnusedCache,
     cleanUnusedCache: storageCleanUnusedCache,
     resetAllLocalData: storageResetAllLocalData,
