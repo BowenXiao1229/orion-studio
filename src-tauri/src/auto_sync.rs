@@ -1680,4 +1680,58 @@ mod tests {
         assert!(!flushed);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn fingerprint_detects_research_topic_create_edit_and_delete() {
+        use crate::core_commands::scholars;
+        use crate::core_models::ResearchTopicInput;
+
+        let tmp = TestTempDir::new("fp_research_topics");
+        let data_dir = tmp.path();
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let fp0 = compute_local_sync_fingerprint(&conn, data_dir).unwrap();
+
+        // 1. Create research topic
+        let created = scholars::topic_upsert_inner(
+            &conn,
+            ResearchTopicInput {
+                id: None,
+                name: "Gene Editing".into(),
+                keywords: vec!["CRISPR".into()],
+                description: Some("Line 1".into()),
+                color: Some("#6366f1".into()),
+                active: Some(true),
+            },
+        )
+        .unwrap();
+        let fp1 = compute_local_sync_fingerprint(&conn, data_dir).unwrap();
+        assert_ne!(fp0, fp1, "Creating a research line must change sync fingerprint");
+
+        // 2. Edit research topic (rename + color + pause)
+        scholars::topic_upsert_inner(
+            &conn,
+            ResearchTopicInput {
+                id: Some(created.id.clone()),
+                name: "Prime Editing".into(),
+                keywords: vec!["CRISPR".into(), "PE3".into()],
+                description: Some("Updated".into()),
+                color: Some("#10b981".into()),
+                active: Some(false),
+            },
+        )
+        .unwrap();
+        let fp2 = compute_local_sync_fingerprint(&conn, data_dir).unwrap();
+        assert_ne!(fp1, fp2, "Editing a research line must change sync fingerprint");
+
+        // 3. Delete research topic (records tombstone)
+        scholars::topic_delete_inner(&conn, &created.id).unwrap();
+        let fp3 = compute_local_sync_fingerprint(&conn, data_dir).unwrap();
+        assert_ne!(fp2, fp3, "Deleting a research line must change sync fingerprint");
+        assert_ne!(
+            fp0, fp3,
+            "Tombstone after deleting a research line must keep fingerprint distinct from initial empty state"
+        );
+    }
 }

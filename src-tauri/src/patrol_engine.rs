@@ -467,7 +467,18 @@ fn persist_reconciled_papers(
             // Preserve real abstract_text and enrich pdf_url; only update AI synthesis fields
             let _ = conn.execute(
                 "UPDATE scholar_papers
-                 SET scholar_id = COALESCE(scholar_id, ?1),
+                 SET updated_at = CASE
+                         WHEN (scholar_id IS NULL AND ?1 IS NOT NULL)
+                           OR (topic_id IS NULL AND ?2 IS NOT NULL)
+                           OR (pdf_url = '' AND ?3 != '')
+                           OR LENGTH(abstract_text) < LENGTH(?4)
+                           OR (?5 != '' AND ai_summary != ?5)
+                           OR (?6 != '' AND key_takeaway != ?6)
+                           OR relevance_score < ?7
+                           OR (matched_topics_json = '[]' AND ?8 != '[]')
+                           OR TRIM(updated_at) = ''
+                         THEN ?9 ELSE updated_at END,
+                     scholar_id = COALESCE(scholar_id, ?1),
                      topic_id = COALESCE(topic_id, ?2),
                      pdf_url = CASE WHEN pdf_url = '' AND ?3 != '' THEN ?3 ELSE pdf_url END,
                      abstract_text = CASE WHEN LENGTH(abstract_text) < LENGTH(?4) THEN ?4 ELSE abstract_text END,
@@ -475,7 +486,7 @@ fn persist_reconciled_papers(
                      key_takeaway = CASE WHEN ?6 != '' THEN ?6 ELSE key_takeaway END,
                      relevance_score = MAX(relevance_score, ?7),
                      matched_topics_json = CASE WHEN matched_topics_json = '[]' AND ?8 != '[]' THEN ?8 ELSE matched_topics_json END
-                 WHERE id = ?9",
+                 WHERE id = ?10",
                 params![
                     p.scholar_id.as_deref(),
                     p.topic_id.as_deref(),
@@ -485,6 +496,7 @@ fn persist_reconciled_papers(
                     p.key_takeaway.trim(),
                     p.relevance_score.clamp(0, 100),
                     &topics_json,
+                    now,
                     &eid
                 ],
             );
@@ -496,9 +508,9 @@ fn persist_reconciled_papers(
                        venue, year, published_date, doi, url, pdf_url,
                        abstract_text, ai_summary, key_takeaway, relevance_score,
                        matched_topics_json, source, is_read, is_starred,
-                       imported_to_zotero, created_at
+                       imported_to_zotero, created_at, updated_at
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                               ?13, ?14, ?15, ?16, ?17, ?18, 0, 0, 0, ?19)",
+                               ?13, ?14, ?15, ?16, ?17, ?18, 0, 0, 0, ?19, ?19)",
                     params![
                         Uuid::new_v4().to_string(),
                         p.scholar_id.as_deref(),

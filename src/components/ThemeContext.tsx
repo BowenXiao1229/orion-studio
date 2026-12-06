@@ -117,46 +117,53 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  // Hydrate persisted theme & contrast preferences from SQLite app_settings on boot
+  // Hydrate persisted theme & contrast preferences from SQLite app_settings on boot and after sync
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
-    settingsGetAll()
-      .then((settings) => {
-        if (!active) return;
-        const dbTheme = settings.theme;
-        if (
-          !themeUserChangedRef.current &&
-          (dbTheme === "dark" || dbTheme === "light" || dbTheme === "system")
-        ) {
-          setThemeState(dbTheme);
-          try {
-            window.localStorage.setItem(STORAGE_KEY, dbTheme);
-          } catch {
-            // ignore
+    const hydrateFromDb = (force = false) => {
+      settingsGetAll()
+        .then((settings) => {
+          if (!active) return;
+          const dbTheme = settings.theme;
+          if (
+            (force || !themeUserChangedRef.current) &&
+            (dbTheme === "dark" || dbTheme === "light" || dbTheme === "system")
+          ) {
+            setThemeState(dbTheme);
+            try {
+              window.localStorage.setItem(STORAGE_KEY, dbTheme);
+            } catch {
+              // ignore
+            }
           }
-        }
 
-        const rawContrast = (settings as { contrast?: string }).contrast;
-        if (
-          !contrastUserChangedRef.current &&
-          typeof rawContrast === "string" &&
-          rawContrast.trim().length > 0
-        ) {
-          const dbContrast = normalizeContrastPreference(rawContrast);
-          setContrastState(dbContrast);
-          try {
-            window.localStorage.setItem(CONTRAST_STORAGE_KEY, dbContrast);
-          } catch {
-            // ignore
+          const rawContrast = (settings as { contrast?: string }).contrast;
+          if (
+            (force || !contrastUserChangedRef.current) &&
+            typeof rawContrast === "string" &&
+            rawContrast.trim().length > 0
+          ) {
+            const dbContrast = normalizeContrastPreference(rawContrast);
+            setContrastState(dbContrast);
+            try {
+              window.localStorage.setItem(CONTRAST_STORAGE_KEY, dbContrast);
+            } catch {
+              // ignore
+            }
           }
-        }
-      })
-      .catch(() => {
-        // Non-fatal on startup
-      });
+        })
+        .catch(() => {
+          // Non-fatal on startup/sync
+        });
+    };
+
+    hydrateFromDb(false);
+    const onSyncCompleted = () => hydrateFromDb(true);
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
     return () => {
       active = false;
+      window.removeEventListener("orion:sync-completed", onSyncCompleted);
     };
   }, []);
 

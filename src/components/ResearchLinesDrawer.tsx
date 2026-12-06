@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Compass,
@@ -84,10 +84,20 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
 
   const [deleteTarget, setDeleteTarget] = useState<ResearchTopic | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const selfDispatchingRef = useRef(false);
 
-  const loadAll = useCallback(async () => {
+  const emitLinesUpdated = useCallback(() => {
+    selfDispatchingRef.current = true;
+    try {
+      window.dispatchEvent(new Event("orion:research-lines-updated"));
+    } finally {
+      selfDispatchingRef.current = false;
+    }
+  }, []);
+
+  const loadAll = useCallback(async (silent = false) => {
     if (!isTauriRuntime()) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const [topicRes, ovRes] = await Promise.allSettled([
         topicList(),
@@ -100,13 +110,23 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
         setStats(ovRes.value.researchLineStats ?? []);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (!open) return;
     void loadAll();
+    const onExternalUpdate = () => {
+      if (selfDispatchingRef.current) return;
+      void loadAll(true);
+    };
+    window.addEventListener("orion:research-lines-updated", onExternalUpdate);
+    window.addEventListener("orion:sync-completed", onExternalUpdate);
+    return () => {
+      window.removeEventListener("orion:research-lines-updated", onExternalUpdate);
+      window.removeEventListener("orion:sync-completed", onExternalUpdate);
+    };
   }, [open, loadAll]);
 
   const statByName = useMemo(() => {
@@ -204,7 +224,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
 
       await loadAll();
       setFormOpen(false);
-      window.dispatchEvent(new Event("orion:research-lines-updated"));
+      emitLinesUpdated();
       toast.success(
         cascadedTotal > 0
           ? cascadedExpenses > 0
@@ -242,7 +262,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
         active: true,
       });
       await loadAll();
-      window.dispatchEvent(new Event("orion:research-lines-updated"));
+      emitLinesUpdated();
       toast.success(tr("已收录「{name}」", 'Registered "{name}"', { name }));
     } catch (err) {
       toast.error(getErrorMessage(err), tr("收录失败", "Registration failed"));
@@ -262,7 +282,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
         active: !topic.active,
       });
       await loadAll();
-      window.dispatchEvent(new Event("orion:research-lines-updated"));
+      emitLinesUpdated();
     } catch (err) {
       toast.error(getErrorMessage(err), tr("更新状态失败", "Failed to update status"));
     }
@@ -275,7 +295,7 @@ export function ResearchLinesDrawer({ open, onClose }: ResearchLinesDrawerProps)
       await topicDelete(deleteTarget.id);
       setDeleteTarget(null);
       await loadAll();
-      window.dispatchEvent(new Event("orion:research-lines-updated"));
+      emitLinesUpdated();
       toast.success(tr("已删除研究线", "Research line deleted"));
     } catch (err) {
       toast.error(getErrorMessage(err), tr("删除失败", "Delete failed"));

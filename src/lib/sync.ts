@@ -333,7 +333,7 @@ export async function listenAutoSyncCompleted(
   return listen<AutoSyncCompletedEvent>("sync:auto-completed", (ev) => handler(ev.payload));
 }
 
-function dispatchSyncReloadEvents() {
+export function dispatchSyncReloadEvents() {
   window.dispatchEvent(new Event("orion:settings-updated"));
   window.dispatchEvent(new Event("orion:research-lines-updated"));
   window.dispatchEvent(new Event("orion:sync-completed"));
@@ -383,7 +383,7 @@ export async function runStartupAutoSync(): Promise<FolderSyncResult | WebDavSyn
       const status = await syncWebdavGetStatus();
       if (!status.configured || !status.autoSync) return null;
       const res = await syncWebdavSyncNow("smart_merge");
-      if (res.pulledRecords > 0 || res.deletedLocally > 0) {
+      if (res.pulledRecords > 0 || res.deletedLocally > 0 || res.mediaDownloaded > 0) {
         dispatchSyncReloadEvents();
       }
       return res;
@@ -393,7 +393,7 @@ export async function runStartupAutoSync(): Promise<FolderSyncResult | WebDavSyn
     if (!status.configured || !status.autoSync) return null;
     if (!status.packageInfo.exists || !status.packageInfo.accessible) return null;
     const res = await syncNow("smart_merge");
-    if (res.pulledRecords > 0 || res.deletedLocally > 0) {
+    if (res.pulledRecords > 0 || res.deletedLocally > 0 || res.mediaDownloaded > 0) {
       dispatchSyncReloadEvents();
     }
     return res;

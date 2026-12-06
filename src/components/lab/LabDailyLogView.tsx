@@ -278,8 +278,8 @@ export function LabDailyLogView({
     }
   }, []);
 
-  const loadDateData = useCallback(async (targetDate: string) => {
-    setLoading(true);
+  const loadDateData = useCallback(async (targetDate: string, silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [logsForDay, allRecentLogs, notesForDay, allRecentNotes] = await Promise.all([
         labLogList({ date: targetDate }),
@@ -307,13 +307,15 @@ export function LabDailyLogView({
         return next;
       });
     } catch (err) {
-      showToast(
-        trRef.current("加载当日记录失败：{err}", "Failed to load daily records: {err}", {
-          err: err instanceof Error ? err.message : String(err),
-        }),
-      );
+      if (!silent) {
+        showToast(
+          trRef.current("加载当日记录失败：{err}", "Failed to load daily records: {err}", {
+            err: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [showToast]);
 
@@ -327,6 +329,15 @@ export function LabDailyLogView({
   useEffect(() => {
     void loadDateData(selectedDate);
   }, [selectedDate, loadDateData]);
+
+  useEffect(() => {
+    const onSyncCompleted = () => {
+      void loadTopics();
+      void loadDateData(selectedDate, true);
+    };
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
+    return () => window.removeEventListener("orion:sync-completed", onSyncCompleted);
+  }, [selectedDate, loadTopics, loadDateData]);
 
   useEffect(() => {
     if (initialDate && initialDate !== selectedDate) {

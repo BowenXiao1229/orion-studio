@@ -400,8 +400,8 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
     }, 3200);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setErrorBanner(null);
     try {
       const [sList, pList, tList, rList] = await Promise.all([
@@ -417,7 +417,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -494,13 +494,19 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
         .then(setTopics)
         .catch(() => {});
     };
+    const onSyncCompleted = () => {
+      void loadAll(true);
+      void loadDefaultModel();
+    };
     window.addEventListener("orion:ai-updated", onModelRefresh);
     window.addEventListener("orion:settings-updated", onModelRefresh);
     window.addEventListener("orion:research-lines-updated", onTopicsRefresh);
+    window.addEventListener("orion:sync-completed", onSyncCompleted);
     return () => {
       window.removeEventListener("orion:ai-updated", onModelRefresh);
       window.removeEventListener("orion:settings-updated", onModelRefresh);
       window.removeEventListener("orion:research-lines-updated", onTopicsRefresh);
+      window.removeEventListener("orion:sync-completed", onSyncCompleted);
     };
   }, [loadAll, loadDefaultModel]);
 
