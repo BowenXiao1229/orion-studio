@@ -177,7 +177,7 @@ export function Layout({
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.6.7");
+  const [appVersion, setAppVersion] = useState("1.6.8");
   const isMac = useMemo(() => {
     if (typeof document !== "undefined" && document.documentElement.dataset.platform) {
       return document.documentElement.dataset.platform === "macos";

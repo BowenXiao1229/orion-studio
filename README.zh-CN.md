@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.7-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.7)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.7)
+[![Release](https://img.shields.io/badge/release-v1.6.8-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.8)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.8)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -20,13 +20,12 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.6.7`）**：Orion Studio 以单一统一开源版本发布，完整集成三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示、干净的单版本应用内直接更新，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.6.8`）**：Orion Studio 以单一统一开源版本发布，完整集成高清锐利 Zotero PDF 伴读（支持 **Alt + 鼠标滚轮与 macOS 触控板双指缩放**）、三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示、干净的单版本应用内直接更新，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
-### `v1.6.7` 更新亮点
+### `v1.6.8` 更新亮点
 
-- **彻底修复研究线同步并完成全库 16 表跨端同步审计**：打通「研究线（`research_topics`）」在**本地同步文件夹**与 **WebDAV** 双端的双向同步——新增 `updated_at` 字段与自动回填迁移、忽略大小写确定性去重（合并关键词与简介并重映射 `scholar_papers.topic_id`）、重命名联动刷新全部 5 张引用表时间戳、删除墓碑传播及前端多视图（研究线抽屉、学者页、实验中心、主题与语言）同步后即时无感刷新；同步审计并修复全库边界问题（`scholar_papers` 同时间戳信息融合保护、全新安装初始设置与内置 SOP 采用 `1970-01-01T00:00:00Z` 基准时间戳防止覆盖或复活远端数据、同秒 `patrol_runs` 稳定排序、旧版剪藏图片媒体同步及双端 Schema/SHA-256 校验对齐），且 100% 向下兼容 v1.6.6 同步包。
-- **实验中心新增 SOP 批量编辑与批量删除**：SOP 知识库支持一键进入「批量编辑」模式（`Esc` 退出），提供条目/分组/大类联动多选（含半选状态）、`Shift+点击` 连续范围选择、筛选全选与悬浮毛玻璃操作条；后端提供事务级原子 **批量编辑**（按需勾选修改湿/干实验分类、分组名称、版本号，以及支持高频标签芯片的添加/移除/替换标签）与 **批量删除**（原子删除并写入同步墓碑、自动回退当前选中项）。
-- **设置页新增软件存储占用可视化与 5 秒倒计时重置确认**：在「系统与数据」面板新增 **软件存储占用概览**，单遍去重且不跟随符号链接地扫描 `data_dir` 与 `cache_dir` 下 10 类真实数据（数据库、实验/记账/剪藏媒体、头像、OA PDF、Zotero 快照、备份、更新临时文件与其他），以 10 色堆叠占比条、排序明细及可清理缓存徽章直观展示并在清理/重置后自动刷新；精简「清除所有数据」文案并以强制 **5 秒倒计时（`5 → 0`）** 替代 `DELETE` 手动输入，配进度条及防误触键盘/重开重置保护。
+- **Zotero 伴读器支持 `Alt` + 鼠标滚轮缩放与 macOS 触控板双指缩放**：在 Zotero PDF 阅读器中新增以鼠标指针为锚点的平滑缩放体验，支持 Windows / macOS `Alt` + 鼠标滚轮缩放，并同步适配 macOS 触控板双指捏合缩放（兼容 `Ctrl` + 滚轮与 macOS WKWebView 原生手势事件并去重防重复缩放，同时拦截模糊的 WebView 原生页面放大），与工具栏缩放倍率及「适合宽度」模式保持同步并在缩放后重绘清晰页面。
+- **修复 Zotero 伴读器 PDF 文本渲染模糊问题**：彻底修复内置 PDF.js 阅读器在 `1×` 常规屏及 `1.25×` / `1.5×` / `2×` / `3×` 高分屏 / Retina 屏幕与不同缩放倍率下的字体发虚问题，精确对齐画布物理像素、设备像素比与 CSS 布局尺寸并加入安全显存上限保护，同时保证文字划选、高亮批注、大纲跳转与图表框选截图坐标像素级精准。
 
 ---
 
@@ -94,16 +93,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.6.7)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.7) 下载对应平台安装包：
+前往 [GitHub Releases (v1.6.8)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.8) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion Studio_1.6.7_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion Studio_1.6.8_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion Studio_1.6.7_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion Studio_1.6.8_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

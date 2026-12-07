@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "orion-studio"
-version = "1.6.7"
+version = "1.6.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
