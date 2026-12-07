@@ -251,7 +251,7 @@ export function ZoteroReaderPage({ navContext }: PageProps) {
   useEffect(() => {
     function onMouseMove(e: MouseEvent) {
       if (!draggingRef.current) return;
-      const next = window.innerWidth - e.clientX;
+      const next = Math.round(window.innerWidth - e.clientX);
       setRightWidth(Math.min(540, Math.max(340, next)));
     }
     function onMouseUp() {

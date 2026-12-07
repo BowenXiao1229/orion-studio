@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   GlobalWorkerOptions,
   TextLayer,
@@ -60,7 +60,6 @@ import {
   ActivePill,
   AnimatePresence,
   AnimatedNumber,
-  DocumentStage,
   EASE_OUT_EXPO,
   FloatingToolbar,
   SPRING_SNAPPY,
@@ -112,6 +111,202 @@ const ZOTERO_COLORS = [
   { hex: "#2ea8e5", zh: "蓝色", en: "Blue" },
   { hex: "#a28ae5", zh: "紫色", en: "Purple" },
 ] as const;
+
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 4.0;
+const FIT_WIDTH_MAX_SCALE = 3.0;
+const INITIAL_FIT_MIN_SCALE = 0.75;
+const INITIAL_FIT_MAX_SCALE = 1.65;
+const TOOLBAR_ZOOM_STEP = 0.15;
+const SCROLL_PAD_X = 16; // matches px-4 (divisible by 4 -> exact physical px at 1x/1.25x/1.5x/2x/3x)
+const MAX_CANVAS_PIXELS = 2 ** 25; // 33,554,432 px (matches pdf.js v6 default guard)
+const MAX_CANVAS_DIM = 8192; // safe GPU texture limit across macOS WKWebView & Windows WebView2
+const ZOOM_RENDER_DEBOUNCE_MS = 110;
+const GESTURE_WHEEL_DEDUP_MS = 200;
+const GESTURE_WATCHDOG_MS = 1500;
+
+interface WebKitGestureEvent extends UIEvent {
+  scale: number;
+  rotation: number;
+  clientX?: number;
+  clientY?: number;
+}
+
+interface ZoomAnchor {
+  pageNum: number;
+  normX: number;
+  normY: number;
+  viewX: number;
+  viewY: number;
+}
+
+interface PageRenderMetrics {
+  cssWidth: number;
+  cssHeight: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  outputScaleX: number;
+  outputScaleY: number;
+  roundX: number;
+  roundY: number;
+}
+
+function clampScale(value: number, min = MIN_SCALE, max = MAX_SCALE): number {
+  if (!Number.isFinite(value)) return 1.15;
+  return Math.min(max, Math.max(min, Number(value.toFixed(4))));
+}
+
+/**
+ * Farey-sequence rational approximation matching pdf.js's PDFPageView.
+ * Returns [numerator, denominator] with denominator <= 8 so fractional DPRs
+ * (1.25 -> 5/4, 1.5 -> 3/2, 1.75 -> 7/4) align cleanly to physical device pixels.
+ */
+function approximateFraction(x: number): [number, number] {
+  if (Math.floor(x) === x) {
+    return [x, 1];
+  }
+  const xinv = 1 / x;
+  const limit = 8;
+  if (xinv > limit) {
+    return [1, limit];
+  }
+  if (Math.floor(xinv) === xinv) {
+    return [1, xinv];
+  }
+  const x_ = x > 1 ? xinv : x;
+  let a = 0;
+  let b = 1;
+  let c = 1;
+  let d = 1;
+  while (true) {
+    const p = a + c;
+    const q = b + d;
+    if (q > limit) break;
+    if (x_ <= p / q) {
+      c = p;
+      d = q;
+    } else {
+      a = p;
+      b = q;
+    }
+  }
+  if (x_ - a / b < c / d - x_) {
+    return x_ === x ? [a, b] : [b, a];
+  }
+  return x_ === x ? [c, d] : [d, c];
+}
+
+function floorToDivide(x: number, div: number): number {
+  const floored = Math.floor(x);
+  if (div <= 1) return floored;
+  return floored - (((floored % div) + div) % div);
+}
+
+/**
+ * Compute pixel-grid-aligned CSS and canvas backing-store dimensions.
+ * Guarantees:
+ * - CSS dimensions are snapped to the DPR fraction denominator so css * dpr is an exact
+ *   integer physical pixel count on 1x, 1.25x, 1.5x, 2x, and 3x displays.
+ * - On low-DPI displays (1x and 1.25x), renders at an exact 2x integer multiple of DPR
+ *   (2.0 on 1x, 2.5 on 1.25x) when within canvas memory limits for crisp small-font AA,
+ *   stepping cleanly to 1x DPR before ever falling back to fractional clamping.
+ * - Never exceeds MAX_CANVAS_PIXELS or MAX_CANVAS_DIM to avoid GPU/memory OOM at extreme zoom.
+ * - outputScaleX = canvasWidth / cssWidth and outputScaleY = canvasHeight / cssHeight so
+ *   PDF glyphs, TextLayer, highlights, hit-testing, and cropCanvasRegion align with 0px drift.
+ */
+function computePageRenderMetrics(
+  vpWidth: number,
+  vpHeight: number,
+  rawDpr: number,
+): PageRenderMetrics {
+  const safeW = Math.max(1, Number.isFinite(vpWidth) ? vpWidth : 612);
+  const safeH = Math.max(1, Number.isFinite(vpHeight) ? vpHeight : 792);
+  const dpr = Math.max(1, Number.isFinite(rawDpr) ? rawDpr : 1);
+
+  const [, dprDen] = approximateFraction(dpr);
+  const roundX = Math.max(1, Math.round(dprDen));
+  const roundY = roundX;
+
+  const cssWidth = Math.max(roundX, floorToDivide(Math.floor(safeW + 1e-6), roundX));
+  const cssHeight = Math.max(roundY, floorToDivide(Math.floor(safeH + 1e-6), roundY));
+
+  const maxAreaScale = Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight));
+  const maxDimScale = Math.min(MAX_CANVAS_DIM / cssWidth, MAX_CANVAS_DIM / cssHeight);
+  const maxAllowedScale = Math.min(maxAreaScale, maxDimScale);
+
+  let targetScale = dpr;
+  if (dpr < 1.5 && dpr * 2 <= maxAllowedScale) {
+    targetScale = dpr * 2;
+  } else if (targetScale > maxAllowedScale) {
+    targetScale = maxAllowedScale;
+  }
+
+  const isExactDprMultiple =
+    targetScale <= maxAllowedScale &&
+    Math.abs(targetScale - dpr * Math.round(targetScale / dpr)) < 1e-4;
+
+  let canvasWidth = Math.max(
+    1,
+    Math.min(
+      MAX_CANVAS_DIM,
+      isExactDprMultiple ? Math.round(cssWidth * targetScale) : Math.floor(cssWidth * targetScale),
+    ),
+  );
+  let canvasHeight = Math.max(
+    1,
+    Math.min(
+      MAX_CANVAS_DIM,
+      isExactDprMultiple
+        ? Math.round(cssHeight * targetScale)
+        : Math.floor(cssHeight * targetScale),
+    ),
+  );
+
+  if (canvasWidth * canvasHeight > MAX_CANVAS_PIXELS) {
+    const shrink = Math.sqrt(MAX_CANVAS_PIXELS / (canvasWidth * canvasHeight));
+    canvasWidth = Math.max(1, Math.floor(canvasWidth * shrink));
+    canvasHeight = Math.max(1, Math.floor(canvasHeight * shrink));
+  }
+
+  return {
+    cssWidth,
+    cssHeight,
+    canvasWidth,
+    canvasHeight,
+    outputScaleX: canvasWidth / cssWidth,
+    outputScaleY: canvasHeight / cssHeight,
+    roundX,
+    roundY,
+  };
+}
+
+function useDevicePixelRatio(): number {
+  const [dpr, setDpr] = useState<number>(() =>
+    typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncDpr = () => {
+      const next = Math.max(1, window.devicePixelRatio || 1);
+      setDpr((prev) => (Math.abs(prev - next) > 0.001 ? next : prev));
+    };
+
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(`(resolution: ${dpr}dppx)`)
+        : null;
+
+    mql?.addEventListener("change", syncDpr);
+    window.addEventListener("resize", syncDpr);
+    return () => {
+      mql?.removeEventListener("change", syncDpr);
+      window.removeEventListener("resize", syncDpr);
+    };
+  }, [dpr]);
+
+  return dpr;
+}
 
 interface CssBox {
   pageIndex: number;
@@ -284,14 +479,43 @@ export function PdfReaderPane({
   const prevItemKeyRef = useRef<string | null>(null);
 
   // PDF Document state
+  const dpr = useDevicePixelRatio();
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [scale, setScale] = useState(1.15);
+  const [renderScale, setRenderScale] = useState(1.15);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [basePageWidth, setBasePageWidth] = useState<number>(612);
   const [basePageHeight, setBasePageHeight] = useState<number>(792);
+  const [containerLayout, setContainerLayout] = useState<{
+    clientWidth: number;
+    rectLeft: number;
+  }>({ clientWidth: 0, rectLeft: 0 });
+
+  const scaleRef = useRef(1.15);
+  scaleRef.current = scale;
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+  pdfDocRef.current = pdfDoc;
+  const renderCommitTimerRef = useRef<number | null>(null);
+  const pendingZoomAnchorRef = useRef<ZoomAnchor | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number; inside: boolean }>({
+    x: 0,
+    y: 0,
+    inside: false,
+  });
+  const gestureStateRef = useRef<{
+    active: boolean;
+    startScale: number;
+    lastEndAt: number;
+    watchdogTimer: number | null;
+  }>({
+    active: false,
+    startScale: 1.15,
+    lastEndAt: 0,
+    watchdogTimer: null,
+  });
 
   // Search within PDF
   const [searchOpen, setSearchOpen] = useState(false);
@@ -495,6 +719,11 @@ export function PdfReaderPane({
       pageTextCacheRef.current.clear();
       pageViewportsRef.current.clear();
       pageCanvasesRef.current.clear();
+      pendingZoomAnchorRef.current = null;
+      if (renderCommitTimerRef.current !== null) {
+        window.clearTimeout(renderCommitTimerRef.current);
+        renderCommitTimerRef.current = null;
+      }
       setMatchedPages([]);
       setMatchCursor(0);
       setCurrentPage(1);
@@ -527,10 +756,25 @@ export function PdfReaderPane({
         setNumPages(doc.numPages);
 
         // Auto fit width if container is available
+        pendingZoomAnchorRef.current = null;
+        if (renderCommitTimerRef.current !== null) {
+          window.clearTimeout(renderCommitTimerRef.current);
+          renderCommitTimerRef.current = null;
+        }
         const containerWidth = scrollContainerRef.current?.clientWidth ?? 0;
         if (containerWidth > 200) {
-          const fit = Math.min(1.65, Math.max(0.75, (containerWidth - 56) / vp1.width));
-          setScale(Number(fit.toFixed(2)));
+          const fit = Number(
+            clampScale(
+              (containerWidth - 56) / vp1.width,
+              INITIAL_FIT_MIN_SCALE,
+              INITIAL_FIT_MAX_SCALE,
+            ).toFixed(2),
+          );
+          scaleRef.current = fit;
+          setScale(fit);
+          setRenderScale(fit);
+        } else {
+          setRenderScale(scaleRef.current);
         }
       } catch (err) {
         if (!cancelled) {
@@ -650,13 +894,345 @@ export function PdfReaderPane({
     [numPages],
   );
 
+  const commitRenderScaleNow = useCallback(() => {
+    if (renderCommitTimerRef.current !== null) {
+      window.clearTimeout(renderCommitTimerRef.current);
+      renderCommitTimerRef.current = null;
+    }
+    setRenderScale(scaleRef.current);
+  }, []);
+
+  const applyZoom = useCallback(
+    (
+      nextRawScale: number,
+      anchorClientX: number | null,
+      anchorClientY: number | null,
+      immediate: boolean,
+    ) => {
+      const prevScale = scaleRef.current;
+      const nextScale = clampScale(nextRawScale);
+      if (Math.abs(nextScale - prevScale) < 0.0005) {
+        if (immediate) {
+          if (renderCommitTimerRef.current !== null) {
+            window.clearTimeout(renderCommitTimerRef.current);
+            renderCommitTimerRef.current = null;
+          }
+          setRenderScale(nextScale);
+        }
+        return;
+      }
+
+      // Clear stale selection toolbar / in-progress marquee when zoom changes
+      setSelectionDraft(null);
+      if (boxDragRef.current?.active) {
+        boxDragRef.current.pageEl.classList.remove("orion-box-selecting");
+        boxDragRef.current = null;
+        setLiveMarquee(null);
+      }
+
+      const container = scrollContainerRef.current;
+      if (container && pageElementsRef.current.size > 0) {
+        const cRect = container.getBoundingClientRect();
+        const clientX =
+          anchorClientX !== null && Number.isFinite(anchorClientX)
+            ? anchorClientX
+            : cRect.left + container.clientWidth / 2;
+        const clientY =
+          anchorClientY !== null && Number.isFinite(anchorClientY)
+            ? anchorClientY
+            : cRect.top + container.clientHeight / 2;
+
+        const viewX = Math.max(0, Math.min(container.clientWidth, clientX - cRect.left));
+        const viewY = Math.max(0, Math.min(container.clientHeight, clientY - cRect.top));
+
+        let anchorPageNum = 1;
+        let anchorEl: HTMLDivElement | null = null;
+        let minDist = Number.POSITIVE_INFINITY;
+        pageElementsRef.current.forEach((el, pageNum) => {
+          const rect = el.getBoundingClientRect();
+          const dist =
+            clientY < rect.top
+              ? rect.top - clientY
+              : clientY > rect.bottom
+                ? clientY - rect.bottom
+                : 0;
+          if (dist < minDist) {
+            minDist = dist;
+            anchorPageNum = pageNum;
+            anchorEl = el;
+          }
+        });
+
+        if (anchorEl) {
+          const pRect = (anchorEl as HTMLDivElement).getBoundingClientRect();
+          const normX = pRect.width > 0 ? (clientX - pRect.left) / pRect.width : 0.5;
+          const normY = pRect.height > 0 ? (clientY - pRect.top) / pRect.height : 0.5;
+          pendingZoomAnchorRef.current = {
+            pageNum: anchorPageNum,
+            normX,
+            normY,
+            viewX,
+            viewY,
+          };
+        }
+      }
+
+      scaleRef.current = nextScale;
+      setScale(nextScale);
+
+      if (renderCommitTimerRef.current !== null) {
+        window.clearTimeout(renderCommitTimerRef.current);
+        renderCommitTimerRef.current = null;
+      }
+
+      if (immediate) {
+        setRenderScale(nextScale);
+      } else {
+        renderCommitTimerRef.current = window.setTimeout(() => {
+          renderCommitTimerRef.current = null;
+          setRenderScale(scaleRef.current);
+        }, ZOOM_RENDER_DEBOUNCE_MS);
+      }
+    },
+    [],
+  );
+
+  // Restore pointer-anchored scroll position synchronously before browser paint
+  useLayoutEffect(() => {
+    const anchor = pendingZoomAnchorRef.current;
+    if (!anchor) return;
+    pendingZoomAnchorRef.current = null;
+
+    const container = scrollContainerRef.current;
+    const pageEl = pageElementsRef.current.get(anchor.pageNum);
+    if (!container || !pageEl) return;
+
+    const cRect = container.getBoundingClientRect();
+    const pRect = pageEl.getBoundingClientRect();
+
+    const pageLeftInScroll = container.scrollLeft + (pRect.left - cRect.left);
+    const pageTopInScroll = container.scrollTop + (pRect.top - cRect.top);
+
+    const targetContentX = pageLeftInScroll + anchor.normX * pRect.width;
+    const targetContentY = pageTopInScroll + anchor.normY * pRect.height;
+
+    const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    container.scrollLeft = Math.max(0, Math.min(maxScrollLeft, targetContentX - anchor.viewX));
+    container.scrollTop = Math.max(0, Math.min(maxScrollTop, targetContentY - anchor.viewY));
+  }, [scale]);
+
+  const pdfScrollMounted = !loadingDetail && Boolean(detail) && viewMode === "pdf";
+
+  // Measure scroll container geometry for DPR-grid-aligned page centering
+  useLayoutEffect(() => {
+    if (!pdfScrollMounted) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const syncLayout = () => {
+      const rect = container.getBoundingClientRect();
+      const nextWidth = container.clientWidth;
+      const nextLeft = Math.round(rect.left);
+      setContainerLayout((prev) =>
+        prev.clientWidth === nextWidth && prev.rectLeft === nextLeft
+          ? prev
+          : { clientWidth: nextWidth, rectLeft: nextLeft },
+      );
+    };
+
+    syncLayout();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncLayout) : null;
+    ro?.observe(container);
+    window.addEventListener("resize", syncLayout);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncLayout);
+    };
+  }, [pdfScrollMounted]);
+
+  // Imperative { passive: false } Alt+MouseWheel & macOS trackpad pinch-to-zoom listeners
+  useEffect(() => {
+    if (!pdfScrollMounted) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const clearGestureWatchdog = () => {
+      if (gestureStateRef.current.watchdogTimer !== null) {
+        window.clearTimeout(gestureStateRef.current.watchdogTimer);
+        gestureStateRef.current.watchdogTimer = null;
+      }
+    };
+
+    const finishGesture = () => {
+      clearGestureWatchdog();
+      if (gestureStateRef.current.active) {
+        gestureStateRef.current.active = false;
+        gestureStateRef.current.lastEndAt = performance.now();
+        commitRenderScaleNow();
+      }
+    };
+
+    const armGestureWatchdog = () => {
+      clearGestureWatchdog();
+      gestureStateRef.current.watchdogTimer = window.setTimeout(() => {
+        finishGesture();
+      }, GESTURE_WATCHDOG_MS);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      lastPointerRef.current = { x: e.clientX, y: e.clientY, inside: true };
+    };
+
+    const onPointerLeave = () => {
+      lastPointerRef.current.inside = false;
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      const isAltZoom = e.altKey && !e.metaKey;
+      const isCtrlPinchZoom = e.ctrlKey && !e.metaKey;
+      if (!isAltZoom && !isCtrlPinchZoom) return;
+
+      // Stop scrolling, native Alt+wheel behavior, and native browser/webview pinch zoom
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (!pdfDocRef.current) return;
+
+      // De-duplicate macOS WKWebView dual emission (gesture* + synthetic ctrlKey wheel)
+      if (
+        isCtrlPinchZoom &&
+        !isAltZoom &&
+        (gestureStateRef.current.active ||
+          performance.now() - gestureStateRef.current.lastEndAt < GESTURE_WHEEL_DEDUP_MS)
+      ) {
+        return;
+      }
+
+      if (e.deltaY === 0) return;
+
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) {
+        dy *= 16;
+      } else if (e.deltaMode === 2) {
+        dy *= container.clientHeight || 600;
+      }
+
+      const isTrackpadPinch = isCtrlPinchZoom && !isAltZoom && e.deltaMode === 0 && Math.abs(dy) < 40;
+      const clampedDy = Math.max(-180, Math.min(180, dy));
+      const sensitivity = isTrackpadPinch ? 0.008 : 0.0012;
+      const exponent = Math.max(-0.35, Math.min(0.35, -clampedDy * sensitivity));
+      const nextScale = clampScale(scaleRef.current * Math.exp(exponent));
+
+      applyZoom(nextScale, e.clientX, e.clientY, false);
+    };
+
+    const onGestureStart = (rawEvent: Event) => {
+      const e = rawEvent as WebKitGestureEvent;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!pdfDocRef.current) return;
+
+      gestureStateRef.current.active = true;
+      gestureStateRef.current.startScale = scaleRef.current;
+      armGestureWatchdog();
+    };
+
+    const onGestureChange = (rawEvent: Event) => {
+      const e = rawEvent as WebKitGestureEvent;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!pdfDocRef.current) return;
+
+      if (!gestureStateRef.current.active) {
+        gestureStateRef.current.active = true;
+        gestureStateRef.current.startScale = scaleRef.current;
+      }
+      armGestureWatchdog();
+
+      const gestureRatio = Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1;
+      const nextScale = clampScale(gestureStateRef.current.startScale * gestureRatio);
+
+      const hasEventCoords =
+        typeof e.clientX === "number" &&
+        typeof e.clientY === "number" &&
+        Number.isFinite(e.clientX) &&
+        Number.isFinite(e.clientY) &&
+        (e.clientX !== 0 || e.clientY !== 0);
+
+      const anchorX = hasEventCoords
+        ? e.clientX!
+        : lastPointerRef.current.inside
+          ? lastPointerRef.current.x
+          : null;
+      const anchorY = hasEventCoords
+        ? e.clientY!
+        : lastPointerRef.current.inside
+          ? lastPointerRef.current.y
+          : null;
+
+      applyZoom(nextScale, anchorX, anchorY, false);
+    };
+
+    const onGestureEnd = (rawEvent: Event) => {
+      const e = rawEvent as WebKitGestureEvent;
+      e.preventDefault();
+      e.stopPropagation();
+      finishGesture();
+    };
+
+    const onWindowBlur = () => {
+      finishGesture();
+    };
+
+    container.addEventListener("pointermove", onPointerMove, { passive: true });
+    container.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    container.addEventListener("wheel", onWheel, { passive: false });
+    container.addEventListener("gesturestart", onGestureStart, { passive: false });
+    container.addEventListener("gesturechange", onGestureChange, { passive: false });
+    container.addEventListener("gestureend", onGestureEnd, { passive: false });
+    window.addEventListener("blur", onWindowBlur);
+
+    return () => {
+      clearGestureWatchdog();
+      if (gestureStateRef.current.active) {
+        gestureStateRef.current.active = false;
+        gestureStateRef.current.lastEndAt = performance.now();
+      }
+      container.removeEventListener("pointermove", onPointerMove);
+      container.removeEventListener("pointerleave", onPointerLeave);
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("gesturestart", onGestureStart);
+      container.removeEventListener("gesturechange", onGestureChange);
+      container.removeEventListener("gestureend", onGestureEnd);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [pdfScrollMounted, applyZoom, commitRenderScaleNow]);
+
+  useEffect(() => {
+    return () => {
+      if (renderCommitTimerRef.current !== null) {
+        window.clearTimeout(renderCommitTimerRef.current);
+        renderCommitTimerRef.current = null;
+      }
+      if (gestureStateRef.current.watchdogTimer !== null) {
+        window.clearTimeout(gestureStateRef.current.watchdogTimer);
+        gestureStateRef.current.watchdogTimer = null;
+      }
+    };
+  }, []);
+
   const handleFitWidth = useCallback(() => {
     const containerWidth = scrollContainerRef.current?.clientWidth ?? 0;
     if (containerWidth > 200 && basePageWidth > 0) {
-      const fit = Math.min(2.2, Math.max(0.6, (containerWidth - 56) / basePageWidth));
-      setScale(Number(fit.toFixed(2)));
+      const fit = Number(
+        clampScale((containerWidth - 56) / basePageWidth, MIN_SCALE, FIT_WIDTH_MAX_SCALE).toFixed(
+          2,
+        ),
+      );
+      applyZoom(fit, null, null, true);
     }
-  }, [basePageWidth]);
+  }, [basePageWidth, applyZoom]);
 
   // In-PDF search across pages
   async function handleRunPdfSearch() {
@@ -1368,20 +1944,39 @@ export function PdfReaderPane({
             <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1">
               <button
                 type="button"
-                onClick={() => setScale((s) => Number(Math.max(0.55, s - 0.15).toFixed(2)))}
-                title={tr("缩小", "Zoom out")}
-                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                disabled={scale <= MIN_SCALE + 0.001}
+                onClick={() =>
+                  applyZoom(
+                    Number(clampScale(scaleRef.current - TOOLBAR_ZOOM_STEP).toFixed(2)),
+                    null,
+                    null,
+                    true,
+                  )
+                }
+                title={tr("缩小 (Alt + 滚轮 / 双指捏合)", "Zoom out (Alt + Wheel / Pinch)")}
+                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
               >
                 <ZoomOut className="h-3.5 w-3.5" />
               </button>
-              <span className="w-11 text-center text-[11px] tabular-nums text-[var(--text-primary)]">
+              <span
+                title={tr("Alt + 滚轮或触控板双指捏合缩放", "Zoom with Alt + Wheel or trackpad pinch")}
+                className="w-11 text-center text-[11px] tabular-nums text-[var(--text-primary)]"
+              >
                 {Math.round(scale * 100)}%
               </span>
               <button
                 type="button"
-                onClick={() => setScale((s) => Number(Math.min(2.4, s + 0.15).toFixed(2)))}
-                title={tr("放大", "Zoom in")}
-                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                disabled={scale >= MAX_SCALE - 0.001}
+                onClick={() =>
+                  applyZoom(
+                    Number(clampScale(scaleRef.current + TOOLBAR_ZOOM_STEP).toFixed(2)),
+                    null,
+                    null,
+                    true,
+                  )
+                }
+                title={tr("放大 (Alt + 滚轮 / 双指捏合)", "Zoom in (Alt + Wheel / Pinch)")}
+                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
               >
                 <ZoomIn className="h-3.5 w-3.5" />
               </button>
@@ -1499,10 +2094,10 @@ export function PdfReaderPane({
           onScroll={handleScroll}
           onPointerDown={handlePdfPointerDown}
           onMouseUp={handlePdfMouseUp}
-          className="relative flex-1 overflow-auto bg-[var(--bg-canvas)] px-4 py-5"
+          className="relative flex-1 overflow-auto bg-[var(--bg-canvas)]"
         >
           {pdfLoading ? (
-            <div className="mx-auto flex flex-col items-center gap-5 py-2">
+            <div className="mx-auto flex flex-col items-center gap-5 px-4 py-7">
               <div
                 style={{
                   width: `${Math.min(680, Math.round(basePageWidth * scale))}px`,
@@ -1546,12 +2141,10 @@ export function PdfReaderPane({
               </button>
             </div>
           ) : (
-            /* Keyed strictly by selectedAttachmentKey so highlights NEVER re-trigger entrance or jump scroll! */
-            <DocumentStage
-              docKey={selectedAttachmentKey ?? "pdf-empty"}
-              direction="up"
-              mode="wait"
-              className="mx-auto flex flex-col items-center gap-5"
+            /* Plain non-transformed container (no ancestor scale/transform layer) with w-max so zoomed pages never clip on the left */
+            <div
+              key={selectedAttachmentKey ?? "pdf-empty"}
+              className="flex w-max min-w-full flex-col items-start gap-5 px-4 py-5"
             >
               {Array.from({ length: numPages }, (_, idx) => {
                 const pageNum = idx + 1;
@@ -1570,6 +2163,10 @@ export function PdfReaderPane({
                     pdfDoc={pdfDoc}
                     pageNumber={pageNum}
                     scale={scale}
+                    renderScale={renderScale}
+                    dpr={dpr}
+                    viewportContentWidth={Math.max(0, containerLayout.clientWidth - SCROLL_PAD_X * 2)}
+                    containerRectLeft={containerLayout.rectLeft}
                     fallbackWidth={basePageWidth}
                     fallbackHeight={basePageHeight}
                     annotations={annotationsByPage.get(idx)}
@@ -1584,7 +2181,7 @@ export function PdfReaderPane({
                   />
                 );
               })}
-            </DocumentStage>
+            </div>
           )}
         </div>
       ) : (
@@ -2280,6 +2877,10 @@ interface PdfPageCanvasProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
+  renderScale: number;
+  dpr: number;
+  viewportContentWidth: number;
+  containerRectLeft: number;
   fallbackWidth: number;
   fallbackHeight: number;
   annotations?: ZoteroAnnotation[];
@@ -2297,6 +2898,10 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   pdfDoc,
   pageNumber,
   scale,
+  renderScale,
+  dpr,
+  viewportContentWidth,
+  containerRectLeft,
   fallbackWidth,
   fallbackHeight,
   annotations = EMPTY_ANNOTATIONS,
@@ -2311,12 +2916,23 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
 }: PdfPageCanvasProps) {
   const { tr } = useI18n();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasSlotRef = useRef<HTMLDivElement | null>(null);
+  const activeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const textContentCacheRef = useRef<{
+    doc: PDFDocumentProxy;
+    content: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
+  } | null>(null);
+  const registerCanvasRef = useRef(registerCanvas);
+  registerCanvasRef.current = registerCanvas;
   const registerViewportRef = useRef(registerViewport);
   registerViewportRef.current = registerViewport;
+  const hasActiveInteractionRef = useRef(false);
+  hasActiveInteractionRef.current = Boolean(activeMarquee || selectedRegionBox);
+
   const [isVisible, setIsVisible] = useState(pageNumber <= 3);
-  const [viewport, setViewport] = useState<PageViewport | null>(null);
+  const [pageDimsPt, setPageDimsPt] = useState<{ width: number; height: number } | null>(null);
+  const [renderedViewport, setRenderedViewport] = useState<PageViewport | null>(null);
 
   const setWrapperRefs = useCallback(
     (el: HTMLDivElement | null) => {
@@ -2326,75 +2942,144 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     [registerContainer, pageNumber],
   );
 
-  const setCanvasRefs = useCallback(
-    (el: HTMLCanvasElement | null) => {
-      canvasRef.current = el;
-      registerCanvas(pageNumber - 1, el);
-    },
-    [registerCanvas, pageNumber],
-  );
+  // Release active canvas backing store when page unmounts
+  useEffect(() => {
+    return () => {
+      const prev = activeCanvasRef.current;
+      if (prev) {
+        prev.width = 0;
+        prev.height = 0;
+        activeCanvasRef.current = null;
+      }
+      registerCanvasRef.current(pageNumber - 1, null);
+    };
+  }, [pageNumber]);
 
+  // Lazy-render visible/nearby pages & evict far-offscreen canvases to bound GPU memory
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) {
+        const entry = entries[0];
+        if (!entry) return;
+        if (entry.isIntersecting) {
           setIsVisible(true);
+          return;
+        }
+        const sel = window.getSelection();
+        const hasSelectionInPage = Boolean(
+          sel &&
+            !sel.isCollapsed &&
+            ((sel.anchorNode && el.contains(sel.anchorNode)) ||
+              (sel.focusNode && el.contains(sel.focusNode))),
+        );
+        if (!hasSelectionInPage && !hasActiveInteractionRef.current) {
+          setIsVisible(false);
         }
       },
-      { rootMargin: "500px 0px" },
+      { rootMargin: "1200px 0px" },
     );
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    if (!isVisible) return;
+    if (!isVisible) {
+      const slot = canvasSlotRef.current;
+      const prev = activeCanvasRef.current;
+      if (prev) {
+        prev.width = 0;
+        prev.height = 0;
+        prev.remove();
+        activeCanvasRef.current = null;
+      } else if (slot && slot.childElementCount > 0) {
+        slot.replaceChildren();
+      }
+      registerCanvasRef.current(pageNumber - 1, null);
+      if (textLayerRef.current) {
+        textLayerRef.current.innerHTML = "";
+      }
+      return;
+    }
+
     let cancelled = false;
     let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
     let textLayerInstance: TextLayer | null = null;
+    let pendingCanvas: HTMLCanvasElement | null = null;
 
     async function renderPage() {
       try {
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
         const vp1 = page.getViewport({ scale: 1 });
-        const vp = page.getViewport({ scale });
-        setViewport(vp);
+        const vp = page.getViewport({ scale: renderScale });
+        setPageDimsPt((prev) =>
+          prev &&
+          Math.abs(prev.width - vp1.width) < 0.01 &&
+          Math.abs(prev.height - vp1.height) < 0.01
+            ? prev
+            : { width: vp1.width, height: vp1.height },
+        );
+        setRenderedViewport(vp);
         registerViewportRef.current(pageNumber - 1, vp, vp1.height);
 
-        const canvas = canvasRef.current;
+        const slot = canvasSlotRef.current;
         const textDiv = textLayerRef.current;
-        if (!canvas || !textDiv) return;
+        if (!slot || !textDiv) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        canvas.width = Math.floor(vp.width * dpr);
-        canvas.height = Math.floor(vp.height * dpr);
-        canvas.style.width = `${vp.width}px`;
-        canvas.style.height = `${vp.height}px`;
+        const metrics = computePageRenderMetrics(vp.width, vp.height, dpr);
 
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        // Render onto a fresh off-DOM canvas so:
+        // 1. Existing painted canvas remains visible during re-render (zero white flash)
+        // 2. pdf.js v6 natively acquires an opaque { alpha: false } 2D context
+        // 3. Rapid zoom cancellation can never collide on pdf.js's #canvasInUse guard
+        const nextCanvas = document.createElement("canvas");
+        pendingCanvas = nextCanvas;
+        nextCanvas.width = metrics.canvasWidth;
+        nextCanvas.height = metrics.canvasHeight;
+        nextCanvas.className = "orion-pdf-canvas";
+        nextCanvas.setAttribute("role", "presentation");
 
-        const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
+        const transform =
+          metrics.outputScaleX !== 1 || metrics.outputScaleY !== 1
+            ? [metrics.outputScaleX, 0, 0, metrics.outputScaleY, 0, 0]
+            : undefined;
+
         renderTask = page.render({
-          canvas,
-          canvasContext: ctx,
+          canvas: nextCanvas,
           viewport: vp,
           transform,
         });
         await renderTask.promise;
-        if (cancelled) return;
+        if (cancelled) {
+          nextCanvas.width = 0;
+          nextCanvas.height = 0;
+          return;
+        }
 
+        // Atomically swap crisp canvas into DOM & release previous backing store
+        const prevCanvas = activeCanvasRef.current;
+        slot.replaceChildren(nextCanvas);
+        pendingCanvas = null;
+        activeCanvasRef.current = nextCanvas;
+        registerCanvasRef.current(pageNumber - 1, nextCanvas);
+        if (prevCanvas && prevCanvas !== nextCanvas) {
+          prevCanvas.width = 0;
+          prevCanvas.height = 0;
+        }
+
+        // Rebuild selectable TextLayer synced to exact snapped viewport dimensions
         textDiv.innerHTML = "";
-        textDiv.style.width = `${vp.width}px`;
-        textDiv.style.height = `${vp.height}px`;
-        textDiv.style.setProperty("--total-scale-factor", String(vp.scale));
-
-        const textContent = await page.getTextContent();
-        if (cancelled) return;
+        let textContent =
+          textContentCacheRef.current && textContentCacheRef.current.doc === pdfDoc
+            ? textContentCacheRef.current.content
+            : null;
+        if (!textContent) {
+          textContent = await page.getTextContent();
+          if (cancelled) return;
+          textContentCacheRef.current = { doc: pdfDoc, content: textContent };
+        }
         textLayerInstance = new TextLayer({
           textContentSource: textContent,
           container: textDiv,
@@ -2422,15 +3107,53 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       } catch {
         // noop
       }
+      if (pendingCanvas) {
+        pendingCanvas.width = 0;
+        pendingCanvas.height = 0;
+        pendingCanvas = null;
+      }
     };
-  }, [pdfDoc, pageNumber, scale, isVisible]);
+  }, [pdfDoc, pageNumber, renderScale, dpr, isVisible]);
 
-  const width = viewport ? viewport.width : fallbackWidth * scale;
-  const height = viewport ? viewport.height : fallbackHeight * scale;
+  // Synchronously derive live viewport during smooth pinch/wheel frames so highlights & pins track 1:1
+  const displayViewport = useMemo(() => {
+    if (!renderedViewport) return null;
+    if (Math.abs(renderedViewport.scale - scale) < 1e-4) return renderedViewport;
+    return renderedViewport.clone({ scale });
+  }, [renderedViewport, scale]);
+
+  useEffect(() => {
+    if (displayViewport && pageDimsPt) {
+      registerViewportRef.current(pageNumber - 1, displayViewport, pageDimsPt.height);
+    }
+  }, [displayViewport, pageDimsPt, pageNumber]);
+
+  const baseW = pageDimsPt?.width ?? fallbackWidth;
+  const baseH = pageDimsPt?.height ?? fallbackHeight;
+  const rawLiveWidth = displayViewport ? displayViewport.width : baseW * scale;
+  const rawLiveHeight = displayViewport ? displayViewport.height : baseH * scale;
+
+  const liveMetrics = useMemo(
+    () => computePageRenderMetrics(rawLiveWidth, rawLiveHeight, dpr),
+    [rawLiveWidth, rawLiveHeight, dpr],
+  );
+
+  const width = liveMetrics.cssWidth;
+  const height = liveMetrics.cssHeight;
+
+  // Snap horizontal centering margin to the monitor's physical pixel grid (zero .5px blur)
+  const marginLeft = useMemo(() => {
+    if (viewportContentWidth <= width) return 0;
+    const rawMargin = Math.floor((viewportContentWidth - width) / 2);
+    if (liveMetrics.roundX <= 1) return rawMargin;
+    const rawAbsX = containerRectLeft + SCROLL_PAD_X + rawMargin;
+    const snappedAbsX = floorToDivide(rawAbsX, liveMetrics.roundX);
+    return Math.max(0, snappedAbsX - containerRectLeft - SCROLL_PAD_X);
+  }, [viewportContentWidth, width, containerRectLeft, liveMetrics.roundX]);
 
   // Convert Zotero bottom-left PDF rects to viewport CSS overlay rectangles
   const highlightOverlays = useMemo(() => {
-    if (!viewport || annotations.length === 0) return [];
+    if (!displayViewport || annotations.length === 0) return [];
     const items: Array<{
       id: string;
       ann: ZoteroAnnotation;
@@ -2444,8 +3167,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       const rects = ann.position?.rects ?? [];
       rects.forEach((rect, rIdx) => {
         if (!Array.isArray(rect) || rect.length < 4) return;
-        const [vx1, vy1] = viewport.convertToViewportPoint(rect[0], rect[1]);
-        const [vx2, vy2] = viewport.convertToViewportPoint(rect[2], rect[3]);
+        const [vx1, vy1] = displayViewport.convertToViewportPoint(rect[0], rect[1]);
+        const [vx2, vy2] = displayViewport.convertToViewportPoint(rect[2], rect[3]);
         const left = Math.min(vx1, vx2);
         const top = Math.min(vy1, vy2);
         const w = Math.max(4, Math.abs(vx2 - vx1));
@@ -2461,7 +3184,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       });
     }
     return items;
-  }, [viewport, annotations]);
+  }, [displayViewport, annotations]);
 
   // Click on page -> if selection collapsed and click hits a highlight rect, open comment/delete popover
   function handlePageClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -2483,17 +3206,26 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
 
   const displayBox = activeMarquee ?? selectedRegionBox ?? null;
 
+  const pageStyle = {
+    width: `${width}px`,
+    height: `${height}px`,
+    marginLeft: `${marginLeft}px`,
+    "--total-scale-factor": String(scale),
+    "--scale-round-x": `${liveMetrics.roundX}px`,
+    "--scale-round-y": `${liveMetrics.roundY}px`,
+  } as React.CSSProperties;
+
   return (
     <div
       ref={setWrapperRefs}
       data-page-index={pageNumber - 1}
       onClick={handlePageClick}
-      style={{ width: `${width}px`, height: `${height}px` }}
+      style={pageStyle}
       className={`orion-pdf-page relative shrink-0 overflow-hidden rounded-md bg-white shadow-lg transition-shadow ${
         isSearchHit ? "ring-2 ring-amber-400" : "ring-1 ring-black/15"
       }`}
     >
-      <canvas ref={setCanvasRefs} className="block" />
+      <div ref={canvasSlotRef} className="orion-pdf-canvas-slot" />
 
       {/* Zotero Highlight Overlay Layer (behind textLayer so text stays crisp & selectable) */}
       {highlightOverlays.length > 0 && (
@@ -2556,13 +3288,13 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       )}
 
       {/* Comment Indicator Pins on Right Margin for Annotated Highlights */}
-      {annotations.length > 0 && viewport && (
+      {annotations.length > 0 && displayViewport && (
         <div className="pointer-events-none absolute top-0 right-1.5 bottom-0 z-[4]">
           {annotations.map((ann) => {
             const firstRect = ann.position?.rects?.[0];
             if (!firstRect) return null;
-            const [, vy1] = viewport.convertToViewportPoint(firstRect[0], firstRect[1]);
-            const [, vy2] = viewport.convertToViewportPoint(firstRect[2], firstRect[3]);
+            const [, vy1] = displayViewport.convertToViewportPoint(firstRect[0], firstRect[1]);
+            const [, vy2] = displayViewport.convertToViewportPoint(firstRect[2], firstRect[3]);
             const top = Math.max(4, Math.min(vy1, vy2));
             return (
               <button

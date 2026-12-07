@@ -1,4 +1,22 @@
-/* Scoped pdf.js v6 TextLayer, direct box-selection & highlight animations for Orion Studio */
+/* Scoped pdf.js v6 page canvas, TextLayer, direct box-selection & highlight animations for Orion Studio */
+.orion-pdf-page {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+
+.orion-pdf-page .orion-pdf-canvas-slot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.orion-pdf-page .orion-pdf-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: auto;
+}
+
 .orion-pdf-page .textLayer {
   color-scheme: only light;
   position: absolute;
@@ -17,11 +35,21 @@
   z-index: 2;
   /* Visual affordance: empty/figure regions use crosshair for direct box-selection */
   cursor: crosshair;
-  --scale-round-x: 1px;
-  --scale-round-y: 1px;
   --min-font-size: 1;
   --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
   --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.orion-pdf-page .textLayer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.orion-pdf-page .textLayer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.orion-pdf-page .textLayer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
 }
 
 .orion-pdf-page .textLayer :is(span, br) {
