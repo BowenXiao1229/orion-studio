@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
+use std::error::Error as StdError;
 use std::fs;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,12 +15,20 @@ use crate::state::AppState;
 
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/BowenXiao1229/orion-studio/releases/latest";
+const GITHUB_LATEST_RELEASE_WEB_URL: &str =
+    "https://github.com/BowenXiao1229/orion-studio/releases/latest";
+const GITHUB_REPO_BASE_URL: &str = "https://github.com/BowenXiao1229/orion-studio";
 const GITHUB_RELEASES_FALLBACK_URL: &str =
     "https://github.com/BowenXiao1229/orion-studio/releases";
 const CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const INCOMPLETE_ASSET_CACHE_TTL: Duration = Duration::from_secs(120);
+const REQUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const DOWNLOAD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(35);
 const DOWNLOAD_CHUNK_TIMEOUT: Duration = Duration::from_secs(45);
+const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE: usize = 3;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 const MIN_MACOS_DMG_BYTES: u64 = 1_048_576;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(80);
@@ -117,15 +126,29 @@ struct CachedUpdate {
 }
 
 static UPDATE_CACHE: OnceLock<Mutex<Option<CachedUpdate>>> = OnceLock::new();
+static UPDATE_CANCEL_NOTIFY: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
 
 fn update_cache() -> &'static Mutex<Option<CachedUpdate>> {
     UPDATE_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn update_cancel_notify() -> &'static Arc<tokio::sync::Notify> {
+    UPDATE_CANCEL_NOTIFY.get_or_init(|| Arc::new(tokio::sync::Notify::new()))
+}
+
+fn effective_cache_ttl(info: &GithubUpdateInfo, normal_ttl: Duration) -> Duration {
+    if info.has_update && !info.can_direct_install {
+        normal_ttl.min(INCOMPLETE_ASSET_CACHE_TTL)
+    } else {
+        normal_ttl
+    }
+}
+
 fn read_cached_update(now: Instant, ttl: Duration) -> Option<GithubUpdateInfo> {
     let guard = update_cache().lock().ok()?;
     let cached = guard.as_ref()?;
-    if now.saturating_duration_since(cached.fetched_at) < ttl {
+    let effective_ttl = effective_cache_ttl(&cached.info, ttl);
+    if now.saturating_duration_since(cached.fetched_at) < effective_ttl {
         Some(cached.info.clone())
     } else {
         None
@@ -300,6 +323,765 @@ pub fn is_trusted_download_url(raw: &str) -> bool {
         || host_lower.ends_with(".githubusercontent.com")
 }
 
+/// Validates HTTP 30x redirect targets initiated from a trusted GitHub download URL.
+/// In addition to GitHub-owned domains, GitHub release downloads may redirect to GitHub's
+/// Azure Blob Storage or AWS S3 release-asset buckets.
+pub fn is_trusted_redirect_url(raw: &str) -> bool {
+    if is_trusted_download_url(raw) {
+        return true;
+    }
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !url.scheme().eq_ignore_ascii_case("https") {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    host_lower.ends_with(".blob.core.windows.net")
+        || host_lower == "github-cloud.s3.amazonaws.com"
+        || (host_lower.starts_with("github-production-release-asset-")
+            && host_lower.ends_with(".amazonaws.com"))
+}
+
+pub fn is_rejected_installer_content_type(raw: &str) -> bool {
+    let mime = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "text/html"
+            | "application/xhtml+xml"
+            | "application/json"
+            | "application/problem+json"
+            | "application/xml"
+            | "text/xml"
+            | "text/plain"
+    )
+}
+
+/// Parses an HTTP `Content-Range` header such as `bytes 1024-2047/4096` or `bytes 1024-2047/*`.
+pub fn parse_content_range_header(raw: &str) -> Option<(u64, u64, Option<u64>)> {
+    let trimmed = raw.trim();
+    let rest = if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        trimmed[6..].trim()
+    } else {
+        return None;
+    };
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_str, end_str) = range_part.trim().split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = match total_part.trim() {
+        "*" => None,
+        s => {
+            let t = s.parse::<u64>().ok()?;
+            if t <= end {
+                return None;
+            }
+            Some(t)
+        }
+    };
+    Some((start, end, total))
+}
+
+/// Parses an HTTP 416 `Content-Range: bytes */<total>` header into `<total>`.
+pub fn parse_content_range_unsatisfied_total(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let rest = if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        trimmed[6..].trim()
+    } else {
+        return None;
+    };
+    let (range_part, total_part) = rest.split_once('/')?;
+    if range_part.trim() != "*" {
+        return None;
+    }
+    let total = total_part.trim().parse::<u64>().ok()?;
+    if total == 0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyRoute {
+    pub proxy_url: String,
+    pub no_proxy: Option<String>,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NetworkRoute {
+    Proxy(ProxyRoute),
+    Direct,
+}
+
+impl NetworkRoute {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Proxy(p) => p.source,
+            Self::Direct => "direct",
+        }
+    }
+}
+
+/// Normalizes a proxy URL into an HTTP/HTTPS proxy URL supported by `reqwest` (built without
+/// the optional `socks` feature). Explicitly returns `None` for `socks*://` URLs so that
+/// `ALL_PROXY=socks5://...` never crashes `reqwest`'s HTTP CONNECT tunnel.
+pub fn normalize_http_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("socks://")
+        || lower.starts_with("socks4://")
+        || lower.starts_with("socks4a://")
+        || lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://")
+    {
+        return None;
+    }
+
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+
+    let parsed = reqwest::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(parsed.to_string().trim_end_matches('/').to_string())
+}
+
+fn ipv4_wildcard_to_cidr(entry: &str) -> Option<String> {
+    let parts: Vec<&str> = entry.split('.').collect();
+    let wildcard_idx = parts.iter().position(|part| *part == "*")?;
+    if wildcard_idx == 0
+        || wildcard_idx > 3
+        || parts[wildcard_idx..].iter().any(|part| *part != "*")
+    {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    for (idx, part) in parts[..wildcard_idx].iter().enumerate() {
+        octets[idx] = part.parse::<u8>().ok()?;
+    }
+    Some(format!(
+        "{}.{}.{}.{}/{}",
+        octets[0],
+        octets[1],
+        octets[2],
+        octets[3],
+        wildcard_idx * 8
+    ))
+}
+
+/// Converts Windows `ProxyOverride` (`;`-delimited) into a comma-delimited `NoProxy` list.
+pub fn normalize_windows_proxy_override(raw: &str) -> Option<String> {
+    let mut entries = Vec::new();
+    for item in raw.split(';') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("<local>") {
+            continue;
+        }
+        let converted = ipv4_wildcard_to_cidr(trimmed).unwrap_or_else(|| {
+            if let Some(rest) = trimmed.strip_prefix("*.") {
+                format!(".{rest}")
+            } else {
+                trimmed.to_string()
+            }
+        });
+        if !converted.is_empty() {
+            entries.push(converted);
+        }
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries.join(","))
+    }
+}
+
+/// Parses Windows Registry `ProxyServer` or WinHTTP PAC proxy list strings:
+/// - `"127.0.0.1:7897"`
+/// - `"http://127.0.0.1:7897"`
+/// - `"http=127.0.0.1:7897;https=127.0.0.1:7898;socks=127.0.0.1:7899"`
+/// - `"PROXY 127.0.0.1:7897; DIRECT"`
+pub fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut https_proxy: Option<String> = None;
+    let mut http_proxy: Option<String> = None;
+    let mut generic_proxy: Option<String> = None;
+
+    for segment in trimmed.split(';') {
+        let seg = segment.trim();
+        if seg.is_empty() || seg.eq_ignore_ascii_case("DIRECT") {
+            continue;
+        }
+
+        // WinHTTP PAC format: "PROXY host:port", "HTTPS host:port", "SOCKS host:port"
+        let upper = seg.to_ascii_uppercase();
+        if let Some(rest) = seg
+            .strip_prefix("PROXY ")
+            .or_else(|| seg.strip_prefix("proxy "))
+            .or_else(|| {
+                if upper.starts_with("PROXY ") {
+                    Some(&seg[6..])
+                } else {
+                    None
+                }
+            })
+        {
+            if generic_proxy.is_none() {
+                generic_proxy = normalize_http_proxy_url(rest);
+            }
+            continue;
+        }
+        if upper.starts_with("HTTPS ") {
+            if https_proxy.is_none() {
+                let host_port = seg[6..].trim();
+                let candidate = if host_port.contains("://") {
+                    host_port.to_string()
+                } else {
+                    format!("https://{host_port}")
+                };
+                https_proxy = normalize_http_proxy_url(&candidate);
+            }
+            continue;
+        }
+        if upper.starts_with("SOCKS") {
+            continue;
+        }
+
+        // Windows Internet Settings per-protocol format: "https=127.0.0.1:7897"
+        if let Some((proto, addr)) = seg.split_once('=') {
+            let proto_lower = proto.trim().to_ascii_lowercase();
+            let addr_trimmed = addr.trim();
+            match proto_lower.as_str() {
+                "https" => {
+                    if https_proxy.is_none() {
+                        https_proxy = normalize_http_proxy_url(addr_trimmed);
+                    }
+                }
+                "http" => {
+                    if http_proxy.is_none() {
+                        http_proxy = normalize_http_proxy_url(addr_trimmed);
+                    }
+                }
+                _ => {}
+            }
+        } else if generic_proxy.is_none() {
+            generic_proxy = normalize_http_proxy_url(seg);
+        }
+    }
+
+    https_proxy.or(http_proxy).or(generic_proxy)
+}
+
+/// Parses `scutil --proxy` output on macOS into an HTTP/HTTPS `ProxyRoute`.
+pub fn parse_macos_scutil_proxy_output(output: &str) -> Option<ProxyRoute> {
+    let mut https_enable = false;
+    let mut https_host: Option<String> = None;
+    let mut https_port: Option<u16> = None;
+    let mut http_enable = false;
+    let mut http_host: Option<String> = None;
+    let mut http_port: Option<u16> = None;
+    let mut exceptions: Vec<String> = Vec::new();
+    let mut in_exceptions = false;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if in_exceptions {
+            if line == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, val)) = line.split_once(':') {
+                let entry = val.trim();
+                if !entry.is_empty() {
+                    let normalized = if let Some(rest) = entry.strip_prefix("*.") {
+                        format!(".{rest}")
+                    } else {
+                        entry.to_string()
+                    };
+                    exceptions.push(normalized);
+                }
+            }
+            continue;
+        }
+
+        if line.starts_with("ExceptionsList") && line.contains("<array>") {
+            in_exceptions = true;
+            continue;
+        }
+
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "HTTPSEnable" => https_enable = val == "1",
+            "HTTPSProxy" if !val.is_empty() => https_host = Some(val.to_string()),
+            "HTTPSPort" => https_port = val.parse::<u16>().ok(),
+            "HTTPEnable" => http_enable = val == "1",
+            "HTTPProxy" if !val.is_empty() => http_host = Some(val.to_string()),
+            "HTTPPort" => http_port = val.parse::<u16>().ok(),
+            _ => {}
+        }
+    }
+
+    let make_host_port = |host: Option<String>, port: Option<u16>| -> Option<String> {
+        let host = host?;
+        let candidate = match port {
+            Some(p) if p > 0 => format!("http://{host}:{p}"),
+            _ => format!("http://{host}"),
+        };
+        normalize_http_proxy_url(&candidate)
+    };
+
+    let proxy_url = if https_enable {
+        make_host_port(https_host, https_port)
+    } else {
+        None
+    }
+    .or_else(|| {
+        if http_enable {
+            make_host_port(http_host, http_port)
+        } else {
+            None
+        }
+    })?;
+
+    let no_proxy = if exceptions.is_empty() {
+        None
+    } else {
+        Some(exceptions.join(","))
+    };
+
+    Some(ProxyRoute {
+        proxy_url,
+        no_proxy,
+        source: "system-proxy",
+    })
+}
+
+/// Resolves an HTTP/HTTPS proxy from environment variable `(key, value)` pairs.
+pub fn resolve_env_proxy_from_pairs(pairs: &[(&str, &str)]) -> Option<ProxyRoute> {
+    let find_var = |names: &[&str]| -> Option<String> {
+        for wanted in names {
+            if let Some((_, val)) = pairs.iter().find(|(k, _)| k == wanted) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
+    };
+
+    let no_proxy = find_var(&["NO_PROXY", "no_proxy"]);
+    for group in [
+        &["HTTPS_PROXY", "https_proxy"][..],
+        &["HTTP_PROXY", "http_proxy"][..],
+        &["ALL_PROXY", "all_proxy"][..],
+    ] {
+        if let Some(raw) = find_var(group) {
+            if let Some(proxy_url) = normalize_http_proxy_url(&raw) {
+                return Some(ProxyRoute {
+                    proxy_url,
+                    no_proxy,
+                    source: "env-proxy",
+                });
+            }
+        }
+    }
+    None
+}
+
+fn read_env_proxy_route() -> Option<ProxyRoute> {
+    const KEYS: [&str; 8] = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+    let owned: Vec<(&str, String)> = KEYS
+        .iter()
+        .filter_map(|&k| std::env::var(k).ok().map(|v| (k, v)))
+        .collect();
+    let pairs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    resolve_env_proxy_from_pairs(&pairs)
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_pac_proxy(auto_config_url: &str, target_url: &str) -> Option<ProxyRoute> {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
+    const WINHTTP_ACCESS_TYPE_NAMED_PROXY: u32 = 3;
+    const WINHTTP_AUTOPROXY_CONFIG_URL: u32 = 0x0000_0002;
+
+    #[repr(C)]
+    struct WinHttpAutoproxyOptions {
+        dw_flags: u32,
+        dw_auto_detect_flags: u32,
+        lpsz_auto_config_url: *const u16,
+        lpv_reserved: *mut c_void,
+        dw_reserved: u32,
+        f_auto_logon_if_challenged: i32,
+    }
+
+    #[repr(C)]
+    struct WinHttpProxyInfo {
+        dw_access_type: u32,
+        lpsz_proxy: *mut u16,
+        lpsz_proxy_bypass: *mut u16,
+    }
+
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(
+            psz_agent_w: *const u16,
+            dw_access_type: u32,
+            psz_proxy_w: *const u16,
+            psz_proxy_bypass_w: *const u16,
+            dw_flags: u32,
+        ) -> *mut c_void;
+        fn WinHttpSetTimeouts(
+            h_internet: *mut c_void,
+            n_resolve_timeout: i32,
+            n_connect_timeout: i32,
+            n_send_timeout: i32,
+            n_receive_timeout: i32,
+        ) -> i32;
+        fn WinHttpGetProxyForUrl(
+            h_session: *mut c_void,
+            lpcwsz_url: *const u16,
+            p_auto_proxy_options: *const WinHttpAutoproxyOptions,
+            p_proxy_info: *mut WinHttpProxyInfo,
+        ) -> i32;
+        fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    unsafe fn from_wide_ptr(ptr: *const u16) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while len < 4096 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        Some(String::from_utf16_lossy(slice))
+    }
+
+    let pac_trimmed = auto_config_url.trim();
+    if pac_trimmed.is_empty() {
+        return None;
+    }
+
+    let ua_wide = to_wide_null("OrionStudio-Updater");
+    let pac_wide = to_wide_null(pac_trimmed);
+    let url_wide = to_wide_null(target_url);
+
+    unsafe {
+        let session = WinHttpOpen(
+            ua_wide.as_ptr(),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if session.is_null() {
+            return None;
+        }
+        let _ = WinHttpSetTimeouts(session, 2000, 2000, 2000, 2000);
+
+        let options = WinHttpAutoproxyOptions {
+            dw_flags: WINHTTP_AUTOPROXY_CONFIG_URL,
+            dw_auto_detect_flags: 0,
+            lpsz_auto_config_url: pac_wide.as_ptr(),
+            lpv_reserved: std::ptr::null_mut(),
+            dw_reserved: 0,
+            f_auto_logon_if_challenged: 0,
+        };
+        let mut proxy_info = WinHttpProxyInfo {
+            dw_access_type: 0,
+            lpsz_proxy: std::ptr::null_mut(),
+            lpsz_proxy_bypass: std::ptr::null_mut(),
+        };
+
+        let ok = WinHttpGetProxyForUrl(session, url_wide.as_ptr(), &options, &mut proxy_info);
+        let result = if ok != 0 && proxy_info.dw_access_type == WINHTTP_ACCESS_TYPE_NAMED_PROXY {
+            let proxy_str = from_wide_ptr(proxy_info.lpsz_proxy);
+            let bypass_str = from_wide_ptr(proxy_info.lpsz_proxy_bypass);
+            proxy_str
+                .as_deref()
+                .and_then(parse_windows_proxy_server)
+                .map(|proxy_url| ProxyRoute {
+                    proxy_url,
+                    no_proxy: bypass_str
+                        .as_deref()
+                        .and_then(normalize_windows_proxy_override),
+                    source: "system-pac-proxy",
+                })
+        } else {
+            None
+        };
+
+        if !proxy_info.lpsz_proxy.is_null() {
+            let _ = GlobalFree(proxy_info.lpsz_proxy as *mut c_void);
+        }
+        if !proxy_info.lpsz_proxy_bypass.is_null() {
+            let _ = GlobalFree(proxy_info.lpsz_proxy_bypass as *mut c_void);
+        }
+        let _ = WinHttpCloseHandle(session);
+        result
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_os_system_proxy_route_blocking(target_url: &str) -> Option<ProxyRoute> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let settings = hkcu
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            KEY_READ,
+        )
+        .ok()?;
+
+    let proxy_enable = settings.get_value::<u32, _>("ProxyEnable").unwrap_or(0);
+    if proxy_enable != 0 {
+        if let Ok(raw_server) = settings.get_value::<String, _>("ProxyServer") {
+            if let Some(proxy_url) = parse_windows_proxy_server(&raw_server) {
+                let no_proxy = settings
+                    .get_value::<String, _>("ProxyOverride")
+                    .ok()
+                    .and_then(|raw| normalize_windows_proxy_override(&raw));
+                return Some(ProxyRoute {
+                    proxy_url,
+                    no_proxy,
+                    source: "system-proxy",
+                });
+            }
+        }
+    }
+
+    if let Ok(pac_url) = settings.get_value::<String, _>("AutoConfigURL") {
+        let pac_trimmed = pac_url.trim();
+        if !pac_trimmed.is_empty() {
+            return resolve_windows_pac_proxy(pac_trimmed, target_url);
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn read_os_system_proxy_route_blocking(_target_url: &str) -> Option<ProxyRoute> {
+    let output = std::process::Command::new("scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_macos_scutil_proxy_output(&stdout)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn read_os_system_proxy_route_blocking(_target_url: &str) -> Option<ProxyRoute> {
+    None
+}
+
+async fn resolve_network_routes(target_url: &str) -> Vec<NetworkRoute> {
+    let env_proxy = read_env_proxy_route();
+    let target_owned = target_url.to_string();
+    let os_proxy = tokio::task::spawn_blocking(move || {
+        read_os_system_proxy_route_blocking(&target_owned)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let mut routes: Vec<NetworkRoute> = Vec::new();
+    if let Some(env_route) = env_proxy {
+        routes.push(NetworkRoute::Proxy(env_route));
+    }
+    if let Some(sys_route) = os_proxy {
+        let duplicate = routes.iter().any(|existing| match existing {
+            NetworkRoute::Proxy(p) => p.proxy_url.eq_ignore_ascii_case(&sys_route.proxy_url),
+            NetworkRoute::Direct => false,
+        });
+        if !duplicate {
+            routes.push(NetworkRoute::Proxy(sys_route));
+        }
+    }
+    routes.push(NetworkRoute::Direct);
+    routes
+}
+
+fn build_http_client_for_route(
+    route: &NetworkRoute,
+    user_agent: &str,
+    connect_timeout: Duration,
+    total_timeout: Option<Duration>,
+    redirect_policy: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
+    // Always call `.no_proxy()` first so reqwest's built-in env matcher never tries to
+    // tunnel HTTPS over an unsupported `ALL_PROXY=socks5://...` variable.
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(connect_timeout)
+        .tcp_keepalive(Some(TCP_KEEPALIVE_INTERVAL))
+        .redirect(redirect_policy)
+        .user_agent(user_agent);
+
+    if let Some(timeout) = total_timeout {
+        builder = builder.timeout(timeout);
+    }
+
+    if let NetworkRoute::Proxy(proxy_route) = route {
+        let mut proxy = reqwest::Proxy::all(&proxy_route.proxy_url)
+            .map_err(|e| format!("代理地址无效 ({}): {e}", proxy_route.proxy_url))?;
+        if let Some(no_proxy_raw) = proxy_route.no_proxy.as_deref() {
+            proxy = proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy_raw));
+        }
+        builder = builder.proxy(proxy);
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+}
+
+fn collect_error_chain(err: &dyn StdError) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut current = err.source();
+    let mut depth = 0usize;
+    while let Some(src) = current {
+        let text = src.to_string();
+        if !text.is_empty() && !parts.iter().any(|p| p == &text) {
+            parts.push(text);
+        }
+        current = src.source();
+        depth += 1;
+        if depth >= 6 {
+            break;
+        }
+    }
+    parts.join(" -> ")
+}
+
+/// Formats a `reqwest::Error` with its full root-cause chain into an actionable message.
+pub fn format_download_error_summary(chain: &str, is_proxy_route: bool, has_partial: bool) -> String {
+    let lower = chain.to_ascii_lowercase();
+    let resume_hint = if has_partial {
+        "（已保留断点进度，点击重试可断点续传）"
+    } else {
+        ""
+    };
+
+    if lower.contains("untrusted redirect") {
+        return format!("下载重定向到不受信任的地址，已拦截：{chain}");
+    }
+    if lower.contains("too many redirects") {
+        return format!("下载重定向次数过多：{chain}");
+    }
+    if is_proxy_route
+        && (lower.contains("connection refused")
+            || lower.contains("actively refused")
+            || lower.contains("proxy")
+            || lower.contains("tunnel")
+            || lower.contains("407"))
+    {
+        return format!(
+            "系统代理连接失败，请检查代理软件是否正常运行后重试{resume_hint}：{chain}"
+        );
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return format!("连接或下载超时，请检查网络连接或代理设置后重试{resume_hint}：{chain}");
+    }
+    if lower.contains("dns")
+        || lower.contains("failed to lookup")
+        || lower.contains("no such host")
+    {
+        return format!("域名解析失败，请检查网络或代理设置后重试{resume_hint}：{chain}");
+    }
+    if lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+        || lower.contains("unexpected eof")
+    {
+        return format!(
+            "HTTPS 安全连接中断或握手失败，请检查网络/代理设置后重试{resume_hint}：{chain}"
+        );
+    }
+    if lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("connection closed")
+        || lower.contains("forcibly closed")
+    {
+        return format!("网络连接被重置{resume_hint}：{chain}");
+    }
+    format!("下载失败{resume_hint}：{chain}")
+}
+
+fn format_reqwest_download_error(
+    err: &reqwest::Error,
+    route: &NetworkRoute,
+    has_partial: bool,
+) -> String {
+    let chain = collect_error_chain(err);
+    format_download_error_summary(&chain, matches!(route, NetworkRoute::Proxy(_)), has_partial)
+}
+
 pub fn sanitize_asset_filename(raw: &str, target_os: &str) -> String {
     let fallback = if target_os.eq_ignore_ascii_case("macos") {
         "orion-studio-update.dmg"
@@ -338,8 +1120,9 @@ pub fn verify_installer_header(prefix: &[u8], target_os: &str) -> Result<(), Str
     if head_lower.starts_with("<!doctype")
         || head_lower.starts_with("<html")
         || head_lower.starts_with("<?xml")
+        || head_lower.starts_with("{\"")
     {
-        return Err("下载返回了网页或错误页面而非安装包文件".to_string());
+        return Err("下载返回了网页或错误响应而非安装包文件".to_string());
     }
 
     if target_os.eq_ignore_ascii_case("windows") {
@@ -751,10 +1534,28 @@ open -n "$TARGET_APP" >/dev/null 2>&1 || open "$TARGET_APP" >/dev/null 2>&1 || t
 "#
 }
 
-fn select_preferred_asset_for_os(
+fn asset_matches_x64(lower_name: &str) -> bool {
+    lower_name.contains("x64")
+        || lower_name.contains("x86_64")
+        || lower_name.contains("amd64")
+        || lower_name.contains("win64")
+}
+
+fn asset_matches_arm64(lower_name: &str) -> bool {
+    lower_name.contains("aarch64") || lower_name.contains("arm64")
+}
+
+fn asset_matches_windows_setup(lower_name: &str) -> bool {
+    lower_name.contains("setup")
+        || lower_name.contains("installer")
+        || lower_name.contains("nsis")
+}
+
+fn select_preferred_asset_for_os_and_arch(
     assets: &[GithubReleaseAsset],
     release_url: &str,
     target_os: &str,
+    target_arch: &str,
 ) -> SelectedReleaseAsset {
     let make_selected = |asset: &GithubReleaseAsset| SelectedReleaseAsset {
         download_url: asset.browser_download_url.trim().to_string(),
@@ -763,6 +1564,10 @@ fn select_preferred_asset_for_os(
         asset_sha256: parse_sha256_digest(asset.digest.as_deref()),
         can_direct_install: true,
     };
+
+    let arch_lower = target_arch.trim().to_ascii_lowercase();
+    let is_arm64_host = arch_lower == "aarch64" || arch_lower == "arm64";
+    let is_x64_host = arch_lower == "x86_64" || arch_lower == "x64" || arch_lower == "amd64";
 
     if target_os.eq_ignore_ascii_case("macos") {
         let valid_dmg_assets: Vec<&GithubReleaseAsset> = assets
@@ -774,22 +1579,44 @@ fn select_preferred_asset_for_os(
             })
             .collect();
 
-        if let Some(arm_dmg) = valid_dmg_assets.iter().find(|asset| {
-            let lower = asset.name.to_ascii_lowercase();
-            lower.contains("aarch64") || lower.contains("arm64")
-        }) {
-            return make_selected(arm_dmg);
-        }
+        if is_x64_host {
+            if let Some(x64_dmg) = valid_dmg_assets.iter().find(|asset| {
+                let lower = asset.name.to_ascii_lowercase();
+                asset_matches_x64(&lower) || lower.contains("intel")
+            }) {
+                return make_selected(x64_dmg);
+            }
+            if let Some(universal_dmg) = valid_dmg_assets
+                .iter()
+                .find(|asset| asset.name.to_ascii_lowercase().contains("universal"))
+            {
+                return make_selected(universal_dmg);
+            }
+            if let Some(generic_dmg) = valid_dmg_assets.iter().find(|asset| {
+                let lower = asset.name.to_ascii_lowercase();
+                !asset_matches_arm64(&lower)
+            }) {
+                return make_selected(generic_dmg);
+            }
+            // Do not hand an Apple Silicon-only DMG to an Intel Mac for silent in-place overwrite.
+        } else {
+            if let Some(arm_dmg) = valid_dmg_assets
+                .iter()
+                .find(|asset| asset_matches_arm64(&asset.name.to_ascii_lowercase()))
+            {
+                return make_selected(arm_dmg);
+            }
 
-        if let Some(universal_dmg) = valid_dmg_assets
-            .iter()
-            .find(|asset| asset.name.to_ascii_lowercase().contains("universal"))
-        {
-            return make_selected(universal_dmg);
-        }
+            if let Some(universal_dmg) = valid_dmg_assets
+                .iter()
+                .find(|asset| asset.name.to_ascii_lowercase().contains("universal"))
+            {
+                return make_selected(universal_dmg);
+            }
 
-        if let Some(first_dmg) = valid_dmg_assets.first() {
-            return make_selected(first_dmg);
+            if let Some(first_dmg) = valid_dmg_assets.first() {
+                return make_selected(first_dmg);
+            }
         }
     } else if target_os.eq_ignore_ascii_case("windows") {
         let valid_exe_assets: Vec<&GithubReleaseAsset> = assets
@@ -797,22 +1624,47 @@ fn select_preferred_asset_for_os(
             .filter(|asset| {
                 let name = asset.name.trim().to_ascii_lowercase();
                 let url = asset.browser_download_url.trim();
-                name.ends_with(".exe") && !url.is_empty()
+                name.ends_with(".exe") && !name.contains("uninstall") && !url.is_empty()
             })
             .collect();
 
+        if is_arm64_host {
+            if let Some(setup_arm64) = valid_exe_assets.iter().find(|asset| {
+                let lower = asset.name.to_ascii_lowercase();
+                asset_matches_windows_setup(&lower) && asset_matches_arm64(&lower)
+            }) {
+                return make_selected(setup_arm64);
+            }
+        }
+
         if let Some(setup_x64) = valid_exe_assets.iter().find(|asset| {
             let lower = asset.name.to_ascii_lowercase();
-            lower.contains("setup") && lower.contains("x64")
+            asset_matches_windows_setup(&lower) && asset_matches_x64(&lower)
         }) {
             return make_selected(setup_x64);
         }
 
+        if let Some(setup_non_arm64) = valid_exe_assets.iter().find(|asset| {
+            let lower = asset.name.to_ascii_lowercase();
+            asset_matches_windows_setup(&lower) && !asset_matches_arm64(&lower)
+        }) {
+            return make_selected(setup_non_arm64);
+        }
+
         if let Some(setup_exe) = valid_exe_assets
             .iter()
-            .find(|asset| asset.name.to_ascii_lowercase().contains("setup"))
+            .find(|asset| asset_matches_windows_setup(&asset.name.to_ascii_lowercase()))
         {
             return make_selected(setup_exe);
+        }
+
+        if !is_arm64_host {
+            if let Some(non_arm_exe) = valid_exe_assets
+                .iter()
+                .find(|asset| !asset_matches_arm64(&asset.name.to_ascii_lowercase()))
+            {
+                return make_selected(non_arm_exe);
+            }
         }
 
         if let Some(first_exe) = valid_exe_assets.first() {
@@ -835,8 +1687,27 @@ fn select_preferred_asset_for_os(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn select_preferred_asset_for_os(
+    assets: &[GithubReleaseAsset],
+    release_url: &str,
+    target_os: &str,
+) -> SelectedReleaseAsset {
+    let default_arch = if target_os.eq_ignore_ascii_case("macos") {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    select_preferred_asset_for_os_and_arch(assets, release_url, target_os, default_arch)
+}
+
 fn select_preferred_asset(assets: &[GithubReleaseAsset], release_url: &str) -> SelectedReleaseAsset {
-    select_preferred_asset_for_os(assets, release_url, std::env::consts::OS)
+    select_preferred_asset_for_os_and_arch(
+        assets,
+        release_url,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
 }
 
 fn build_update_info(current_version: &str, release: &GithubReleaseResponse) -> GithubUpdateInfo {
@@ -899,7 +1770,7 @@ fn build_update_info(current_version: &str, release: &GithubReleaseResponse) -> 
     }
 }
 
-fn cleanup_updates_dir(updates_dir: &Path, keep_filename: Option<&str>) {
+fn cleanup_updates_dir(updates_dir: &Path, keep_filenames: &[&str]) {
     let Ok(entries) = fs::read_dir(updates_dir) else {
         return;
     };
@@ -907,10 +1778,8 @@ fn cleanup_updates_dir(updates_dir: &Path, keep_filename: Option<&str>) {
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if let Some(keep) = keep_filename {
-            if name_str == keep {
-                continue;
-            }
+        if keep_filenames.iter().any(|keep| *keep == name_str) {
+            continue;
         }
         if path.is_dir() {
             let _ = fs::remove_dir_all(&path);
@@ -934,12 +1803,213 @@ fn cleanup_stale_updates_if_idle(app: &AppHandle) {
     }
     let updates_dir = state.cache_dir.join("updates");
     if updates_dir.exists() {
-        cleanup_updates_dir(&updates_dir, None);
+        cleanup_updates_dir(&updates_dir, &[]);
     }
 }
 
+fn extract_tag_from_release_url(raw_url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw_url.trim()).ok()?;
+    let path = parsed.path().trim_end_matches('/');
+    let (_, tag) = path.rsplit_once("/releases/tag/")?;
+    let trimmed = tag.trim();
+    if trimmed.is_empty() || trimmed.contains('/') {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_github_expanded_assets_html(tag: &str, html: &str) -> Vec<GithubReleaseAsset> {
+    let needle = format!("/releases/download/{tag}/");
+    let mut assets = Vec::new();
+
+    for block in html.split("<li").skip(1) {
+        let Some(href_pos) = block.find("href=\"") else {
+            continue;
+        };
+        let after_href = &block[href_pos + 6..];
+        let Some(href_end) = after_href.find('"') else {
+            continue;
+        };
+        let href = &after_href[..href_end];
+        let Some(rel_idx) = href.find(&needle) else {
+            continue;
+        };
+        let raw_name = &href[rel_idx + needle.len()..];
+        if raw_name.is_empty() || raw_name.contains('/') {
+            continue;
+        }
+        let decoded_name = urlencoding::decode(raw_name)
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| raw_name.to_string());
+
+        let browser_download_url = if href.starts_with("https://") {
+            href.to_string()
+        } else if href.starts_with('/') {
+            format!("https://github.com{href}")
+        } else {
+            format!("{GITHUB_REPO_BASE_URL}/releases/download/{tag}/{raw_name}")
+        };
+
+        let digest = block.find("sha256:").and_then(|pos| {
+            let candidate = &block[pos..];
+            let end = candidate
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != ':')
+                .unwrap_or(candidate.len());
+            parse_sha256_digest(Some(&candidate[..end])).map(|hex64| format!("sha256:{hex64}"))
+        });
+
+        assets.push(GithubReleaseAsset {
+            name: decoded_name,
+            browser_download_url,
+            size: 0,
+            digest,
+        });
+    }
+
+    assets
+}
+
+async fn fetch_latest_release_via_api(
+    route: &NetworkRoute,
+    user_agent: &str,
+) -> Result<GithubReleaseResponse, String> {
+    let client = build_http_client_for_route(
+        route,
+        user_agent,
+        REQUEST_CONNECT_TIMEOUT,
+        Some(REQUEST_TIMEOUT),
+        reqwest::redirect::Policy::limited(5),
+    )?;
+
+    let response = client
+        .get(GITHUB_LATEST_RELEASE_URL)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "GitHub update check request failed ({}): {}",
+                route.label(),
+                collect_error_chain(&e)
+            )
+        })?;
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!(
+            "GitHub Releases API returned HTTP {} ({})",
+            status.as_u16(),
+            route.label()
+        ));
+    }
+
+    response
+        .json::<GithubReleaseResponse>()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub release metadata: {e}"))
+}
+
+/// Rate-limit-free web fallback when `api.github.com` returns HTTP 403/429 or fails.
+/// Resolves `/releases/latest` -> `/releases/tag/<tag>`, then fetches `/releases/expanded_assets/<tag>`.
+async fn fetch_latest_release_via_web_fallback(
+    route: &NetworkRoute,
+    user_agent: &str,
+) -> Result<GithubReleaseResponse, String> {
+    let no_redirect_client = build_http_client_for_route(
+        route,
+        user_agent,
+        REQUEST_CONNECT_TIMEOUT,
+        Some(REQUEST_TIMEOUT),
+        reqwest::redirect::Policy::none(),
+    )?;
+
+    let head_resp = no_redirect_client
+        .get(GITHUB_LATEST_RELEASE_WEB_URL)
+        .header(reqwest::header::ACCEPT, "text/html")
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "GitHub web latest release request failed ({}): {}",
+                route.label(),
+                collect_error_chain(&e)
+            )
+        })?;
+
+    let tag = head_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(extract_tag_from_release_url)
+        .or_else(|| extract_tag_from_release_url(head_resp.url().as_str()))
+        .ok_or_else(|| {
+            format!(
+                "GitHub web fallback could not resolve latest release tag (HTTP {})",
+                head_resp.status().as_u16()
+            )
+        })?;
+
+    let assets_url = format!("{GITHUB_REPO_BASE_URL}/releases/expanded_assets/{tag}");
+    let follow_client = build_http_client_for_route(
+        route,
+        user_agent,
+        REQUEST_CONNECT_TIMEOUT,
+        Some(REQUEST_TIMEOUT),
+        reqwest::redirect::Policy::limited(5),
+    )?;
+    let assets_resp = follow_client
+        .get(&assets_url)
+        .header(reqwest::header::ACCEPT, "text/html")
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "GitHub expanded assets request failed ({}): {}",
+                route.label(),
+                collect_error_chain(&e)
+            )
+        })?;
+
+    if !assets_resp.status().is_success() {
+        return Err(format!(
+            "GitHub expanded assets returned HTTP {}",
+            assets_resp.status().as_u16()
+        ));
+    }
+
+    let html = assets_resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read GitHub expanded assets HTML: {e}"))?;
+
+    let assets = parse_github_expanded_assets_html(&tag, &html);
+    let published_at = html.find("datetime=\"").and_then(|pos| {
+        let rest = &html[pos + 10..];
+        let end = rest.find('"')?;
+        let val = rest[..end].trim();
+        if val.is_empty() {
+            None
+        } else {
+            Some(val.to_string())
+        }
+    });
+
+    Ok(GithubReleaseResponse {
+        tag_name: tag.clone(),
+        name: Some(format!("Orion Studio {tag}")),
+        body: None,
+        html_url: format!("{GITHUB_REPO_BASE_URL}/releases/tag/{tag}"),
+        published_at,
+        draft: false,
+        prerelease: false,
+        assets,
+    })
+}
+
 /// Check GitHub Releases for a newer version of Orion Studio (Open-Source Edition).
-/// Caches successful checks in memory for 6 hours unless `force == Some(true)`.
+/// Caches successful checks in memory for 6 hours (or 2 minutes when an update lacks platform
+/// assets yet) unless `force == Some(true)`.
 #[tauri::command]
 pub async fn app_check_github_update(
     app: AppHandle,
@@ -966,32 +2036,46 @@ async fn app_check_github_update_inner(
 
     let current_version = env!("CARGO_PKG_VERSION");
     let user_agent = format!("OrionStudio/{current_version}");
+    let routes = resolve_network_routes(GITHUB_LATEST_RELEASE_URL).await;
 
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let mut last_error = String::new();
+    let mut fetched_release: Option<GithubReleaseResponse> = None;
 
-    let response = client
-        .get(GITHUB_LATEST_RELEASE_URL)
-        .header(reqwest::header::USER_AGENT, user_agent)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("GitHub update check request failed: {e}"))?;
-
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!(
-            "GitHub Releases API returned HTTP {}",
-            status.as_u16()
-        ));
+    for route in &routes {
+        match fetch_latest_release_via_api(route, &user_agent).await {
+            Ok(release) => {
+                fetched_release = Some(release);
+                break;
+            }
+            Err(err) => {
+                last_error = err;
+            }
+        }
     }
 
-    let release = response
-        .json::<GithubReleaseResponse>()
-        .await
-        .map_err(|e| format!("Failed to parse GitHub release metadata: {e}"))?;
+    if fetched_release.is_none() {
+        for route in &routes {
+            match fetch_latest_release_via_web_fallback(route, &user_agent).await {
+                Ok(release) => {
+                    fetched_release = Some(release);
+                    break;
+                }
+                Err(err) => {
+                    if last_error.is_empty() {
+                        last_error = err;
+                    }
+                }
+            }
+        }
+    }
+
+    let release = fetched_release.ok_or_else(|| {
+        if last_error.is_empty() {
+            "GitHub update check failed".to_string()
+        } else {
+            last_error
+        }
+    })?;
 
     let info = build_update_info(current_version, &release);
     write_cached_update(info.clone(), Instant::now());
@@ -1389,6 +2473,130 @@ fn exit_app_for_update(app: &AppHandle) {
     app.exit(0);
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct PartialDownloadMeta {
+    target_version: String,
+    download_url: String,
+    asset_name: String,
+    expected_size: u64,
+    expected_sha256: Option<String>,
+}
+
+async fn wait_for_cancel(cancel_flag: &AtomicBool, notify: &tokio::sync::Notify) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if cancel_flag.load(AtomicOrdering::SeqCst) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+fn cleanup_partial_files(part_path: &Path, meta_path: &Path) {
+    let _ = fs::remove_file(part_path);
+    let _ = fs::remove_file(meta_path);
+}
+
+fn save_partial_meta(meta_path: &Path, meta: &PartialDownloadMeta) {
+    if let Ok(json) = serde_json::to_vec(meta) {
+        let _ = fs::write(meta_path, json);
+    }
+}
+
+fn load_resumable_part_offset(
+    part_path: &Path,
+    meta_path: &Path,
+    expected_meta: &PartialDownloadMeta,
+    target_os: &str,
+) -> u64 {
+    if !part_path.is_file() || !meta_path.is_file() {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    }
+    let stored_meta = fs::read(meta_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PartialDownloadMeta>(&bytes).ok());
+    if stored_meta.as_ref() != Some(expected_meta) {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    }
+    let Ok(file_meta) = fs::metadata(part_path) else {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    };
+    let len = file_meta.len();
+    if len == 0 || len > MAX_INSTALLER_BYTES {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    }
+    if expected_meta.expected_size > 0 && len > expected_meta.expected_size {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    }
+    let Ok(mut f) = fs::File::open(part_path) else {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    };
+    let mut prefix = [0u8; 128];
+    let Ok(n) = f.read(&mut prefix) else {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    };
+    if n >= 2 && verify_installer_header(&prefix[..n], target_os).is_err() {
+        cleanup_partial_files(part_path, meta_path);
+        return 0;
+    }
+    len
+}
+
+async fn rename_part_to_final_with_retry(part_path: &Path, final_path: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..6 {
+        #[cfg(target_os = "windows")]
+        if final_path.exists() {
+            let _ = fs::remove_file(final_path);
+        }
+        match fs::rename(part_path, final_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 5 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn format_mb_short(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 0.1 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    }
+}
+
+fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 425 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn is_proxy_transport_failure(err: &reqwest::Error, route: &NetworkRoute) -> bool {
+    if !matches!(route, NetworkRoute::Proxy(_)) {
+        return false;
+    }
+    let chain = collect_error_chain(err).to_ascii_lowercase();
+    err.is_connect()
+        || chain.contains("proxy")
+        || chain.contains("tunnel")
+        || chain.contains("connection refused")
+        || chain.contains("actively refused")
+        || chain.contains("407")
+}
+
 async fn run_update_pipeline(
     app: AppHandle,
     cache_dir: PathBuf,
@@ -1397,6 +2605,7 @@ async fn run_update_pipeline(
     input: StartUpdateInput,
 ) {
     let _slot_guard = UpdateSlotGuard { slot: cancel_slot };
+    let cancel_notify = update_cancel_notify().clone();
     let current_version = normalize_version_tag(env!("CARGO_PKG_VERSION"));
     let target_version = normalize_version_tag(&input.target_version);
     let safe_filename = sanitize_asset_filename(&input.asset_name, std::env::consts::OS);
@@ -1420,9 +2629,15 @@ async fn run_update_pipeline(
         return;
     }
 
+    let part_filename = format!("{safe_filename}.part");
+    let part_meta_filename = format!("{safe_filename}.part.json");
     let final_path = updates_dir.join(&safe_filename);
-    let part_path = updates_dir.join(format!("{safe_filename}.part"));
-    cleanup_updates_dir(&updates_dir, Some(&safe_filename));
+    let part_path = updates_dir.join(&part_filename);
+    let part_meta_path = updates_dir.join(&part_meta_filename);
+    cleanup_updates_dir(
+        &updates_dir,
+        &[&safe_filename, &part_filename, &part_meta_filename],
+    );
 
     // Reuse an already-downloaded verified installer if present (e.g. after UAC cancel + retry).
     let mut need_download = true;
@@ -1435,6 +2650,7 @@ async fn run_update_pipeline(
         ) {
             Ok(verified_size) => {
                 need_download = false;
+                cleanup_partial_files(&part_path, &part_meta_path);
                 emit_update_progress(
                     &app,
                     "downloading",
@@ -1469,169 +2685,66 @@ async fn run_update_pipeline(
     }
 
     if need_download {
-        let _ = fs::remove_file(&part_path);
+        let download_url = input.download_url.trim().to_string();
+        let part_meta = PartialDownloadMeta {
+            target_version: target_version.clone(),
+            download_url: download_url.clone(),
+            asset_name: safe_filename.clone(),
+            expected_size: input.expected_size,
+            expected_sha256: expected_sha256.clone(),
+        };
+
+        let mut downloaded_bytes = load_resumable_part_offset(
+            &part_path,
+            &part_meta_path,
+            &part_meta,
+            std::env::consts::OS,
+        );
+        let mut total_bytes: u64 = input.expected_size;
+        let mut server_total_bytes: Option<u64> = None;
+        let mut smoothed_speed: f64 = 0.0;
+        let mut download_completed =
+            input.expected_size > 0 && downloaded_bytes == input.expected_size;
+
+        let initial_pct = if total_bytes > 0 && downloaded_bytes > 0 {
+            ((downloaded_bytes as f64 / total_bytes as f64) * 90.0).min(90.0)
+        } else {
+            0.0
+        };
+        let initial_msg = if download_completed {
+            "已找到完整下载缓存，准备校验安装包…".to_string()
+        } else if downloaded_bytes > 0 {
+            format!(
+                "已找到断点缓存（{}），正在恢复下载…",
+                format_mb_short(downloaded_bytes)
+            )
+        } else {
+            "正在连接 GitHub Release 下载源…".to_string()
+        };
         emit_update_progress(
             &app,
             "downloading",
             &current_version,
             &target_version,
             &safe_filename,
+            downloaded_bytes,
+            total_bytes,
+            initial_pct,
             0,
-            input.expected_size,
-            0.0,
-            0,
-            "正在连接下载源…",
+            &initial_msg,
             None,
         );
 
         let user_agent = format!("OrionStudio/{current_version}");
-        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 8 {
-                attempt.error("Too many redirects while downloading update")
-            } else if !is_trusted_download_url(attempt.url().as_str()) {
-                attempt.error("Blocked untrusted redirect host during update download")
-            } else {
-                attempt.follow()
+        let routes = resolve_network_routes(&download_url).await;
+        let mut last_error = String::new();
+
+        'routes: for (route_idx, route) in routes.iter().enumerate() {
+            if download_completed {
+                break;
             }
-        });
-
-        let client = match reqwest::Client::builder()
-            .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-            .redirect(redirect_policy)
-            .user_agent(user_agent)
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                emit_update_progress(
-                    &app,
-                    "error",
-                    &current_version,
-                    &target_version,
-                    &safe_filename,
-                    0,
-                    input.expected_size,
-                    0.0,
-                    0,
-                    &format!("初始化下载客户端失败: {e}"),
-                    None,
-                );
-                return;
-            }
-        };
-
-        let mut response = match client.get(input.download_url.trim()).send().await {
-            Ok(resp) => resp,
-            Err(e) => {
-                emit_update_progress(
-                    &app,
-                    "error",
-                    &current_version,
-                    &target_version,
-                    &safe_filename,
-                    0,
-                    input.expected_size,
-                    0.0,
-                    0,
-                    &format!("下载请求失败: {e}"),
-                    None,
-                );
-                return;
-            }
-        };
-
-        if !response.status().is_success() {
-            emit_update_progress(
-                &app,
-                "error",
-                &current_version,
-                &target_version,
-                &safe_filename,
-                0,
-                input.expected_size,
-                0.0,
-                0,
-                &format!("下载服务器返回 HTTP {}", response.status().as_u16()),
-                None,
-            );
-            return;
-        }
-
-        if let Some(content_type) = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-        {
-            if content_type.to_ascii_lowercase().contains("text/html") {
-                emit_update_progress(
-                    &app,
-                    "error",
-                    &current_version,
-                    &target_version,
-                    &safe_filename,
-                    0,
-                    input.expected_size,
-                    0.0,
-                    0,
-                    "下载链接返回了 HTML 页面而非二进制安装包",
-                    None,
-                );
-                return;
-            }
-        }
-
-        let server_content_length = response.content_length();
-        let total_bytes = server_content_length.unwrap_or(input.expected_size);
-        if total_bytes > MAX_INSTALLER_BYTES {
-            emit_update_progress(
-                &app,
-                "error",
-                &current_version,
-                &target_version,
-                &safe_filename,
-                0,
-                total_bytes,
-                0.0,
-                0,
-                "安装包体积超出安全限制（512 MB）",
-                None,
-            );
-            return;
-        }
-
-        let file = match fs::File::create(&part_path) {
-            Ok(f) => f,
-            Err(e) => {
-                emit_update_progress(
-                    &app,
-                    "error",
-                    &current_version,
-                    &target_version,
-                    &safe_filename,
-                    0,
-                    total_bytes,
-                    0.0,
-                    0,
-                    &format!("创建临时下载文件失败: {e}"),
-                    None,
-                );
-                return;
-            }
-        };
-        let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        let mut hasher = Sha256::new();
-        let mut header_prefix = Vec::with_capacity(128);
-
-        let mut downloaded_bytes: u64 = 0;
-        let started_at = Instant::now();
-        let mut last_emit_at = Instant::now();
-        let mut last_emit_bytes: u64 = 0;
-        let mut smoothed_speed: f64 = 0.0;
-
-        loop {
             if cancel_flag.load(AtomicOrdering::SeqCst) {
-                drop(writer);
-                let _ = fs::remove_file(&part_path);
+                cleanup_partial_files(&part_path, &part_meta_path);
                 emit_update_progress(
                     &app,
                     "cancelled",
@@ -1648,114 +2761,86 @@ async fn run_update_pipeline(
                 return;
             }
 
-            let chunk_res = tokio::time::timeout(DOWNLOAD_CHUNK_TIMEOUT, response.chunk()).await;
-            let chunk = match chunk_res {
-                Ok(Ok(Some(bytes))) => bytes,
-                Ok(Ok(None)) => break,
-                Ok(Err(e)) => {
-                    drop(writer);
-                    let _ = fs::remove_file(&part_path);
-                    emit_update_progress(
-                        &app,
-                        "error",
-                        &current_version,
-                        &target_version,
-                        &safe_filename,
-                        downloaded_bytes,
-                        total_bytes,
-                        0.0,
-                        0,
-                        &format!("下载流中断: {e}"),
-                        None,
-                    );
-                    return;
+            let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    attempt.error("Too many redirects while downloading update")
+                } else if !is_trusted_redirect_url(attempt.url().as_str()) {
+                    let host = attempt.url().host_str().unwrap_or("unknown").to_string();
+                    attempt.error(format!(
+                        "Blocked untrusted redirect host '{host}' during update download"
+                    ))
+                } else {
+                    attempt.follow()
                 }
-                Err(_) => {
-                    drop(writer);
-                    let _ = fs::remove_file(&part_path);
-                    emit_update_progress(
-                        &app,
-                        "error",
-                        &current_version,
-                        &target_version,
-                        &safe_filename,
-                        downloaded_bytes,
-                        total_bytes,
-                        0.0,
-                        0,
-                        "下载超时，请检查网络连接后重试",
-                        None,
-                    );
-                    return;
+            });
+
+            let client = match build_http_client_for_route(
+                route,
+                &user_agent,
+                DOWNLOAD_CONNECT_TIMEOUT,
+                None,
+                redirect_policy,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    last_error = e;
+                    continue 'routes;
                 }
             };
 
-            if downloaded_bytes.saturating_add(chunk.len() as u64) > MAX_INSTALLER_BYTES {
-                drop(writer);
-                let _ = fs::remove_file(&part_path);
-                emit_update_progress(
-                    &app,
-                    "error",
-                    &current_version,
-                    &target_version,
-                    &safe_filename,
-                    downloaded_bytes,
-                    total_bytes,
-                    0.0,
-                    0,
-                    "安装包体积超出安全限制（512 MB）",
-                    None,
-                );
-                return;
-            }
+            let route_display = match route {
+                NetworkRoute::Proxy(p) => {
+                    if p.source == "env-proxy" {
+                        "代理"
+                    } else {
+                        "系统代理"
+                    }
+                }
+                NetworkRoute::Direct => "直连",
+            };
 
-            if header_prefix.len() < 128 {
-                let take = (128 - header_prefix.len()).min(chunk.len());
-                header_prefix.extend_from_slice(&chunk[..take]);
-            }
-            hasher.update(&chunk);
+            for attempt in 1..=MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE {
+                if cancel_flag.load(AtomicOrdering::SeqCst) {
+                    cleanup_partial_files(&part_path, &part_meta_path);
+                    emit_update_progress(
+                        &app,
+                        "cancelled",
+                        &current_version,
+                        &target_version,
+                        &safe_filename,
+                        downloaded_bytes,
+                        total_bytes,
+                        0.0,
+                        0,
+                        "已取消更新下载",
+                        None,
+                    );
+                    return;
+                }
 
-            if let Err(e) = writer.write_all(&chunk) {
-                drop(writer);
-                let _ = fs::remove_file(&part_path);
-                emit_update_progress(
-                    &app,
-                    "error",
-                    &current_version,
-                    &target_version,
-                    &safe_filename,
-                    downloaded_bytes,
-                    total_bytes,
-                    0.0,
-                    0,
-                    &format!("写入安装包文件失败: {e}"),
-                    None,
-                );
-                return;
-            }
-
-            downloaded_bytes += chunk.len() as u64;
-
-            let now = Instant::now();
-            let elapsed_since_emit = now.saturating_duration_since(last_emit_at);
-            let bytes_since_emit = downloaded_bytes.saturating_sub(last_emit_bytes);
-            if elapsed_since_emit >= PROGRESS_EMIT_INTERVAL
-                || bytes_since_emit >= PROGRESS_EMIT_BYTES_STEP
-            {
-                let total_elapsed = now.saturating_duration_since(started_at).as_secs_f64();
-                let inst_speed = if elapsed_since_emit.as_secs_f64() > 0.02 {
-                    bytes_since_emit as f64 / elapsed_since_emit.as_secs_f64()
-                } else if total_elapsed > 0.01 {
-                    downloaded_bytes as f64 / total_elapsed
+                let connect_msg = if downloaded_bytes > 0 {
+                    if attempt > 1 {
+                        format!(
+                            "正在通过{route_display}断点续传重试（{attempt}/{MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE}，已下载 {}）…",
+                            format_mb_short(downloaded_bytes)
+                        )
+                    } else {
+                        format!(
+                            "正在通过{route_display}断点续传（已下载 {}）…",
+                            format_mb_short(downloaded_bytes)
+                        )
+                    }
+                } else if route_idx > 0 && attempt == 1 {
+                    format!("代理不可用，正在切换{route_display}模式连接 GitHub Release…")
+                } else if attempt > 1 {
+                    format!(
+                        "正在通过{route_display}重新连接下载源（{attempt}/{MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE}）…"
+                    )
                 } else {
-                    0.0
+                    format!("正在通过{route_display}连接 GitHub Release 下载源…")
                 };
-                smoothed_speed = if smoothed_speed <= 0.0 {
-                    inst_speed
-                } else {
-                    smoothed_speed * 0.65 + inst_speed * 0.35
-                };
-                let pct = if total_bytes > 0 {
+
+                let connect_pct = if total_bytes > 0 && downloaded_bytes > 0 {
                     ((downloaded_bytes as f64 / total_bytes as f64) * 90.0).min(90.0)
                 } else {
                     0.0
@@ -1768,41 +2853,640 @@ async fn run_update_pipeline(
                     &safe_filename,
                     downloaded_bytes,
                     total_bytes,
-                    pct,
-                    smoothed_speed.round() as u64,
-                    "正在下载更新安装包…",
+                    connect_pct,
+                    0,
+                    &connect_msg,
                     None,
                 );
-                last_emit_at = now;
-                last_emit_bytes = downloaded_bytes;
+
+                let mut req = client
+                    .get(&download_url)
+                    .header(reqwest::header::ACCEPT, "application/octet-stream, */*;q=0.8");
+                let requested_resume_offset = downloaded_bytes;
+                if requested_resume_offset > 0 {
+                    req = req.header(
+                        reqwest::header::RANGE,
+                        format!("bytes={requested_resume_offset}-"),
+                    );
+                }
+
+                let send_outcome = tokio::select! {
+                    _ = wait_for_cancel(&cancel_flag, &cancel_notify) => None,
+                    res = tokio::time::timeout(DOWNLOAD_RESPONSE_TIMEOUT, req.send()) => Some(res),
+                };
+
+                let Some(send_timed) = send_outcome else {
+                    cleanup_partial_files(&part_path, &part_meta_path);
+                    emit_update_progress(
+                        &app,
+                        "cancelled",
+                        &current_version,
+                        &target_version,
+                        &safe_filename,
+                        downloaded_bytes,
+                        total_bytes,
+                        0.0,
+                        0,
+                        "已取消更新下载",
+                        None,
+                    );
+                    return;
+                };
+
+                let mut response = match send_timed {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(e)) => {
+                        let proxy_fail = is_proxy_transport_failure(&e, route);
+                        last_error =
+                            format_reqwest_download_error(&e, route, downloaded_bytes > 0);
+                        if proxy_fail && route_idx + 1 < routes.len() {
+                            continue 'routes;
+                        }
+                        if attempt < MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE {
+                            let delay = Duration::from_secs(1u64 << (attempt - 1));
+                            let cancelled = tokio::select! {
+                                _ = wait_for_cancel(&cancel_flag, &cancel_notify) => true,
+                                _ = tokio::time::sleep(delay) => false,
+                            };
+                            if cancelled {
+                                cleanup_partial_files(&part_path, &part_meta_path);
+                                emit_update_progress(
+                                    &app,
+                                    "cancelled",
+                                    &current_version,
+                                    &target_version,
+                                    &safe_filename,
+                                    downloaded_bytes,
+                                    total_bytes,
+                                    0.0,
+                                    0,
+                                    "已取消更新下载",
+                                    None,
+                                );
+                                return;
+                            }
+                            continue;
+                        }
+                        continue 'routes;
+                    }
+                    Err(_) => {
+                        last_error = if downloaded_bytes > 0 {
+                            format!(
+                                "连接下载源响应超时（{route_display}，已保留断点进度，点击重试可继续下载）"
+                            )
+                        } else {
+                            format!("连接 GitHub Release 下载源超时（{route_display}）")
+                        };
+                        if matches!(route, NetworkRoute::Proxy(_)) && route_idx + 1 < routes.len() {
+                            continue 'routes;
+                        }
+                        if attempt < MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE {
+                            let delay = Duration::from_secs(1u64 << (attempt - 1));
+                            let cancelled = tokio::select! {
+                                _ = wait_for_cancel(&cancel_flag, &cancel_notify) => true,
+                                _ = tokio::time::sleep(delay) => false,
+                            };
+                            if cancelled {
+                                cleanup_partial_files(&part_path, &part_meta_path);
+                                emit_update_progress(
+                                    &app,
+                                    "cancelled",
+                                    &current_version,
+                                    &target_version,
+                                    &safe_filename,
+                                    downloaded_bytes,
+                                    total_bytes,
+                                    0.0,
+                                    0,
+                                    "已取消更新下载",
+                                    None,
+                                );
+                                return;
+                            }
+                            continue;
+                        }
+                        continue 'routes;
+                    }
+                };
+
+                let status = response.status();
+                if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                    let unsatisfied_total = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range_unsatisfied_total);
+                    let already_complete = (input.expected_size > 0
+                        && downloaded_bytes == input.expected_size)
+                        || unsatisfied_total.is_some_and(|t| t == downloaded_bytes);
+                    if already_complete {
+                        if let Some(t) = unsatisfied_total {
+                            server_total_bytes = Some(t);
+                            total_bytes = t;
+                        }
+                        download_completed = true;
+                        break 'routes;
+                    }
+                    last_error = format!(
+                        "断点续传偏移无效（HTTP 416，已重置下载缓存；{route_display}）"
+                    );
+                    cleanup_partial_files(&part_path, &part_meta_path);
+                    downloaded_bytes = 0;
+                    server_total_bytes = None;
+                    continue;
+                }
+
+                if status == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                    last_error = format!("系统代理需要身份验证（HTTP 407）");
+                    if route_idx + 1 < routes.len() {
+                        continue 'routes;
+                    }
+                    break 'routes;
+                }
+
+                if !status.is_success() {
+                    last_error = format!("下载服务器返回 HTTP {}（{route_display}）", status.as_u16());
+                    if is_retryable_http_status(status) && attempt < MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE
+                    {
+                        let delay = Duration::from_secs(1u64 << (attempt - 1));
+                        let cancelled = tokio::select! {
+                            _ = wait_for_cancel(&cancel_flag, &cancel_notify) => true,
+                            _ = tokio::time::sleep(delay) => false,
+                        };
+                        if cancelled {
+                            cleanup_partial_files(&part_path, &part_meta_path);
+                            emit_update_progress(
+                                &app,
+                                "cancelled",
+                                &current_version,
+                                &target_version,
+                                &safe_filename,
+                                downloaded_bytes,
+                                total_bytes,
+                                0.0,
+                                0,
+                                "已取消更新下载",
+                                None,
+                            );
+                            return;
+                        }
+                        continue;
+                    }
+                    if matches!(route, NetworkRoute::Proxy(_)) && route_idx + 1 < routes.len() {
+                        continue 'routes;
+                    }
+                    if !is_retryable_http_status(status) {
+                        break 'routes;
+                    }
+                    continue 'routes;
+                }
+
+                if let Some(content_type) = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    if is_rejected_installer_content_type(content_type) {
+                        last_error = format!(
+                            "下载链接返回了非安装包内容（Content-Type: {content_type}）"
+                        );
+                        if matches!(route, NetworkRoute::Proxy(_)) && route_idx + 1 < routes.len() {
+                            continue 'routes;
+                        }
+                        break 'routes;
+                    }
+                }
+
+                let response_content_len = response.content_length();
+                let resuming_from_offset = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                    let parsed_range = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range_header);
+                    match parsed_range {
+                        Some((start, _end, maybe_total))
+                            if requested_resume_offset > 0 && start == requested_resume_offset =>
+                        {
+                            if let Some(rt) = maybe_total {
+                                server_total_bytes = Some(rt);
+                                total_bytes = rt;
+                            } else if let Some(cl) = response_content_len {
+                                let inferred = requested_resume_offset.saturating_add(cl);
+                                server_total_bytes = Some(inferred);
+                                total_bytes = inferred;
+                            }
+                            true
+                        }
+                        _ => {
+                            // Server sent unexpected Content-Range; reset cleanly and retry from 0.
+                            last_error = format!(
+                                "服务器返回的断点续传范围异常（Content-Range 校验失败，已重置缓存；{route_display}）"
+                            );
+                            cleanup_partial_files(&part_path, &part_meta_path);
+                            downloaded_bytes = 0;
+                            server_total_bytes = None;
+                            continue;
+                        }
+                    }
+                } else {
+                    // HTTP 200 OK: full stream from byte 0.
+                    downloaded_bytes = 0;
+                    if let Some(cl) = response_content_len {
+                        server_total_bytes = Some(cl);
+                        total_bytes = cl;
+                    }
+                    false
+                };
+
+                if total_bytes > MAX_INSTALLER_BYTES {
+                    cleanup_partial_files(&part_path, &part_meta_path);
+                    emit_update_progress(
+                        &app,
+                        "error",
+                        &current_version,
+                        &target_version,
+                        &safe_filename,
+                        0,
+                        total_bytes,
+                        0.0,
+                        0,
+                        "安装包体积超出安全限制（512 MB）",
+                        None,
+                    );
+                    return;
+                }
+
+                let file_res = if resuming_from_offset {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&part_path)
+                        .and_then(|mut f| {
+                            f.set_len(downloaded_bytes)?;
+                            f.seek(SeekFrom::Start(downloaded_bytes))?;
+                            Ok(f)
+                        })
+                } else {
+                    fs::File::create(&part_path)
+                };
+
+                let file = match file_res {
+                    Ok(f) => f,
+                    Err(e) => {
+                        emit_update_progress(
+                            &app,
+                            "error",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            0.0,
+                            0,
+                            &format!("打开临时下载文件失败: {e}"),
+                            None,
+                        );
+                        return;
+                    }
+                };
+                save_partial_meta(&part_meta_path, &part_meta);
+
+                let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                let mut header_prefix = Vec::with_capacity(128);
+                let check_header_on_stream = !resuming_from_offset;
+                let mut header_checked = !check_header_on_stream;
+
+                let attempt_started_at = Instant::now();
+                let attempt_start_bytes = downloaded_bytes;
+                let mut last_emit_at = Instant::now();
+                let mut last_emit_bytes = downloaded_bytes;
+                let mut stream_err: Option<String> = None;
+
+                loop {
+                    if cancel_flag.load(AtomicOrdering::SeqCst) {
+                        drop(writer);
+                        cleanup_partial_files(&part_path, &part_meta_path);
+                        emit_update_progress(
+                            &app,
+                            "cancelled",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            0.0,
+                            0,
+                            "已取消更新下载",
+                            None,
+                        );
+                        return;
+                    }
+
+                    let chunk_outcome = tokio::select! {
+                        _ = wait_for_cancel(&cancel_flag, &cancel_notify) => None,
+                        res = tokio::time::timeout(DOWNLOAD_CHUNK_TIMEOUT, response.chunk()) => Some(res),
+                    };
+
+                    let Some(chunk_timed) = chunk_outcome else {
+                        drop(writer);
+                        cleanup_partial_files(&part_path, &part_meta_path);
+                        emit_update_progress(
+                            &app,
+                            "cancelled",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            0.0,
+                            0,
+                            "已取消更新下载",
+                            None,
+                        );
+                        return;
+                    };
+
+                    let chunk = match chunk_timed {
+                        Ok(Ok(Some(bytes))) => bytes,
+                        Ok(Ok(None)) => break,
+                        Ok(Err(e)) => {
+                            stream_err = Some(format_reqwest_download_error(
+                                &e,
+                                route,
+                                downloaded_bytes > 0,
+                            ));
+                            break;
+                        }
+                        Err(_) => {
+                            stream_err = Some(if downloaded_bytes > 0 {
+                                format!(
+                                    "下载流读取超时（{route_display}，已保留 {} 断点进度）",
+                                    format_mb_short(downloaded_bytes)
+                                )
+                            } else {
+                                format!("下载流读取超时（{route_display}）")
+                            });
+                            break;
+                        }
+                    };
+
+                    if downloaded_bytes.saturating_add(chunk.len() as u64) > MAX_INSTALLER_BYTES {
+                        drop(writer);
+                        cleanup_partial_files(&part_path, &part_meta_path);
+                        emit_update_progress(
+                            &app,
+                            "error",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            0.0,
+                            0,
+                            "安装包体积超出安全限制（512 MB）",
+                            None,
+                        );
+                        return;
+                    }
+
+                    if check_header_on_stream && header_prefix.len() < 128 {
+                        let take = (128 - header_prefix.len()).min(chunk.len());
+                        header_prefix.extend_from_slice(&chunk[..take]);
+                        if !header_checked && header_prefix.len() >= 16 {
+                            if let Err(header_err) =
+                                verify_installer_header(&header_prefix, std::env::consts::OS)
+                            {
+                                drop(writer);
+                                cleanup_partial_files(&part_path, &part_meta_path);
+                                downloaded_bytes = 0;
+                                last_error = header_err;
+                                if matches!(route, NetworkRoute::Proxy(_))
+                                    && route_idx + 1 < routes.len()
+                                {
+                                    continue 'routes;
+                                }
+                                break 'routes;
+                            }
+                            header_checked = true;
+                        }
+                    }
+
+                    if let Err(e) = writer.write_all(&chunk) {
+                        drop(writer);
+                        cleanup_partial_files(&part_path, &part_meta_path);
+                        emit_update_progress(
+                            &app,
+                            "error",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            0.0,
+                            0,
+                            &format!("写入安装包文件失败: {e}"),
+                            None,
+                        );
+                        return;
+                    }
+
+                    downloaded_bytes += chunk.len() as u64;
+
+                    let now = Instant::now();
+                    let elapsed_since_emit = now.saturating_duration_since(last_emit_at);
+                    let bytes_since_emit = downloaded_bytes.saturating_sub(last_emit_bytes);
+                    if elapsed_since_emit >= PROGRESS_EMIT_INTERVAL
+                        || bytes_since_emit >= PROGRESS_EMIT_BYTES_STEP
+                    {
+                        let attempt_elapsed =
+                            now.saturating_duration_since(attempt_started_at).as_secs_f64();
+                        let attempt_bytes = downloaded_bytes.saturating_sub(attempt_start_bytes);
+                        let inst_speed = if elapsed_since_emit.as_secs_f64() > 0.02 {
+                            bytes_since_emit as f64 / elapsed_since_emit.as_secs_f64()
+                        } else if attempt_elapsed > 0.01 {
+                            attempt_bytes as f64 / attempt_elapsed
+                        } else {
+                            0.0
+                        };
+                        smoothed_speed = if smoothed_speed <= 0.0 {
+                            inst_speed
+                        } else {
+                            smoothed_speed * 0.65 + inst_speed * 0.35
+                        };
+                        let pct = if total_bytes > 0 {
+                            ((downloaded_bytes as f64 / total_bytes as f64) * 90.0).min(90.0)
+                        } else {
+                            0.0
+                        };
+                        emit_update_progress(
+                            &app,
+                            "downloading",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            pct,
+                            smoothed_speed.round() as u64,
+                            "正在下载更新安装包…",
+                            None,
+                        );
+                        last_emit_at = now;
+                        last_emit_bytes = downloaded_bytes;
+                    }
+                }
+
+                if cancel_flag.load(AtomicOrdering::SeqCst) {
+                    drop(writer);
+                    cleanup_partial_files(&part_path, &part_meta_path);
+                    emit_update_progress(
+                        &app,
+                        "cancelled",
+                        &current_version,
+                        &target_version,
+                        &safe_filename,
+                        downloaded_bytes,
+                        total_bytes,
+                        0.0,
+                        0,
+                        "已取消更新下载",
+                        None,
+                    );
+                    return;
+                }
+
+                let flush_res = writer
+                    .flush()
+                    .and_then(|_| writer.into_inner().map_err(|e| e.into_error()))
+                    .and_then(|f| f.sync_all());
+                if let Err(e) = flush_res {
+                    cleanup_partial_files(&part_path, &part_meta_path);
+                    emit_update_progress(
+                        &app,
+                        "error",
+                        &current_version,
+                        &target_version,
+                        &safe_filename,
+                        downloaded_bytes,
+                        total_bytes,
+                        0.0,
+                        0,
+                        &format!("落盘保存安装包失败: {e}"),
+                        None,
+                    );
+                    return;
+                }
+
+                if let Some(err_msg) = stream_err {
+                    last_error = err_msg;
+                    if attempt < MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE {
+                        let delay = Duration::from_secs(1u64 << (attempt - 1));
+                        let pct = if total_bytes > 0 {
+                            ((downloaded_bytes as f64 / total_bytes as f64) * 90.0).min(90.0)
+                        } else {
+                            0.0
+                        };
+                        emit_update_progress(
+                            &app,
+                            "downloading",
+                            &current_version,
+                            &target_version,
+                            &safe_filename,
+                            downloaded_bytes,
+                            total_bytes,
+                            pct,
+                            0,
+                            &format!(
+                                "下载连接中断，{} 秒后自动断点续传重试（{}/{MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE}）…",
+                                delay.as_secs(),
+                                attempt + 1
+                            ),
+                            None,
+                        );
+                        let cancelled = tokio::select! {
+                            _ = wait_for_cancel(&cancel_flag, &cancel_notify) => true,
+                            _ = tokio::time::sleep(delay) => false,
+                        };
+                        if cancelled {
+                            cleanup_partial_files(&part_path, &part_meta_path);
+                            emit_update_progress(
+                                &app,
+                                "cancelled",
+                                &current_version,
+                                &target_version,
+                                &safe_filename,
+                                downloaded_bytes,
+                                total_bytes,
+                                0.0,
+                                0,
+                                "已取消更新下载",
+                                None,
+                            );
+                            return;
+                        }
+                        continue;
+                    }
+                    continue 'routes;
+                }
+
+                // Stream ended cleanly; verify we did not suffer a silent mid-stream truncation.
+                let expected_target_size = server_total_bytes.or_else(|| {
+                    if input.expected_size > 0 {
+                        Some(input.expected_size)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(target_len) = expected_target_size {
+                    if downloaded_bytes < target_len {
+                        last_error = format!(
+                            "安装包下载中断（期望 {target_len} 字节，已接收 {downloaded_bytes} 字节）"
+                        );
+                        if attempt < MAX_DOWNLOAD_ATTEMPTS_PER_ROUTE {
+                            let delay = Duration::from_secs(1u64 << (attempt - 1));
+                            let cancelled = tokio::select! {
+                                _ = wait_for_cancel(&cancel_flag, &cancel_notify) => true,
+                                _ = tokio::time::sleep(delay) => false,
+                            };
+                            if cancelled {
+                                cleanup_partial_files(&part_path, &part_meta_path);
+                                emit_update_progress(
+                                    &app,
+                                    "cancelled",
+                                    &current_version,
+                                    &target_version,
+                                    &safe_filename,
+                                    downloaded_bytes,
+                                    total_bytes,
+                                    0.0,
+                                    0,
+                                    "已取消更新下载",
+                                    None,
+                                );
+                                return;
+                            }
+                            continue;
+                        }
+                        continue 'routes;
+                    }
+                }
+
+                download_completed = true;
+                break 'routes;
             }
         }
 
-        if cancel_flag.load(AtomicOrdering::SeqCst) {
-            drop(writer);
-            let _ = fs::remove_file(&part_path);
-            emit_update_progress(
-                &app,
-                "cancelled",
-                &current_version,
-                &target_version,
-                &safe_filename,
-                downloaded_bytes,
-                total_bytes,
-                0.0,
-                0,
-                "已取消更新下载",
-                None,
-            );
-            return;
-        }
-
-        let flush_res = writer
-            .flush()
-            .and_then(|_| writer.into_inner().map_err(|e| e.into_error()))
-            .and_then(|f| f.sync_all());
-        if let Err(e) = flush_res {
-            let _ = fs::remove_file(&part_path);
+        if !download_completed {
+            let effective_total = if total_bytes > 0 {
+                total_bytes
+            } else {
+                input.expected_size
+            };
+            let pct = if effective_total > 0 && downloaded_bytes > 0 {
+                ((downloaded_bytes as f64 / effective_total as f64) * 90.0).min(90.0)
+            } else {
+                0.0
+            };
             emit_update_progress(
                 &app,
                 "error",
@@ -1810,10 +3494,14 @@ async fn run_update_pipeline(
                 &target_version,
                 &safe_filename,
                 downloaded_bytes,
-                total_bytes,
-                0.0,
+                effective_total,
+                pct,
                 0,
-                &format!("落盘保存安装包失败: {e}"),
+                if last_error.is_empty() {
+                    "下载安装包失败，请检查网络连接后重试或改用浏览器下载"
+                } else {
+                    &last_error
+                },
                 None,
             );
             return;
@@ -1854,45 +3542,34 @@ async fn run_update_pipeline(
             None,
         );
 
-        let mut verify_err: Option<String> = None;
-        if downloaded_bytes == 0 {
-            verify_err = Some("下载的安装包为空".to_string());
-        } else if let Some(cl) = server_content_length {
-            if downloaded_bytes != cl {
-                verify_err = Some(format!(
-                    "安装包下载不完整（服务器声明 {cl} 字节，实际接收 {downloaded_bytes} 字节）"
-                ));
-            }
-        }
-        if verify_err.is_none()
-            && input.expected_size > 0
-            && server_content_length.map_or(true, |cl| cl == input.expected_size)
-            && downloaded_bytes != input.expected_size
+        let expected_verify_size = if input.expected_size > 0
+            && server_total_bytes.map_or(true, |st| st == input.expected_size)
         {
-            verify_err = Some(format!(
-                "安装包大小与 Release 元数据不匹配（期望 {} 字节，实际 {} 字节）",
-                input.expected_size, downloaded_bytes
-            ));
-        }
-        if verify_err.is_none() && cfg!(target_os = "macos") && downloaded_bytes < MIN_MACOS_DMG_BYTES {
-            verify_err = Some("DMG 安装镜像体积异常，请重试或改用浏览器下载".to_string());
-        }
-        if verify_err.is_none() {
-            if let Err(e) = verify_installer_header(&header_prefix, std::env::consts::OS) {
-                verify_err = Some(e);
-            }
-        }
-        if verify_err.is_none() {
-            if let Some(expected_hash) = expected_sha256.as_deref() {
-                let actual_hash = hex::encode(hasher.finalize());
-                if !actual_hash.eq_ignore_ascii_case(expected_hash) {
-                    verify_err = Some("安装包 SHA-256 校验失败，请重试下载".to_string());
-                }
-            }
-        }
+            input.expected_size
+        } else {
+            server_total_bytes.unwrap_or(0)
+        };
+
+        let verify_part_path = part_path.clone();
+        let verify_sha = expected_sha256.clone();
+        let verify_result = tokio::task::spawn_blocking(move || {
+            verify_installer_file(
+                &verify_part_path,
+                expected_verify_size,
+                verify_sha.as_deref(),
+                std::env::consts::OS,
+            )
+        })
+        .await;
+
+        let verify_err = match verify_result {
+            Ok(Ok(_verified_len)) => None,
+            Ok(Err(e)) => Some(e),
+            Err(join_err) => Some(format!("校验安装包任务失败: {join_err}")),
+        };
 
         if let Some(err_msg) = verify_err {
-            let _ = fs::remove_file(&part_path);
+            cleanup_partial_files(&part_path, &part_meta_path);
             emit_update_progress(
                 &app,
                 "error",
@@ -1909,13 +3586,8 @@ async fn run_update_pipeline(
             return;
         }
 
-        #[cfg(target_os = "windows")]
-        if final_path.exists() {
-            let _ = fs::remove_file(&final_path);
-        }
-
-        if let Err(e) = fs::rename(&part_path, &final_path) {
-            let _ = fs::remove_file(&part_path);
+        if let Err(e) = rename_part_to_final_with_retry(&part_path, &final_path).await {
+            cleanup_partial_files(&part_path, &part_meta_path);
             emit_update_progress(
                 &app,
                 "error",
@@ -1931,6 +3603,7 @@ async fn run_update_pipeline(
             );
             return;
         }
+        let _ = fs::remove_file(&part_meta_path);
     }
 
     // One final cancellation check before launching the installer.
@@ -2172,6 +3845,7 @@ pub fn app_cancel_update(state: State<'_, AppState>) -> Result<bool, String> {
         .map_err(|_| "无法获取更新状态锁".to_string())?;
     if let Some(flag) = guard.as_ref() {
         flag.store(true, AtomicOrdering::SeqCst);
+        update_cancel_notify().notify_waiters();
         Ok(true)
     } else {
         Ok(false)
@@ -2679,5 +4353,581 @@ mod tests {
         assert!(script.contains(r#"mv "$BACKUP_APP" "$TARGET_APP""#));
         assert!(script.contains(r#"rm -f "$SCRIPT_PATH""#));
         assert!(script.contains(r#"open -n "$TARGET_APP""#));
+    }
+
+    #[test]
+    fn select_preferred_asset_handles_real_github_v1_6_9_and_space_variants() {
+        let release_url = "https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9";
+        let real_v169_assets = vec![
+            GithubReleaseAsset {
+                name: "Orion.Studio_1.6.9_aarch64.dmg".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.6.9/Orion.Studio_1.6.9_aarch64.dmg".to_string(),
+                size: 11_988_890,
+                digest: Some("sha256:0dd46fd614e468920449f6f79386d0fc89203faa0d1ec9c89e0b6897a250a1e6".to_string()),
+            },
+            GithubReleaseAsset {
+                name: "Orion.Studio_1.6.9_x64-setup.exe".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.6.9/Orion.Studio_1.6.9_x64-setup.exe".to_string(),
+                size: 10_614_772,
+                digest: Some("sha256:e4ae87debdd3550ac390e9685e7803ab609d9bf24de51bb3b79b029c947b6c64".to_string()),
+            },
+        ];
+
+        let win_x64 = select_preferred_asset_for_os_and_arch(
+            &real_v169_assets,
+            release_url,
+            "windows",
+            "x86_64",
+        );
+        assert!(win_x64.can_direct_install);
+        assert_eq!(win_x64.asset_name, "Orion.Studio_1.6.9_x64-setup.exe");
+        assert_eq!(win_x64.asset_size, 10_614_772);
+        assert_eq!(
+            win_x64.asset_sha256.as_deref(),
+            Some("e4ae87debdd3550ac390e9685e7803ab609d9bf24de51bb3b79b029c947b6c64")
+        );
+
+        // Windows ARM64 can emulate x64 setup when no dedicated arm64 installer is attached.
+        let win_arm = select_preferred_asset_for_os_and_arch(
+            &real_v169_assets,
+            release_url,
+            "windows",
+            "aarch64",
+        );
+        assert!(win_arm.can_direct_install);
+        assert_eq!(win_arm.asset_name, "Orion.Studio_1.6.9_x64-setup.exe");
+
+        // Apple Silicon macOS selects aarch64 DMG.
+        let mac_arm = select_preferred_asset_for_os_and_arch(
+            &real_v169_assets,
+            release_url,
+            "macos",
+            "aarch64",
+        );
+        assert!(mac_arm.can_direct_install);
+        assert_eq!(mac_arm.asset_name, "Orion.Studio_1.6.9_aarch64.dmg");
+        assert_eq!(mac_arm.asset_size, 11_988_890);
+
+        // Intel macOS must NOT silently auto-install an Apple Silicon-only DMG.
+        let mac_intel = select_preferred_asset_for_os_and_arch(
+            &real_v169_assets,
+            release_url,
+            "macos",
+            "x86_64",
+        );
+        assert!(!mac_intel.can_direct_install);
+        assert_eq!(mac_intel.download_url, release_url);
+
+        // Space-named & mixed-arch assets pick the right host architecture and skip uninstall.exe.
+        let multi_arch_assets = vec![
+            GithubReleaseAsset {
+                name: "Orion Studio_1.7.0_uninstall.exe".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.7.0/uninstall.exe".to_string(),
+                size: 500_000,
+                digest: None,
+            },
+            GithubReleaseAsset {
+                name: "Orion Studio_1.7.0_arm64-setup.exe".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.7.0/arm64-setup.exe".to_string(),
+                size: 11_000_000,
+                digest: None,
+            },
+            GithubReleaseAsset {
+                name: "Orion Studio_1.7.0_x86_64-setup.EXE".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.7.0/x86_64-setup.EXE".to_string(),
+                size: 11_200_000,
+                digest: None,
+            },
+            GithubReleaseAsset {
+                name: "Orion Studio_1.7.0_universal.dmg".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.7.0/universal.dmg".to_string(),
+                size: 15_000_000,
+                digest: None,
+            },
+            GithubReleaseAsset {
+                name: "Orion Studio_1.7.0_aarch64.dmg".to_string(),
+                browser_download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.7.0/aarch64.dmg".to_string(),
+                size: 12_000_000,
+                digest: None,
+            },
+        ];
+
+        assert_eq!(
+            select_preferred_asset_for_os_and_arch(&multi_arch_assets, release_url, "windows", "x86_64").asset_name,
+            "Orion Studio_1.7.0_x86_64-setup.EXE"
+        );
+        assert_eq!(
+            select_preferred_asset_for_os_and_arch(&multi_arch_assets, release_url, "windows", "aarch64").asset_name,
+            "Orion Studio_1.7.0_arm64-setup.exe"
+        );
+        assert_eq!(
+            select_preferred_asset_for_os_and_arch(&multi_arch_assets, release_url, "macos", "x86_64").asset_name,
+            "Orion Studio_1.7.0_universal.dmg"
+        );
+        assert_eq!(
+            select_preferred_asset_for_os_and_arch(&multi_arch_assets, release_url, "macos", "aarch64").asset_name,
+            "Orion Studio_1.7.0_aarch64.dmg"
+        );
+    }
+
+    #[test]
+    fn trusted_redirect_url_allows_github_azure_blob_and_s3_release_buckets() {
+        assert!(is_trusted_redirect_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123/file"
+        ));
+        assert!(is_trusted_redirect_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/file"
+        ));
+        assert!(is_trusted_redirect_url(
+            "https://releaseassetproduction.blob.core.windows.net/github-production-release-asset/file"
+        ));
+        assert!(is_trusted_redirect_url(
+            "https://github-production-release-asset-2e65be.s3.amazonaws.com/123/file"
+        ));
+        assert!(is_trusted_redirect_url(
+            "https://github-cloud.s3.amazonaws.com/releases/file"
+        ));
+
+        // Reject insecure HTTP, arbitrary third-party buckets, and credentialed URLs.
+        assert!(!is_trusted_redirect_url(
+            "http://releaseassetproduction.blob.core.windows.net/file"
+        ));
+        assert!(!is_trusted_redirect_url(
+            "https://evil-bucket.s3.amazonaws.com/malware.exe"
+        ));
+        assert!(!is_trusted_redirect_url(
+            "https://captive.portal.local/login"
+        ));
+        assert!(!is_trusted_redirect_url(
+            "https://user:pass@releaseassetproduction.blob.core.windows.net/file"
+        ));
+    }
+
+    #[test]
+    fn proxy_normalization_and_env_resolution_safely_skip_socks() {
+        assert_eq!(
+            normalize_http_proxy_url("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            normalize_http_proxy_url("http://127.0.0.1:7897/").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            normalize_http_proxy_url("https://proxy.lab.edu:8443").as_deref(),
+            Some("https://proxy.lab.edu:8443")
+        );
+        assert_eq!(normalize_http_proxy_url("socks5://127.0.0.1:7897"), None);
+        assert_eq!(normalize_http_proxy_url("socks5h://127.0.0.1:1080"), None);
+        assert_eq!(normalize_http_proxy_url("socks4://127.0.0.1:1080"), None);
+        assert_eq!(normalize_http_proxy_url(""), None);
+
+        // When only ALL_PROXY=socks5:// is present, do not emit an unsupported proxy route.
+        assert_eq!(
+            resolve_env_proxy_from_pairs(&[("ALL_PROXY", "socks5://127.0.0.1:7897")]),
+            None
+        );
+
+        // When both ALL_PROXY=socks5:// and https_proxy=http:// are set, prefer https_proxy.
+        let resolved = resolve_env_proxy_from_pairs(&[
+            ("ALL_PROXY", "socks5://127.0.0.1:7897"),
+            ("https_proxy", "http://127.0.0.1:7897"),
+            ("NO_PROXY", "localhost,127.0.0.1"),
+        ])
+        .expect("should resolve https_proxy");
+        assert_eq!(resolved.proxy_url, "http://127.0.0.1:7897");
+        assert_eq!(resolved.no_proxy.as_deref(), Some("localhost,127.0.0.1"));
+        assert_eq!(resolved.source, "env-proxy");
+    }
+
+    #[test]
+    fn windows_and_macos_system_proxy_parsers_handle_real_formats() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7897;socks=127.0.0.1:7891")
+                .as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;socks=127.0.0.1:7891").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(parse_windows_proxy_server("socks=127.0.0.1:7891"), None);
+        assert_eq!(
+            parse_windows_proxy_server("PROXY 127.0.0.1:7897; DIRECT").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("SOCKS 127.0.0.1:1080; PROXY 10.0.0.2:8080; DIRECT")
+                .as_deref(),
+            Some("http://10.0.0.2:8080")
+        );
+
+        assert_eq!(
+            normalize_windows_proxy_override("localhost;127.*;192.168.*;*.local;<local>").as_deref(),
+            Some("localhost,127.0.0.0/8,192.168.0.0/16,.local")
+        );
+
+        let scutil_sample = r#"
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : localhost
+    2 : *.local
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+}
+"#;
+        let mac_route = parse_macos_scutil_proxy_output(scutil_sample).expect("mac proxy");
+        assert_eq!(mac_route.proxy_url, "http://127.0.0.1:7897");
+        assert_eq!(mac_route.no_proxy.as_deref(), Some("127.0.0.1,localhost,.local"));
+
+        let scutil_disabled = r#"
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+}
+"#;
+        assert_eq!(parse_macos_scutil_proxy_output(scutil_disabled), None);
+    }
+
+    #[test]
+    fn content_range_content_type_and_error_formatting_helpers_validate_properly() {
+        assert_eq!(
+            parse_content_range_header("bytes 0-63/10614772"),
+            Some((0, 63, Some(10_614_772)))
+        );
+        assert_eq!(
+            parse_content_range_header("bytes 4096-8191/*"),
+            Some((4096, 8191, None))
+        );
+        assert_eq!(parse_content_range_header("bytes 100-50/1000"), None);
+        assert_eq!(parse_content_range_header("bytes 0-100/100"), None);
+        assert_eq!(parse_content_range_header("items 0-10/20"), None);
+
+        assert_eq!(
+            parse_content_range_unsatisfied_total("bytes */10614772"),
+            Some(10_614_772)
+        );
+        assert_eq!(
+            parse_content_range_unsatisfied_total("BYTES */512"),
+            Some(512)
+        );
+        assert_eq!(parse_content_range_unsatisfied_total("bytes */0"), None);
+        assert_eq!(parse_content_range_unsatisfied_total("bytes */*"), None);
+        assert_eq!(
+            parse_content_range_unsatisfied_total("bytes 0-10/20"),
+            None
+        );
+
+        assert!(is_rejected_installer_content_type("text/html; charset=utf-8"));
+        assert!(is_rejected_installer_content_type("application/json"));
+        assert!(is_rejected_installer_content_type("application/xml"));
+        assert!(is_rejected_installer_content_type("text/plain"));
+        assert!(!is_rejected_installer_content_type("application/octet-stream"));
+        assert!(!is_rejected_installer_content_type("application/zip"));
+
+        assert!(verify_installer_header(br#"{"message":"Not Found"}"#, "macos").is_err());
+
+        let proxy_msg = format_download_error_summary("connection refused", true, false);
+        assert!(proxy_msg.contains("系统代理连接失败"));
+        let resume_msg = format_download_error_summary("connection reset by peer", false, true);
+        assert!(resume_msg.contains("断点续传"));
+    }
+
+    #[test]
+    fn expanded_assets_html_fallback_parses_real_v1_6_9_markup_and_digests() {
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9"
+            )
+            .as_deref(),
+            Some("v1.6.9")
+        );
+
+        let html = r#"
+<ul>
+  <li class="Box-row">
+    <a href="/BowenXiao1229/orion-studio/releases/download/v1.6.9/Orion.Studio_1.6.9_aarch64.dmg">Orion.Studio_1.6.9_aarch64.dmg</a>
+    <clipboard-copy value="sha256:0dd46fd614e468920449f6f79386d0fc89203faa0d1ec9c89e0b6897a250a1e6"></clipboard-copy>
+  </li>
+  <li class="Box-row">
+    <a href="/BowenXiao1229/orion-studio/releases/download/v1.6.9/Orion.Studio_1.6.9_x64-setup.exe">Orion.Studio_1.6.9_x64-setup.exe</a>
+    <clipboard-copy value="sha256:e4ae87debdd3550ac390e9685e7803ab609d9bf24de51bb3b79b029c947b6c64"></clipboard-copy>
+  </li>
+  <li class="Box-row">
+    <a href="/BowenXiao1229/orion-studio/archive/refs/tags/v1.6.9.zip">Source code</a>
+  </li>
+</ul>
+"#;
+        let parsed = parse_github_expanded_assets_html("v1.6.9", html);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "Orion.Studio_1.6.9_aarch64.dmg");
+        assert_eq!(
+            parsed[0].digest.as_deref(),
+            Some("sha256:0dd46fd614e468920449f6f79386d0fc89203faa0d1ec9c89e0b6897a250a1e6")
+        );
+        assert_eq!(parsed[1].name, "Orion.Studio_1.6.9_x64-setup.exe");
+        assert_eq!(
+            parsed[1].browser_download_url,
+            "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.6.9/Orion.Studio_1.6.9_x64-setup.exe"
+        );
+        assert_eq!(
+            parsed[1].digest.as_deref(),
+            Some("sha256:e4ae87debdd3550ac390e9685e7803ab609d9bf24de51bb3b79b029c947b6c64")
+        );
+    }
+
+    #[test]
+    fn incomplete_asset_cache_ttl_is_short_and_partial_resume_validates_metadata() {
+        let incomplete = GithubUpdateInfo {
+            has_update: true,
+            current_version: "1.6.8".to_string(),
+            latest_version: "1.6.9".to_string(),
+            release_name: "Orion Studio v1.6.9".to_string(),
+            release_notes: String::new(),
+            release_url: "https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9".to_string(),
+            download_url: "https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9".to_string(),
+            published_at: String::new(),
+            asset_name: String::new(),
+            asset_size: 0,
+            asset_sha256: None,
+            can_direct_install: false,
+        };
+        assert_eq!(
+            effective_cache_ttl(&incomplete, CACHE_TTL),
+            INCOMPLETE_ASSET_CACHE_TTL
+        );
+
+        let mut complete = incomplete;
+        complete.can_direct_install = true;
+        assert_eq!(effective_cache_ttl(&complete, CACHE_TTL), CACHE_TTL);
+
+        // Resumable partial file validation
+        let temp_dir = std::env::temp_dir().join(format!(
+            "orion-update-resume-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let part_path = temp_dir.join("Orion.Studio_1.6.9_x64-setup.exe.part");
+        let meta_path = temp_dir.join("Orion.Studio_1.6.9_x64-setup.exe.part.json");
+        let meta = PartialDownloadMeta {
+            target_version: "1.6.9".to_string(),
+            download_url: "https://github.com/BowenXiao1229/orion-studio/releases/download/v1.6.9/Orion.Studio_1.6.9_x64-setup.exe".to_string(),
+            asset_name: "Orion.Studio_1.6.9_x64-setup.exe".to_string(),
+            expected_size: 10_614_772,
+            expected_sha256: Some("e4ae87debdd3550ac390e9685e7803ab609d9bf24de51bb3b79b029c947b6c64".to_string()),
+        };
+
+        fs::write(&part_path, b"MZ\x90\x00\x03\x00test-installer-bytes").unwrap();
+        save_partial_meta(&meta_path, &meta);
+        assert_eq!(
+            load_resumable_part_offset(&part_path, &meta_path, &meta, "windows"),
+            26
+        );
+
+        // Version mismatch invalidates & cleans up partial files
+        let mut newer_meta = meta.clone();
+        newer_meta.target_version = "1.7.0".to_string();
+        assert_eq!(
+            load_resumable_part_offset(&part_path, &meta_path, &newer_meta, "windows"),
+            0
+        );
+        assert!(!part_path.exists());
+        assert!(!meta_path.exists());
+
+        // HTML payload saved as .part must be rejected & cleaned up
+        fs::write(&part_path, b"<!DOCTYPE html><html>error</html>").unwrap();
+        save_partial_meta(&meta_path, &meta);
+        assert_eq!(
+            load_resumable_part_offset(&part_path, &meta_path, &meta, "windows"),
+            0
+        );
+        assert!(!part_path.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn verify_installer_file_validates_size_header_and_sha256_on_disk() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "orion-update-verify-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let installer_path = temp_dir.join("Orion.Studio_1.6.9_x64-setup.exe");
+        let payload = b"MZ\x90\x00\x03\x00fake-nsis-installer-payload-1234567890";
+        fs::write(&installer_path, payload).unwrap();
+
+        let mut hasher = Sha256::new();
+        hasher.update(payload);
+        let expected_hash = hex::encode(hasher.finalize());
+
+        // Exact size + valid MZ header + matching SHA-256 passes.
+        assert_eq!(
+            verify_installer_file(
+                &installer_path,
+                payload.len() as u64,
+                Some(&expected_hash),
+                "windows"
+            )
+            .unwrap(),
+            payload.len() as u64
+        );
+
+        // Size mismatch fails cleanly.
+        assert!(verify_installer_file(
+            &installer_path,
+            payload.len() as u64 + 10,
+            Some(&expected_hash),
+            "windows"
+        )
+        .is_err());
+
+        // SHA-256 mismatch fails cleanly.
+        assert!(verify_installer_file(
+            &installer_path,
+            payload.len() as u64,
+            Some("0000000000000000000000000000000000000000000000000000000000000000"),
+            "windows"
+        )
+        .is_err());
+
+        // HTML saved as .exe fails cleanly even if size matches.
+        let html_path = temp_dir.join("bad.exe");
+        let html = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>";
+        fs::write(&html_path, html).unwrap();
+        assert!(verify_installer_file(&html_path, html.len() as u64, None, "windows").is_err());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn direct_route_client_works_even_with_socks_env_and_supports_range_resume() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let full_body = b"MZ\x90\x00\x03\x00orion-range-resume-payload-abcdefghij0123456789";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = sock.read(&mut req_buf).await.unwrap();
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let range_start = req_str.lines().find_map(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    let rest = lower.strip_prefix("range:")?.trim();
+                    let bytes_spec = rest.strip_prefix("bytes=")?;
+                    let (start_s, _) = bytes_spec.split_once('-')?;
+                    start_s.trim().parse::<usize>().ok()
+                });
+
+                if let Some(start) = range_start {
+                    let slice = &full_body[start..];
+                    let end = full_body.len() - 1;
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        full_body.len(),
+                        slice.len()
+                    );
+                    sock.write_all(header.as_bytes()).await.unwrap();
+                    sock.write_all(slice).await.unwrap();
+                } else {
+                    // Simulate mid-stream truncation after sending first 12 bytes while advertising full length.
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        full_body.len()
+                    );
+                    sock.write_all(header.as_bytes()).await.unwrap();
+                    sock.write_all(&full_body[..12]).await.unwrap();
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = build_http_client_for_route(
+            &NetworkRoute::Direct,
+            "OrionStudio/1.7.0",
+            Duration::from_secs(5),
+            Some(Duration::from_secs(5)),
+            reqwest::redirect::Policy::none(),
+        )
+        .expect("build direct client");
+
+        let url = format!("http://{addr}/Orion.Studio_1.7.0_x64-setup.exe");
+
+        // First request: receives truncated first 12 bytes
+        let mut resp1 = client.get(&url).send().await.unwrap();
+        assert_eq!(resp1.status(), reqwest::StatusCode::OK);
+        let mut buf = Vec::new();
+        while let Ok(Some(chunk)) = resp1.chunk().await {
+            buf.extend_from_slice(&chunk);
+        }
+        assert_eq!(buf.len(), 12);
+
+        // Second request: resumes from byte 12 using Range header
+        let mut resp2 = client
+            .get(&url)
+            .header(reqwest::header::RANGE, format!("bytes={}-", buf.len()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        let cr = resp2
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_header)
+            .expect("valid Content-Range");
+        assert_eq!(cr, (12, (full_body.len() - 1) as u64, Some(full_body.len() as u64)));
+        while let Some(chunk) = resp2.chunk().await.unwrap() {
+            buf.extend_from_slice(&chunk);
+        }
+        assert_eq!(buf.as_slice(), full_body);
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wait_for_cancel_wakes_immediately_without_lost_wakeup() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        // Case 1: already set before awaiting.
+        flag.store(true, AtomicOrdering::SeqCst);
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            wait_for_cancel(&flag, &notify),
+        )
+        .await
+        .expect("already-cancelled flag must resolve immediately");
+
+        // Case 2: concurrent flag store + notify_waiters wakes wait_for_cancel promptly.
+        flag.store(false, AtomicOrdering::SeqCst);
+        let flag_clone = flag.clone();
+        let notify_clone = notify.clone();
+        let waiter = tokio::spawn(async move {
+            wait_for_cancel(&flag_clone, &notify_clone).await;
+        });
+        tokio::task::yield_now().await;
+        flag.store(true, AtomicOrdering::SeqCst);
+        notify.notify_waiters();
+
+        tokio::time::timeout(Duration::from_millis(500), waiter)
+            .await
+            .expect("cancel waiter must wake promptly")
+            .expect("cancel waiter task must not panic");
     }
 }

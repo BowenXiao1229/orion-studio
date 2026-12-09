@@ -83,7 +83,15 @@ export function AppUpdateModal({
 
   const clampedPercent = Math.max(0, Math.min(100, progress?.percent ?? 0));
   const roundedPercent = Math.round(clampedPercent);
-  const indeterminate = isDownloading && totalBytes <= 0 && downloadedBytes <= 0;
+  const indeterminate = isDownloading && downloadedBytes <= 0;
+  const hasPartialResume = isError && !localPath && downloadedBytes > 0;
+  const downloadHint =
+    isDownloading &&
+    progress?.message &&
+    progress.message !== "正在下载更新安装包…" &&
+    downloadedBytes > 0
+      ? progress.message
+      : null;
 
   const titleText =
     phase === "downloading"
@@ -128,7 +136,24 @@ export function AppUpdateModal({
     if (phase === "manual_required") {
       return tr("已完成校验，请按下方提示完成安装", "Verified and ready for final installation");
     }
-    return progress?.message || tr("下载或安装过程中出现问题", "An error occurred during update");
+    if (hasPartialResume) {
+      return totalBytes > 0
+        ? tr(
+            "已下载 {done} / {total} · 点击重试可断点续传",
+            "Downloaded {done} / {total} · retry to resume",
+            {
+              done: formatBytes(downloadedBytes),
+              total: formatBytes(totalBytes),
+            },
+          )
+        : tr("已下载 {done} · 点击重试可断点续传", "Downloaded {done} · retry to resume", {
+            done: formatBytes(downloadedBytes),
+          });
+    }
+    if (localPath) {
+      return tr("安装包已下载完成，但未能自动启动安装程序", "Installer downloaded, but automatic launch failed");
+    }
+    return tr("下载或安装过程中出现问题", "An error occurred during update");
   })();
 
   const stepState = (stepIdx: 0 | 1 | 2): "done" | "active" | "error" | "pending" => {
@@ -342,10 +367,20 @@ export function AppUpdateModal({
             )}
           </span>
         </div>
+
+        {downloadHint && (
+          <div
+            className="mt-1.5 truncate text-[11px]"
+            style={{ color: "var(--text-muted)" }}
+            title={downloadHint}
+          >
+            {downloadHint}
+          </div>
+        )}
       </div>
 
       {/* Contextual Error / Manual Guidance Box */}
-      {isError && progress?.message && (
+      {isError && (
         <div
           className="mt-3.5 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[11.5px] leading-relaxed select-text"
           style={{
@@ -358,7 +393,13 @@ export function AppUpdateModal({
             className="mt-0.5 h-3.5 w-3.5 shrink-0"
             style={{ color: "var(--danger)" }}
           />
-          <span className="min-w-0 flex-1 break-words">{progress.message}</span>
+          <span className="min-w-0 flex-1 break-words">
+            {progress?.message ||
+              tr(
+                "更新下载失败，请检查网络连接或系统代理后重试，也可改用浏览器下载。",
+                "Update download failed. Verify your network or proxy settings and retry, or download via browser.",
+              )}
+          </span>
         </div>
       )}
 
@@ -386,9 +427,21 @@ export function AppUpdateModal({
       )}
 
       {/* Footer Actions */}
-      <div className="mt-4 flex items-center justify-end gap-2">
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {isDownloading && (
           <>
+            <button
+              type="button"
+              onClick={() => {
+                onCancel();
+                onFallbackBrowserDownload();
+              }}
+              className="orion-btn-ghost mr-auto px-2 py-1.5 text-[11.5px]"
+              title={tr("取消应用内下载并改用浏览器下载", "Cancel in-app download and open in browser")}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              {tr("浏览器下载", "Browser")}
+            </button>
             <button
               type="button"
               onClick={onCancel}
@@ -431,21 +484,34 @@ export function AppUpdateModal({
             >
               {tr("关闭", "Close")}
             </button>
-            <button
-              type="button"
-              onClick={onFallbackBrowserDownload}
-              className="orion-btn-secondary px-3 py-1.5 text-[12px]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {tr("浏览器下载", "Browser Download")}
-            </button>
+            {localPath ? (
+              <button
+                type="button"
+                onClick={() => onRevealLocalFile(localPath)}
+                className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {tr("显示安装包", "Show Installer")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onFallbackBrowserDownload}
+                className="orion-btn-secondary px-3 py-1.5 text-[12px]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {tr("浏览器下载", "Browser Download")}
+              </button>
+            )}
             <button
               type="button"
               onClick={onRetry}
               className="orion-btn-primary px-3.5 py-1.5 text-[12px]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              {tr("重试更新", "Retry Update")}
+              {hasPartialResume
+                ? tr("继续下载", "Resume Download")
+                : tr("重试更新", "Retry Update")}
             </button>
           </>
         )}
