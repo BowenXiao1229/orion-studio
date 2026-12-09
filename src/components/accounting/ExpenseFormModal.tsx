@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  BookmarkPlus,
   Check,
   ClipboardPaste,
   Compass,
   ExternalLink,
+  FileClock,
   FileText,
   FolderOpen,
   Image as ImageIcon,
@@ -12,10 +15,12 @@ import {
   Package,
   Paperclip,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
   Wand2,
+  X,
   ZoomIn,
 } from "lucide-react";
 import type {
@@ -24,6 +29,7 @@ import type {
   ExpenseProductMetaResult,
   LabLog,
   LabSop,
+  NavTab,
   ResearchTopic,
 } from "../../types/orion";
 import {
@@ -36,7 +42,8 @@ import {
   openPath,
   pickFile,
 } from "../../lib/tauri";
-import { Badge, Modal, cn, getErrorMessage, todayIsoDate } from "../SharedUi";
+import { Badge, cn, getErrorMessage, todayIsoDate } from "../SharedUi";
+import { SpringModal } from "../Motion";
 import { useI18n } from "../I18nContext";
 import { useToast } from "../ToastContext";
 import {
@@ -51,6 +58,20 @@ import {
   resolveExpenseImageSrc,
   roundMoney,
 } from "./accountingMeta";
+import {
+  type ExpenseDraftFields,
+  type ExpenseFormState,
+  type StashedExpenseDraft,
+  buildExpenseFormFromDraft,
+  clearExpenseDraft,
+  createCleanExpenseForm,
+  extractDraftFields,
+  hasMeaningfulDraftContent,
+  isExpenseFormDirty,
+  loadExpenseDraft,
+  saveExpenseDraft,
+} from "./expenseDraft";
+import { registerNavigationGuard } from "./navigationGuard";
 
 export interface ExpenseFormModalProps {
   open: boolean;
@@ -62,39 +83,18 @@ export interface ExpenseFormModalProps {
   logs: LabLog[];
   onClose: () => void;
   onSaved: (saved: Expense) => void;
+  onDraftChanged?: () => void;
 }
 
-interface FormState {
-  id: string | null;
-  itemName: string;
-  researchLine: string;
-  category: string;
-  vendor: string;
-  catalogNo: string;
-  spec: string;
-  experimentPurpose: string;
-  linkedSopId: string;
-  linkedLogId: string;
-  productUrl: string;
-  imagePath: string;
-  imageSourceUrl: string;
-  deliveryNotePath: string;
-  unitPriceStr: string;
-  quantityStr: string;
-  totalAmountStr: string;
-  manualTotalOverride: boolean;
-  currency: string;
-  purchaseDate: string;
-  status: string;
-  invoiceNo: string;
-  notes: string;
-}
+type PendingExitPrompt =
+  | { kind: "dismiss" }
+  | { kind: "navigate"; targetTab: NavTab; resolve: (allowed: boolean) => void };
 
 function buildInitialForm(
   editing: Expense | null,
   duplicateFrom: Expense | null | undefined,
   defaultResearchLine: string | undefined,
-): FormState {
+): ExpenseFormState {
   const src = editing ?? duplicateFrom ?? null;
   if (src) {
     const expectedTotal = roundMoney((src.unitPrice || 0) * (src.quantity || 0));
@@ -126,31 +126,7 @@ function buildInitialForm(
     };
   }
 
-  return {
-    id: null,
-    itemName: "",
-    researchLine: defaultResearchLine || "",
-    category: "reagent",
-    vendor: "",
-    catalogNo: "",
-    spec: "",
-    experimentPurpose: "",
-    linkedSopId: "",
-    linkedLogId: "",
-    productUrl: "",
-    imagePath: "",
-    imageSourceUrl: "",
-    deliveryNotePath: "",
-    unitPriceStr: "",
-    quantityStr: "1",
-    totalAmountStr: "0.00",
-    manualTotalOverride: false,
-    currency: "CNY",
-    purchaseDate: todayIsoDate(),
-    status: "purchased",
-    invoiceNo: "",
-    notes: "",
-  };
+  return createCleanExpenseForm(defaultResearchLine, todayIsoDate());
 }
 
 function parseNonNegNumber(raw: string, fallback = 0): number {
@@ -186,13 +162,22 @@ export function ExpenseFormModal({
   logs,
   onClose,
   onSaved,
+  onDraftChanged,
 }: ExpenseFormModalProps) {
-  const { tr, isEn } = useI18n();
+  const { tr, isEn, fmtDateTime, fmtRelative } = useI18n();
   const toast = useToast();
 
-  const [form, setForm] = useState<FormState>(() =>
+  const isCreateMode = !editingExpense;
+  const isFreshCreateMode = !editingExpense && !duplicateFrom;
+
+  const [form, setForm] = useState<ExpenseFormState>(() =>
     buildInitialForm(editingExpense, duplicateFrom, defaultResearchLine),
   );
+  const [baselineFields, setBaselineFields] = useState<ExpenseDraftFields>(() =>
+    extractDraftFields(buildInitialForm(editingExpense, duplicateFrom, defaultResearchLine)),
+  );
+  const [restoredDraft, setRestoredDraft] = useState<StashedExpenseDraft | null>(null);
+  const [exitPrompt, setExitPrompt] = useState<PendingExitPrompt | null>(null);
   const [saving, setSaving] = useState(false);
 
   // URL metadata & image scraping state
@@ -211,14 +196,62 @@ export function ExpenseFormModal({
 
   const formRef = useRef(form);
   formRef.current = form;
+  const defaultResearchLineRef = useRef(defaultResearchLine);
+  defaultResearchLineRef.current = defaultResearchLine;
+  const restoredDraftRef = useRef(restoredDraft);
+  restoredDraftRef.current = restoredDraft;
+  const exitPromptRef = useRef(exitPrompt);
+  exitPromptRef.current = exitPrompt;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+  const isCreateModeRef = useRef(isCreateMode);
+  isCreateModeRef.current = isCreateMode;
+
   // Monotonic session token prevents stale async meta/image responses from mutating a closed or switched modal
   const modalSessionRef = useRef(0);
   const deliveryNoteZoneRef = useRef<HTMLDivElement | null>(null);
 
+  const isDirty = useMemo(
+    () => open && isCreateMode && isExpenseFormDirty(extractDraftFields(form), baselineFields),
+    [open, isCreateMode, form, baselineFields],
+  );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
   useEffect(() => {
     modalSessionRef.current += 1;
-    if (!open) return;
-    setForm(buildInitialForm(editingExpense, duplicateFrom, defaultResearchLine));
+    if (!open) {
+      const pending = exitPromptRef.current;
+      if (pending?.kind === "navigate") {
+        pending.resolve(false);
+      }
+      setExitPrompt(null);
+      setRestoredDraft(null);
+      return;
+    }
+
+    const today = todayIsoDate();
+    if (!editingExpense && !duplicateFrom) {
+      const stashed = loadExpenseDraft(undefined, today);
+      if (stashed) {
+        const restored = buildExpenseFormFromDraft(stashed, today);
+        setForm(restored);
+        setBaselineFields(extractDraftFields(restored));
+        setRestoredDraft(stashed);
+      } else {
+        const clean = createCleanExpenseForm(defaultResearchLineRef.current, today);
+        setForm(clean);
+        setBaselineFields(extractDraftFields(clean));
+        setRestoredDraft(null);
+      }
+    } else {
+      const initial = buildInitialForm(editingExpense, duplicateFrom, defaultResearchLineRef.current);
+      setForm(initial);
+      setBaselineFields(extractDraftFields(initial));
+      setRestoredDraft(null);
+    }
+
+    setExitPrompt(null);
     setMetaResult(null);
     setMetaNotice(null);
     setCandidateImages([]);
@@ -228,7 +261,51 @@ export function ExpenseFormModal({
     setFetchingMeta(false);
     setSavingImage(false);
     setSavingDeliveryNote(false);
-  }, [open, editingExpense, duplicateFrom, defaultResearchLine]);
+  }, [open, editingExpense, duplicateFrom]);
+
+  // Clean up any pending navigation promise if unmounted unexpectedly
+  useEffect(() => {
+    return () => {
+      const pending = exitPromptRef.current;
+      if (pending?.kind === "navigate") {
+        pending.resolve(false);
+      }
+    };
+  }, []);
+
+  // Intercept sidebar/Layout/programmatic navigation while New Expense form is open and dirty
+  useEffect(() => {
+    if (!open || !isCreateMode) return;
+    return registerNavigationGuard((target, currentTab) => {
+      if (target.tab === currentTab && target.ctx === undefined) return true;
+      if (savingRef.current) return false;
+      if (!isDirtyRef.current) return true;
+      return new Promise<boolean>((resolve) => {
+        const prev = exitPromptRef.current;
+        if (prev?.kind === "navigate") {
+          prev.resolve(false);
+        }
+        setExitPrompt({
+          kind: "navigate",
+          targetTab: target.tab,
+          resolve,
+        });
+      });
+    });
+  }, [open, isCreateMode]);
+
+  // Warn before accidental browser refresh/close while New Expense form has unsaved changes
+  useEffect(() => {
+    if (!open || !isCreateMode || !isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [open, isCreateMode, isDirty]);
 
   const previewSrc = useMemo(
     () =>
@@ -773,6 +850,11 @@ export function ExpenseFormModal({
     setSaving(true);
     try {
       const saved = await expenseUpsert(payload);
+      if (!editingExpense && (!duplicateFrom || restoredDraftRef.current)) {
+        clearExpenseDraft();
+        setRestoredDraft(null);
+        onDraftChanged?.();
+      }
       toast.success(
         form.id
           ? tr("已更新账目记录", "Expense updated")
@@ -786,14 +868,142 @@ export function ExpenseFormModal({
     }
   };
 
-  const computedPreviewTotal = useMemo(() => {
-    const val = form.manualTotalOverride
-      ? parseNonNegNumber(form.totalAmountStr, 0)
-      : roundMoney(
-          parseNonNegNumber(form.unitPriceStr, 0) * parseNonNegNumber(form.quantityStr, 0),
-        );
-    return formatMoney(val, form.currency);
-  }, [form.manualTotalOverride, form.totalAmountStr, form.unitPriceStr, form.quantityStr, form.currency]);
+  const handleExplicitCancel = useCallback(() => {
+    if (savingRef.current) return;
+    const pending = exitPromptRef.current;
+    exitPromptRef.current = null;
+    setExitPrompt(null);
+    if (pending?.kind === "navigate") {
+      pending.resolve(false);
+    }
+    onClose();
+  }, [onClose]);
+
+  const handleRequestDismiss = useCallback(() => {
+    if (savingRef.current) return;
+    if (isCreateModeRef.current && isDirtyRef.current) {
+      if (!exitPromptRef.current) {
+        const nextPrompt: PendingExitPrompt = { kind: "dismiss" };
+        exitPromptRef.current = nextPrompt;
+        setExitPrompt(nextPrompt);
+      }
+      return;
+    }
+    onClose();
+  }, [onClose]);
+
+  const handleContinueEditing = useCallback(() => {
+    const pending = exitPromptRef.current;
+    if (!pending) return;
+    exitPromptRef.current = null;
+    setExitPrompt(null);
+    if (pending.kind === "navigate") {
+      pending.resolve(false);
+    }
+  }, []);
+
+  const handleConfirmDiscardAndExit = useCallback(() => {
+    const pending = exitPromptRef.current;
+    if (!pending) return;
+    exitPromptRef.current = null;
+    setExitPrompt(null);
+    onClose();
+    if (pending.kind === "navigate") {
+      pending.resolve(true);
+    }
+  }, [onClose]);
+
+  const handleConfirmStashAndExit = useCallback(() => {
+    const pending = exitPromptRef.current;
+    if (!pending) return;
+    const currentFields = extractDraftFields(formRef.current);
+    const updatingExisting = Boolean(restoredDraftRef.current);
+    const today = todayIsoDate();
+
+    if (
+      updatingExisting &&
+      !hasMeaningfulDraftContent(currentFields, defaultResearchLineRef.current, today)
+    ) {
+      clearExpenseDraft();
+      setRestoredDraft(null);
+      onDraftChanged?.();
+      toast.info(tr("表单内容为空，已清空暂存草稿", "Form is empty; stashed draft cleared"));
+      exitPromptRef.current = null;
+      setExitPrompt(null);
+      onClose();
+      if (pending?.kind === "navigate") {
+        pending.resolve(true);
+      }
+      return;
+    }
+
+    const result = saveExpenseDraft(formRef.current);
+    if (!result.ok) {
+      toast.error(
+        tr(
+          "暂存草稿失败，请检查本地存储空间后重试",
+          "Failed to save draft to local storage. Please check available space.",
+        ),
+      );
+      return;
+    }
+
+    onDraftChanged?.();
+    if (result.strippedOversizedInlineData) {
+      toast.warning(
+        tr(
+          "草稿已暂存（超大内联附件未存入本地缓存）",
+          "Draft stashed (oversized inline attachment omitted)",
+        ),
+      );
+    } else if (updatingExisting) {
+      toast.success(tr("已更新暂存草稿", "Stashed draft updated"));
+    } else {
+      toast.success(tr("已暂存新增账目草稿", "New expense draft stashed"));
+    }
+
+    exitPromptRef.current = null;
+    setExitPrompt(null);
+    onClose();
+    if (pending?.kind === "navigate") {
+      pending.resolve(true);
+    }
+  }, [onClose, onDraftChanged, toast, tr]);
+
+  const handleClearAndResetDraft = useCallback(() => {
+    clearExpenseDraft();
+    onDraftChanged?.();
+    const clean = createCleanExpenseForm(defaultResearchLineRef.current, todayIsoDate());
+    setForm(clean);
+    setBaselineFields(extractDraftFields(clean));
+    setRestoredDraft(null);
+    setMetaResult(null);
+    setMetaNotice(null);
+    setCandidateImages([]);
+    setImageLoadError(false);
+    setDeliveryNoteLoadError(false);
+    toast.info(tr("已清空暂存草稿并重置表单", "Stashed draft cleared and form reset"));
+  }, [onDraftChanged, toast, tr]);
+
+  const computedPreviewAmount = useMemo(
+    () =>
+      form.manualTotalOverride
+        ? parseNonNegNumber(form.totalAmountStr, 0)
+        : roundMoney(
+            parseNonNegNumber(form.unitPriceStr, 0) * parseNonNegNumber(form.quantityStr, 0),
+          ),
+    [form.manualTotalOverride, form.totalAmountStr, form.unitPriceStr, form.quantityStr],
+  );
+
+  const computedPreviewTotal = useMemo(
+    () => formatMoney(computedPreviewAmount, form.currency),
+    [computedPreviewAmount, form.currency],
+  );
+
+  const hasDraftAttachment = Boolean(
+    form.imagePath.trim() || form.imageSourceUrl.trim() || form.deliveryNotePath.trim(),
+  );
+  const isUpdatingRestoredDraft = Boolean(restoredDraft && isFreshCreateMode);
 
   const modalTitle = editingExpense
     ? tr("编辑账目", "Edit Expense")
@@ -801,48 +1011,105 @@ export function ExpenseFormModal({
       ? tr("复制账目", "Duplicate Expense")
       : tr("新增账目", "New Expense");
 
-  return (
-    <Modal
+  const mainModalRoot =
+    typeof document !== "undefined" ? document.getElementById("orion-main-modal-root") : null;
+
+  const mainModalContent = (
+    <SpringModal
       open={open}
-      onClose={onClose}
-      size="xl"
-      title={modalTitle}
-      footer={
-        <div className="flex w-full items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-            <span>{tr("本笔小计", "Subtotal")}:</span>
-            <span
-              className="tabular-nums text-[14px] font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {computedPreviewTotal}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="orion-btn-secondary px-3.5 py-1.5 text-[13px]"
-            >
-              {tr("取消", "Cancel")}
-            </button>
-            <button
-              type="submit"
-              form="orion-expense-form"
-              disabled={saving || !form.itemName.trim()}
-              className="orion-btn-primary px-4 py-1.5 text-[13px]"
-            >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {form.id ? tr("保存修改", "Save Changes") : tr("保存账目", "Create Expense")}
-            </button>
-          </div>
-        </div>
+      onClose={handleRequestDismiss}
+      closeOnBackdrop={true}
+      backdropClassName={
+        mainModalRoot
+          ? "no-print fixed inset-0 z-[15] pointer-events-auto flex items-center justify-center p-4 orion-modal-backdrop"
+          : undefined
       }
+      backdropStyle={
+        mainModalRoot
+          ? { position: "absolute", inset: 0, zIndex: 15 }
+          : undefined
+      }
+      panelClassName={cn(
+        "orion-modal-panel flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl",
+        mainModalRoot ? "max-h-[min(88vh,calc(100%-1rem))]" : "max-h-[88vh]",
+      )}
+      panelStyle={{
+        backgroundColor: "var(--modal-bg, var(--bg-surface))",
+        border: "var(--chrome-border-w, 1px) solid var(--modal-border, var(--border-strong))",
+        boxShadow: "var(--shadow-modal)",
+      }}
     >
-      <div onPaste={handleModalPaste}>
-        <form id="orion-expense-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-          {/* 1. Prominent Official URL Auto-Sync Bar */}
+      <div
+        className="orion-modal-header flex items-start justify-between gap-4 px-5 py-4"
+        style={{
+          borderBottom: "var(--chrome-border-w, 1px) solid var(--mac-hairline, var(--border-subtle))",
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <h2
+            className="truncate text-[15px] font-semibold"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {modalTitle}
+          </h2>
+          {isCreateMode && isDirty && (
+            <Badge variant="amber" size="xs">
+              {tr("未保存", "Unsaved")}
+            </Badge>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={handleRequestDismiss}
+          disabled={saving}
+          className="orion-modal-close orion-btn-ghost -mr-1 -mt-1 p-1.5"
+          aria-label={tr("关闭窗口", "Close dialog")}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div onPaste={handleModalPaste}>
+          <form id="orion-expense-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+            {/* Restored Stashed Draft Banner */}
+            {isFreshCreateMode && restoredDraft && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--amber-soft)",
+                  borderColor: "var(--amber-border)",
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-2 text-[12px]">
+                  <FileClock className="h-4 w-4 shrink-0" style={{ color: "var(--amber)" }} />
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                      {tr("已恢复上次暂存草稿", "Restored previous draft")}
+                    </span>
+                    <span
+                      className="text-[11.5px]"
+                      style={{ color: "var(--text-secondary)" }}
+                      title={fmtDateTime(restoredDraft.savedAt)}
+                    >
+                      {tr("暂存于 {time}", "Saved {time}", {
+                        time: fmtRelative(restoredDraft.savedAt),
+                      })}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearAndResetDraft}
+                  className="orion-btn-secondary shrink-0 px-2.5 py-1 text-[11.5px]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {tr("清空重填", "Clear & Reset")}
+                </button>
+              </div>
+            )}
+
+            {/* 1. Prominent Official URL Auto-Sync Bar */}
           <div
             className="rounded-xl border p-3.5"
             style={{
@@ -1671,7 +1938,197 @@ export function ExpenseFormModal({
             />
           </div>
         </form>
+        </div>
       </div>
-    </Modal>
+
+      <div
+        className="orion-modal-footer flex items-center justify-end gap-2 px-5 py-3.5"
+        style={{
+          borderTop: "var(--chrome-border-w, 1px) solid var(--mac-hairline, var(--border-subtle))",
+          backgroundColor: "var(--modal-footer-bg, var(--bg-elevated))",
+        }}
+      >
+        <div className="flex w-full items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            <span>{tr("本笔小计", "Subtotal")}:</span>
+            <span
+              className="tabular-nums text-[14px] font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {computedPreviewTotal}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExplicitCancel}
+              disabled={saving}
+              className="orion-btn-secondary px-3.5 py-1.5 text-[13px]"
+            >
+              {tr("取消", "Cancel")}
+            </button>
+            <button
+              type="submit"
+              form="orion-expense-form"
+              disabled={saving || !form.itemName.trim()}
+              className="orion-btn-primary px-4 py-1.5 text-[13px]"
+            >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {form.id ? tr("保存修改", "Save Changes") : tr("保存账目", "Create Expense")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </SpringModal>
+  );
+
+  const exitConfirmDialog = (
+    <SpringModal
+      open={Boolean(exitPrompt)}
+      onClose={handleContinueEditing}
+      closeOnBackdrop={true}
+      closeOnEscape={true}
+      backdropClassName="no-print fixed inset-0 z-[60] flex items-center justify-center p-4 orion-modal-backdrop"
+      panelClassName="orion-modal-panel flex max-h-[88vh] w-full max-w-[500px] flex-col overflow-hidden rounded-2xl"
+      panelStyle={{
+        backgroundColor: "var(--modal-bg, var(--bg-surface))",
+        border: "var(--chrome-border-w, 1px) solid var(--modal-border, var(--border-strong))",
+        boxShadow: "var(--shadow-modal)",
+      }}
+    >
+      <div
+        className="orion-modal-header flex items-start justify-between gap-3 px-5 py-4"
+        style={{
+          borderBottom: "var(--chrome-border-w, 1px) solid var(--mac-hairline, var(--border-subtle))",
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+            style={{
+              backgroundColor: "var(--amber-soft)",
+              borderColor: "var(--amber-border)",
+              color: "var(--amber)",
+            }}
+          >
+            <FileClock className="h-4 w-4" />
+          </div>
+          <h3
+            className="truncate text-[14.5px] font-semibold"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {isUpdatingRestoredDraft
+              ? tr("更新暂存草稿？", "Update stashed draft?")
+              : tr("暂存未保存的新增账目？", "Save unsaved expense draft?")}
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={handleContinueEditing}
+          className="orion-modal-close orion-btn-ghost -mr-1 -mt-1 p-1.5"
+          aria-label={tr("继续编辑", "Continue editing")}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="space-y-3 px-5 py-4">
+        <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          {isUpdatingRestoredDraft
+            ? tr(
+                "你对已恢复的暂存草稿做了新的修改，尚未保存。退出前是否更新暂存内容，或放弃本次修改？",
+                "You made new changes to the restored draft. Would you like to update the stashed draft before leaving, or discard your new edits?",
+              )
+            : tr(
+                "当前新增账目表单包含尚未保存的内容。退出前是否暂存为草稿，以便下次继续填写？",
+                "This new expense form has unsaved content. Would you like to stash it as a draft before leaving?",
+              )}
+        </p>
+
+        {/* Compact draft content preview */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-[12px]"
+          style={{
+            backgroundColor: "var(--bg-elevated)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+              {form.itemName.trim() || tr("未命名账目", "Untitled expense")}
+            </div>
+            {(form.vendor.trim() || form.researchLine.trim() || hasDraftAttachment) && (
+              <div
+                className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {form.vendor.trim() && <span className="truncate">{form.vendor.trim()}</span>}
+                {form.researchLine.trim() && (
+                  <span className="truncate">{form.researchLine.trim()}</span>
+                )}
+                {hasDraftAttachment && (
+                  <span className="inline-flex items-center gap-1" style={{ color: "var(--accent)" }}>
+                    <Paperclip className="h-3 w-3" />
+                    {tr("含附件", "Has attachment")}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {computedPreviewAmount > 0 && (
+            <span
+              className="shrink-0 tabular-nums text-[13px] font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {computedPreviewTotal}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div
+        className="orion-modal-footer flex flex-wrap items-center justify-between gap-2 px-5 py-3.5"
+        style={{
+          borderTop: "var(--chrome-border-w, 1px) solid var(--mac-hairline, var(--border-subtle))",
+          backgroundColor: "var(--modal-footer-bg, var(--bg-elevated))",
+        }}
+      >
+        <button
+          type="button"
+          onClick={handleContinueEditing}
+          className="orion-btn-ghost px-3 py-1.5 text-[12.5px]"
+        >
+          {tr("继续编辑", "Continue Editing")}
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleConfirmDiscardAndExit}
+            className="orion-btn-secondary px-3 py-1.5 text-[12.5px] hover:border-[var(--danger-border)] hover:text-[var(--danger)]"
+          >
+            {tr("不暂存直接退出", "Discard & Exit")}
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmStashAndExit}
+            className="orion-btn-primary px-3.5 py-1.5 text-[12.5px]"
+          >
+            <BookmarkPlus className="h-3.5 w-3.5" />
+            {isUpdatingRestoredDraft
+              ? tr("更新暂存并退出", "Update Draft & Exit")
+              : tr("暂存并退出", "Save Draft & Exit")}
+          </button>
+        </div>
+      </div>
+    </SpringModal>
+  );
+
+  return (
+    <>
+      {mainModalRoot ? createPortal(mainModalContent, mainModalRoot) : mainModalContent}
+      {typeof document !== "undefined" && document.body
+        ? createPortal(exitConfirmDialog, document.body)
+        : exitConfirmDialog}
+    </>
   );
 }

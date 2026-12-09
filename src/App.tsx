@@ -18,6 +18,7 @@ import { GlobalClickRipple, MotionConfig, PageTransition } from "./components/Mo
 import { QuickIdeaModal, type QuickIdeaDraft } from "./components/QuickIdeaModal";
 import { ResearchLinesDrawer } from "./components/ResearchLinesDrawer";
 import { OnboardingWizard } from "./components/OnboardingWizard";
+import { evaluateNavigationGuards } from "./components/accounting/navigationGuard";
 import type { PageNavContext } from "./components/SharedUi";
 import DashboardPage from "./pages/DashboardPage";
 import ScholarsPage from "./pages/ScholarsPage";
@@ -58,9 +59,30 @@ function OrionAppShell() {
   const [aiStatus, setAiStatus] = useState<AiProviderStatus | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
 
+  const activeTabRef = useRef<NavTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const navGuardSeqRef = useRef(0);
+
   const handleNavigate = useCallback((tab: NavTab, ctx?: PageNavContext) => {
-    setNavContext(ctx);
-    setActiveTab(tab);
+    const currentTab = activeTabRef.current;
+    if (tab === currentTab && ctx === undefined) return;
+    const guardResult = evaluateNavigationGuards({ tab, ctx }, currentTab);
+    if (guardResult === true) {
+      navGuardSeqRef.current += 1;
+      setNavContext(ctx);
+      setActiveTab(tab);
+      return;
+    }
+    if (guardResult === false) return;
+    const seq = ++navGuardSeqRef.current;
+    void guardResult
+      .then((allowed) => {
+        if (allowed && navGuardSeqRef.current === seq) {
+          setNavContext(ctx);
+          setActiveTab(tab);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const refreshPendingWrites = useCallback(() => {

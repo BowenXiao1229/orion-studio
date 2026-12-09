@@ -13,6 +13,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  FileClock,
   FileDown,
   FileText,
   FlaskConical,
@@ -21,6 +22,7 @@ import {
   LayoutGrid,
   Loader2,
   Package,
+  Paperclip,
   Plus,
   Receipt,
   RotateCcw,
@@ -100,6 +102,13 @@ import {
 } from "../components/accounting/accountingMeta";
 import { ExpenseFormModal } from "../components/accounting/ExpenseFormModal";
 import { ExpensePdfExportModal } from "../components/accounting/ExpensePdfExportModal";
+import {
+  EXPENSE_DRAFT_STORAGE_KEY,
+  type StashedExpenseDraft,
+  clearExpenseDraft,
+  getExpenseDraftSummary,
+  loadExpenseDraft,
+} from "../components/accounting/expenseDraft";
 import "../components/accounting/accounting-print.css";
 
 type ViewMode = "table" | "grid";
@@ -224,7 +233,7 @@ function ExpenseThumbnail({
 }
 
 export default function AccountingPage({ onNavigate }: PageProps) {
-  const { tr, isEn, fmtDateTime } = useI18n();
+  const { tr, isEn, fmtDateTime, fmtRelative } = useI18n();
   const toast = useToast();
   const trRef = useRef(tr);
   trRef.current = tr;
@@ -264,6 +273,9 @@ export default function AccountingPage({ onNavigate }: PageProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [duplicateSource, setDuplicateSource] = useState<Expense | null>(null);
+  const [stashedDraft, setStashedDraft] = useState<StashedExpenseDraft | null>(() =>
+    loadExpenseDraft(),
+  );
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -737,6 +749,33 @@ export default function AccountingPage({ onNavigate }: PageProps) {
     setDateTo("");
   };
 
+  const refreshStashedDraft = useCallback(() => {
+    setStashedDraft(loadExpenseDraft());
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === EXPENSE_DRAFT_STORAGE_KEY) {
+        refreshStashedDraft();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [refreshStashedDraft]);
+
+  const stashedDraftSummary = useMemo(
+    () => (stashedDraft ? getExpenseDraftSummary(stashedDraft) : null),
+    [stashedDraft],
+  );
+
+  const handleDiscardStashedDraft = useCallback(() => {
+    clearExpenseDraft();
+    setStashedDraft(null);
+    toast.info(tr("已丢弃暂存草稿", "Stashed draft discarded"));
+  }, [toast, tr]);
+
   const handleOpenCreate = () => {
     setEditingExpense(null);
     setDuplicateSource(null);
@@ -973,10 +1012,27 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             <button
               type="button"
               onClick={handleOpenCreate}
+              title={
+                stashedDraft
+                  ? tr("点击继续编辑已暂存的新增账目草稿", "Resume your stashed new expense draft")
+                  : undefined
+              }
               className="orion-btn-primary px-3.5 py-2 text-[13px]"
             >
               <Plus className="h-4 w-4" />
               {tr("新增账目", "New Expense")}
+              {stashedDraft && (
+                <span
+                  className="ml-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                  style={{
+                    backgroundColor: "rgba(255, 255, 255, 0.2)",
+                    color: "#ffffff",
+                  }}
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
+                  {tr("草稿", "Draft")}
+                </span>
+              )}
             </button>
 
             <button
@@ -1012,6 +1068,122 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             </button>
           </div>
         </div>
+
+        {/* Stashed New Expense Draft Recovery Banner */}
+        <MotionCollapse open={Boolean(stashedDraft && stashedDraftSummary)}>
+          {stashedDraft && stashedDraftSummary && (
+            <div
+              className="flex flex-col gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--amber-border)",
+                boxShadow: "var(--shadow-card)",
+              }}
+            >
+              <div className="flex min-w-0 items-start gap-3">
+                <div
+                  className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+                  style={{
+                    backgroundColor: "var(--amber-soft)",
+                    borderColor: "var(--amber-border)",
+                    color: "var(--amber)",
+                  }}
+                >
+                  <FileClock className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="amber" size="xs" dot>
+                      {tr("暂存草稿", "Stashed Draft")}
+                    </Badge>
+                    <span
+                      className="truncate text-[13px] font-semibold"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {stashedDraftSummary.itemName || tr("未命名新增账目", "Untitled new expense")}
+                    </span>
+                    {stashedDraftSummary.totalAmount > 0 && (
+                      <span
+                        className="tabular-nums text-[12.5px] font-semibold"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        {formatMoney(
+                          stashedDraftSummary.totalAmount,
+                          stashedDraftSummary.currency,
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <span title={fmtDateTime(stashedDraftSummary.savedAt)}>
+                      {tr("暂存于 {time}", "Saved {time}", {
+                        time: fmtRelative(stashedDraftSummary.savedAt),
+                      })}
+                    </span>
+                    {stashedDraftSummary.vendor && (
+                      <>
+                        <span className="opacity-45">·</span>
+                        <span className="truncate">{stashedDraftSummary.vendor}</span>
+                      </>
+                    )}
+                    {stashedDraftSummary.researchLine && (
+                      <>
+                        <span className="opacity-45">·</span>
+                        <span className="truncate">{stashedDraftSummary.researchLine}</span>
+                      </>
+                    )}
+                    {stashedDraftSummary.hasAttachment && (
+                      <>
+                        <span className="opacity-45">·</span>
+                        <span
+                          className="inline-flex items-center gap-1"
+                          style={{ color: "var(--accent)" }}
+                        >
+                          <Paperclip className="h-3 w-3" />
+                          {tr("含附件", "Has attachment")}
+                        </span>
+                      </>
+                    )}
+                    {!stashedDraftSummary.itemName &&
+                      stashedDraftSummary.totalAmount === 0 &&
+                      stashedDraftSummary.filledFieldCount > 0 && (
+                        <>
+                          <span className="opacity-45">·</span>
+                          <span>
+                            {tr("已填 {count} 项内容", "{count} fields filled", {
+                              count: stashedDraftSummary.filledFieldCount,
+                            })}
+                          </span>
+                        </>
+                      )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pl-2">
+                <button
+                  type="button"
+                  onClick={handleOpenCreate}
+                  className="orion-btn-primary px-3 py-1.5 text-[12.5px]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  {tr("继续编辑暂存", "Resume Draft")}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDiscardStashedDraft}
+                  className="orion-btn-ghost px-2.5 py-1.5 text-[12px] hover:text-[var(--danger)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {tr("丢弃暂存", "Discard Draft")}
+                </button>
+              </div>
+            </div>
+          )}
+        </MotionCollapse>
 
         {/* Research Line Filter Pill Bar */}
         <div className="flex flex-wrap items-center gap-2">
@@ -2121,6 +2293,7 @@ export default function AccountingPage({ onNavigate }: PageProps) {
             setDuplicateSource(null);
           }}
           onSaved={() => void handleFormSaved()}
+          onDraftChanged={refreshStashedDraft}
         />
 
         {/* PDF Export Modal */}
