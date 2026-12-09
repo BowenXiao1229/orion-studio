@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.7.0-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.0)
+[![Release](https://img.shields.io/badge/release-v1.7.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -20,12 +20,12 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.7.0`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — **Reliable OS-Proxy & Resumable In-App Updater** with draft-gated releases, interactive **Academic Collaboration Network** in Scholars Tracking, **Unsaved New Expense Draft Prompt & Stash Recovery** in Lab Accounting, crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.7.1`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — interactive **Academic Collaboration Network** with **zero-flicker node dragging & collision-free multi-density spacing**, **Reliable OS-Proxy & Resumable In-App Updater** with draft-gated releases, **Unsaved New Expense Draft Prompt & Stash Recovery** in Lab Accounting, crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, and native Windows + macOS Apple Silicon builds.
 
-### What's New in `v1.7.0`
+### What's New in `v1.7.1`
 
-- **Reliable In-App Updater — OS System Proxy, Resumable Downloads & Draft-Gated Releases**: Rebuilt the in-app updater backend and modal UX to eliminate download hangs and failures. Automatically respects Windows system proxy settings (Registry `ProxyEnable`/`ProxyServer` and WinHTTP PAC) and macOS system proxy (`scutil --proxy`) with safe `socks` env skipping and `Proxy → Direct` failover; expands the HTTPS redirect allowlist to GitHub's Azure Blob and S3 asset hosts; adds rate-limit-free GitHub web fallback and arch-aware asset matching; upgrades downloads to multi-attempt streaming with persistent `.part` HTTP `Range` (`206`) resume, bounded header/stall timeouts, instant cancellation, full on-disk SHA-256 verification, and Windows Defender–safe rename retries; adds live route/retry status, indeterminate connecting feedback, always-available browser-download escape, and **Show Installer** recovery in the update modal; and switches GitHub Actions releases to draft-gated publishing (`prepare-release` → `build-release` → `publish-release`) so both platform installers finish uploading before the release becomes public.
-- **Scholars Tracking — Academic Collaboration Network & Analytics React/ECharts Stability Fix**: Fixed a `NotFoundError: Failed to execute 'removeChild' on 'Node'` crash when opening the **Network** tab or transitioning across loading, filter, scope, and empty states in `ScholarNetworkView` and `ScholarAnalytics`. Isolated ECharts mount containers as dedicated always-mounted empty leaf DOM nodes separated from React overlay children (preventing `zrender` disposal from wiping React-managed nodes), added an initial Tauri loading gate in `ScholarsPage`, guaranteed non-null `filtered_out` empty states, and hardened ECharts, `ResizeObserver`, and React StrictMode lifecycles.
+- **Scholars Tracking — Zero-Flicker Academic Network Dragging & Collision-Free Multi-Density Node Spacing**: Replaced continuous ECharts force-simulation ticks with a deterministic, topology-aware layout engine (`computeScholarNetworkLayout`) supporting both organic force-relaxed and concentric multi-ring circular views, eliminating drag-induced graph oscillation, snap-back, and idle drift (exact 1:1 node dragging with `0 px` displacement on all other nodes). Enforces pairwise circle-collision relaxation and viewport-aware spacing across small, dense clique, ego star, disconnected, and large (up to 150-node) graphs with zero overlapping nodes, adds full-canvas margin panning (`roamTrigger: "global"`), suppresses stray tooltips/post-drag clicks while dragging, and updates **Reset View** to restore zoom and centering without losing dragged node positions.
+- **Release Pipeline Reliability**: Hardened the GitHub Actions draft-gated release workflow (`prepare-release`) to capture the newly created draft release ID directly from the `POST /releases` response, eliminating read-after-write replica-lag lookup failures during automated multi-platform publishing.
 
 ---
 
@@ -93,16 +93,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.7.0)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.0):
+Download the latest installers from [GitHub Releases (v1.7.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1):
 
 ### Windows (`x64`)
 
-- Installer: `Orion.Studio_1.7.0_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion.Studio_1.7.1_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion.Studio_1.7.0_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion.Studio_1.7.1_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned open-source build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

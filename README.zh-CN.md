@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.7.0-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.0)
+[![Release](https://img.shields.io/badge/release-v1.7.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -20,12 +20,12 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.7.0`）**：Orion Studio 以单一统一开源版本发布，完整集成 **支持系统代理、断点续传与草稿门控发布的可靠应用内更新**、学者追踪 **交互式学术关系网**、实验记账 **未保存新建账目草稿提示与暂存恢复**、高清锐利 Zotero PDF 伴读（支持 **Alt + 鼠标滚轮与 macOS 触控板双指缩放**）、三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.7.1`）**：Orion Studio 以单一统一开源版本发布，完整集成 **零乱闪拖拽与防重叠多密度排布的学者交互式学术关系网**、**支持系统代理、断点续传与草稿门控发布的可靠应用内更新**、实验记账 **未保存新建账目草稿提示与暂存恢复**、高清锐利 Zotero PDF 伴读（支持 **Alt + 鼠标滚轮与 macOS 触控板双指缩放**）、三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
-### `v1.7.0` 更新亮点
+### `v1.7.1` 更新亮点
 
-- **应用内更新全面加固 —— 系统代理适配、断点续传下载与草稿门控发布**：重构应用内更新下载链路与弹窗体验，彻底解决部分网络环境下更新卡住或下载失败的问题。桌面端自动识别 Windows 系统代理（注册表 `ProxyEnable`/`ProxyServer` 及 WinHTTP PAC）与 macOS 系统代理（`scutil --proxy`），安全跳过不兼容的 `socks` 环境变量并支持 **代理 → 直连** 自动回退；放行 GitHub Releases 对应的 Azure Blob 与 S3 资产重定向域名，新增免 API 限流的 GitHub 网页回退与架构感知安装包匹配；采用多路线自动重试、持久化 `.part` 文件 HTTP `Range`（`206`）断点续传、响应头与卡顿超时控制、即时取消、落盘 SHA-256 校验与 Windows Defender 兼容重命名；更新弹窗新增连接中不确定进度条、实时路线/重试状态提示、随时转浏览器下载及「定位安装包」入口；同时将 GitHub Actions 发布流水线升级为草稿门控发布（`prepare-release` → `build-release` → `publish-release`），确保 Windows 与 macOS 安装包全部上传完成后再正式公开版本。
-- **学者追踪 —— 学术关系网与统计图表 React/ECharts 稳定性修复**：修复进入「关系网」视图或在加载、筛选、范围与空状态切换时触发的 `NotFoundError: Failed to execute 'removeChild' on 'Node'` 崩溃问题。将 `ScholarNetworkView` 与 `ScholarAnalytics` 中的 ECharts 挂载容器彻底隔离为常驻空叶节点 DOM，与 React 加载/空状态及悬浮提示浮层完全解耦（防止 `zrender` 销毁时清空 React 托管子节点），在 `ScholarsPage` 中增加初始加载状态门控与 `filtered_out` 空态兜底，并全面加固 ECharts、`ResizeObserver` 与 React StrictMode 生命周期管理。
+- **学者追踪 —— 学术关系网零乱闪拖拽与多密度防重叠节点排布**：将 ECharts 持续力导向模拟替换为确定性拓扑感知布局引擎（`computeScholarNetworkLayout`），同时支持有机力松弛与同心多环环形视图，彻底消除拖拽单节点时的全局剧烈抖动、松手回弹与静止漂移（实现 1:1 精准节点跟随，拖拽期间其余节点位移为 `0 px`）。新增基于节点半径与视口边界的两两圆碰撞松弛与动态间距保障，在小图、高密度合作团、单学者 Ego 星图、多连通分量及大图（最多 150 节点）下均实现零重叠与充足间距；同时将画布平移热区扩展至全画布边缘（`roamTrigger: "global"`），拖拽期间屏蔽误触提示框与误选中，并优化 **重置视图** 以仅恢复缩放与居中而不丢失已手动调整的节点位置。
+- **发布流水线稳定性加固**：优化 GitHub Actions 草稿门控发布流程（`prepare-release`），在创建草稿 Release 时直接从 `POST /releases` 响应读取 `release_id`，消除列表接口读写副本延迟导致的偶发发布失败。
 
 ---
 
@@ -93,16 +93,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.7.0)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.0) 下载对应平台安装包：
+前往 [GitHub Releases (v1.7.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion.Studio_1.7.0_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion.Studio_1.7.1_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion.Studio_1.7.0_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion.Studio_1.7.1_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
