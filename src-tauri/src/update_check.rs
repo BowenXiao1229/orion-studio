@@ -396,6 +396,26 @@ pub fn parse_content_range_header(raw: &str) -> Option<(u64, u64, Option<u64>)> 
     Some((start, end, total))
 }
 
+/// Parses an HTTP 416 `Content-Range: bytes */<total>` header into `<total>`.
+pub fn parse_content_range_unsatisfied_total(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let rest = if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        trimmed[6..].trim()
+    } else {
+        return None;
+    };
+    let (range_part, total_part) = rest.split_once('/')?;
+    if range_part.trim() != "*" {
+        return None;
+    }
+    let total = total_part.trim().parse::<u64>().ok()?;
+    if total == 0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyRoute {
     pub proxy_url: String,
@@ -2465,6 +2485,8 @@ struct PartialDownloadMeta {
 async fn wait_for_cancel(cancel_flag: &AtomicBool, notify: &tokio::sync::Notify) {
     loop {
         let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if cancel_flag.load(AtomicOrdering::SeqCst) {
             return;
         }
@@ -2949,10 +2971,25 @@ async fn run_update_pipeline(
 
                 let status = response.status();
                 if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-                    if input.expected_size > 0 && downloaded_bytes == input.expected_size {
+                    let unsatisfied_total = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range_unsatisfied_total);
+                    let already_complete = (input.expected_size > 0
+                        && downloaded_bytes == input.expected_size)
+                        || unsatisfied_total.is_some_and(|t| t == downloaded_bytes);
+                    if already_complete {
+                        if let Some(t) = unsatisfied_total {
+                            server_total_bytes = Some(t);
+                            total_bytes = t;
+                        }
                         download_completed = true;
                         break 'routes;
                     }
+                    last_error = format!(
+                        "断点续传偏移无效（HTTP 416，已重置下载缓存；{route_display}）"
+                    );
                     cleanup_partial_files(&part_path, &part_meta_path);
                     downloaded_bytes = 0;
                     server_total_bytes = None;
@@ -3043,6 +3080,9 @@ async fn run_update_pipeline(
                         }
                         _ => {
                             // Server sent unexpected Content-Range; reset cleanly and retry from 0.
+                            last_error = format!(
+                                "服务器返回的断点续传范围异常（Content-Range 校验失败，已重置缓存；{route_display}）"
+                            );
                             cleanup_partial_files(&part_path, &part_meta_path);
                             downloaded_bytes = 0;
                             server_total_bytes = None;
@@ -4573,6 +4613,21 @@ mod tests {
         assert_eq!(parse_content_range_header("bytes 0-100/100"), None);
         assert_eq!(parse_content_range_header("items 0-10/20"), None);
 
+        assert_eq!(
+            parse_content_range_unsatisfied_total("bytes */10614772"),
+            Some(10_614_772)
+        );
+        assert_eq!(
+            parse_content_range_unsatisfied_total("BYTES */512"),
+            Some(512)
+        );
+        assert_eq!(parse_content_range_unsatisfied_total("bytes */0"), None);
+        assert_eq!(parse_content_range_unsatisfied_total("bytes */*"), None);
+        assert_eq!(
+            parse_content_range_unsatisfied_total("bytes 0-10/20"),
+            None
+        );
+
         assert!(is_rejected_installer_content_type("text/html; charset=utf-8"));
         assert!(is_rejected_installer_content_type("application/json"));
         assert!(is_rejected_installer_content_type("application/xml"));
@@ -4843,5 +4898,36 @@ mod tests {
         assert_eq!(buf.as_slice(), full_body);
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wait_for_cancel_wakes_immediately_without_lost_wakeup() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        // Case 1: already set before awaiting.
+        flag.store(true, AtomicOrdering::SeqCst);
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            wait_for_cancel(&flag, &notify),
+        )
+        .await
+        .expect("already-cancelled flag must resolve immediately");
+
+        // Case 2: concurrent flag store + notify_waiters wakes wait_for_cancel promptly.
+        flag.store(false, AtomicOrdering::SeqCst);
+        let flag_clone = flag.clone();
+        let notify_clone = notify.clone();
+        let waiter = tokio::spawn(async move {
+            wait_for_cancel(&flag_clone, &notify_clone).await;
+        });
+        tokio::task::yield_now().await;
+        flag.store(true, AtomicOrdering::SeqCst);
+        notify.notify_waiters();
+
+        tokio::time::timeout(Duration::from_millis(500), waiter)
+            .await
+            .expect("cancel waiter must wake promptly")
+            .expect("cancel waiter task must not panic");
     }
 }

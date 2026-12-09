@@ -24,6 +24,7 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
+      release_id: ${{ steps.resolve.outputs.release_id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,7 +46,8 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+          RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+          if [ -z "${RELEASE_ID}" ]; then
             {
               echo "## Orion Studio ${TAG}"
               echo ""
@@ -66,7 +68,13 @@ jobs:
               --title "Orion Studio ${TAG}" \
               --notes-file release-notes.md \
               --target "${GITHUB_SHA}"
+            RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
           fi
+          if [ -z "${RELEASE_ID}" ]; then
+            echo "Failed to resolve GitHub Release ID for ${TAG}" >&2
+            exit 1
+          fi
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
 
   build-release:
     needs: prepare-release
@@ -118,6 +126,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: ${{ needs.prepare-release.outputs.tag }}
           releaseName: 'Orion Studio ${{ needs.prepare-release.outputs.tag }}'
           releaseDraft: true
@@ -131,6 +140,9 @@ jobs:
       - name: Publish GitHub Release after all installers finish uploading
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
         run: |
-          gh release edit "${TAG}" --draft=false
+          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false || \
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false
