@@ -396,7 +396,17 @@ pub fn scholar_list_papers_inner(
     filter: Option<ScholarPaperFilter>,
 ) -> Result<Vec<ScholarPaper>> {
     let f = filter.unwrap_or_default();
-    let mut sql = String::from(
+    let lightweight = f.lightweight.unwrap_or(false);
+    let mut sql = String::from(if lightweight {
+        "SELECT p.id, p.scholar_id, s.name, p.topic_id, p.external_id, p.authors_json,
+                p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
+                '', '', '', '', p.matched_topics_json,
+                p.relevance_score, p.is_read, p.is_starred, p.imported_to_zotero,
+                p.source, p.created_at, COALESCE(NULLIF(TRIM(p.updated_at), ''), p.created_at)
+         FROM scholar_papers p
+         LEFT JOIN scholars s ON p.scholar_id = s.id
+         WHERE 1=1"
+    } else {
         "SELECT p.id, p.scholar_id, s.name, p.topic_id, p.external_id, p.authors_json,
                 p.title, p.venue, p.year, p.published_date, p.doi, p.url, p.pdf_url,
                 p.abstract_text, p.abstract_zh, p.ai_summary, p.key_takeaway, p.matched_topics_json,
@@ -404,8 +414,8 @@ pub fn scholar_list_papers_inner(
                 p.source, p.created_at, COALESCE(NULLIF(TRIM(p.updated_at), ''), p.created_at)
          FROM scholar_papers p
          LEFT JOIN scholars s ON p.scholar_id = s.id
-         WHERE 1=1",
-    );
+         WHERE 1=1"
+    });
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
 
     if let Some(sid) = f.scholar_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -447,7 +457,11 @@ pub fn scholar_list_papers_inner(
         }
     }
 
-    let limit = f.limit.unwrap_or(100).clamp(1, 500) as i64;
+    let limit = if lightweight {
+        f.limit.unwrap_or(5_000).clamp(1, 10_000) as i64
+    } else {
+        f.limit.unwrap_or(100).clamp(1, 500) as i64
+    };
     sql.push_str(" ORDER BY p.published_date DESC, p.created_at DESC LIMIT ?");
     values.push(rusqlite::types::Value::Integer(limit));
 
@@ -458,12 +472,14 @@ pub fn scholar_list_papers_inner(
         std::collections::HashMap::new();
     for r in rows {
         let mut paper = r?;
-        let trimmed_venue = paper.venue.trim();
-        if !trimmed_venue.is_empty() {
-            let cached = venue_cache
-                .entry(trimmed_venue.to_string())
-                .or_insert_with(|| journal_metrics::resolve_local(conn, trimmed_venue));
-            paper.journal_metrics = cached.clone();
+        if !lightweight {
+            let trimmed_venue = paper.venue.trim();
+            if !trimmed_venue.is_empty() {
+                let cached = venue_cache
+                    .entry(trimmed_venue.to_string())
+                    .or_insert_with(|| journal_metrics::resolve_local(conn, trimmed_venue));
+                paper.journal_metrics = cached.clone();
+            }
         }
         out.push(paper);
     }
@@ -1973,5 +1989,64 @@ mod tests {
         assert_eq!(saved.published_date, "");
         assert_eq!(saved.year, None);
         assert!(!saved.created_at.trim().is_empty());
+    }
+
+    #[test]
+    fn test_lightweight_paper_list_loads_beyond_500_cap_and_omits_abstracts() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let scholar = scholar_upsert_inner(
+            &conn,
+            ScholarInput {
+                name: "Jennifer Doudna".into(),
+                affiliation: Some("UC Berkeley".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let now = db::now_iso();
+        for idx in 1..=525 {
+            let rec = OpenAlexWorkRecord {
+                external_id: format!("W9000{idx:04}"),
+                title: format!("CRISPR Collaboration Study {idx}"),
+                authors: vec!["Jennifer Doudna".into(), format!("Coauthor {idx}")],
+                venue: "Nature".into(),
+                year: Some(2025),
+                published_date: "2025-06-01".into(),
+                doi: format!("10.1038/crispr.{idx}"),
+                url: format!("https://doi.org/10.1038/crispr.{idx}"),
+                pdf_url: String::new(),
+                abstract_text: format!("Detailed abstract text {idx} that should be omitted in lightweight mode."),
+            };
+            assert!(upsert_synced_work(&conn, &scholar.id, &rec, "openalex", &[], &[], &now));
+        }
+
+        // Standard query still caps at 500 and includes abstracts + journal metrics
+        let standard = scholar_list_papers_inner(
+            &conn,
+            Some(ScholarPaperFilter {
+                limit: Some(1000),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(standard.len(), 500);
+        assert!(!standard[0].abstract_text.is_empty());
+
+        // Lightweight network query loads all 525 papers without truncation and omits heavy text fields
+        let lightweight = scholar_list_papers_inner(
+            &conn,
+            Some(ScholarPaperFilter {
+                lightweight: Some(true),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(lightweight.len(), 525);
+        assert_eq!(lightweight[0].abstract_text, "");
+        assert_eq!(lightweight[0].authors.len(), 2);
+        assert!(lightweight[0].journal_metrics.is_none());
     }
 }

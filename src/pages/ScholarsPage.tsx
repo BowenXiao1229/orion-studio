@@ -20,6 +20,7 @@ import {
   Languages,
   Lightbulb,
   Loader2,
+  Network,
   Plus,
   Quote,
   Radar,
@@ -102,8 +103,13 @@ import { ScholarAvatar } from "../components/scholars/ScholarAvatar";
 import { ScholarPaperCard, PaperDateText } from "../components/scholars/ScholarPaperCard";
 import { ScholarManageModal } from "../components/scholars/ScholarManageModal";
 import { PatrolStreamDrawer } from "../components/scholars/PatrolStreamDrawer";
+import { ScholarNetworkView } from "../components/scholars/ScholarNetworkView";
+import type {
+  ScholarNetworkPaperRef,
+  ScholarNetworkScope,
+} from "../components/scholars/scholarNetwork";
 
-type ScholarSubTab = "overview" | "analytics" | "papers" | "search" | "patrols";
+type ScholarSubTab = "overview" | "analytics" | "network" | "papers" | "search" | "patrols";
 
 const EN_MONTH_SHORT = [
   "Jan",
@@ -326,9 +332,17 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
   // Modals & Drawers
   const [manageOpen, setManageOpen] = useState(false);
   const [manageSearchMode, setManageSearchMode] = useState<"ai" | "standard">("ai");
+  const [managePrefillQuery, setManagePrefillQuery] = useState<string | null>(null);
   const [patrolDrawerOpen, setPatrolDrawerOpen] = useState(false);
   const [previewPaper, setPreviewPaper] = useState<ScholarPaper | null>(null);
   const [previewMeta, setPreviewMeta] = useState<PreviewPaperMeta | null>(null);
+
+  // Academic Collaboration Network state (full lightweight paper load to avoid 500-row truncation)
+  const [networkScope, setNetworkScope] = useState<ScholarNetworkScope>("global");
+  const [networkPapers, setNetworkPapers] = useState<ScholarPaper[] | null>(null);
+  const [networkPapersLoading, setNetworkPapersLoading] = useState(false);
+  const [networkPapersVersion, setNetworkPapersVersion] = useState(0);
+  const networkPapersLoadedRef = useRef(false);
 
   // Batch Paper Selection (Req 1)
   const [selectionMode, setSelectionMode] = useState(false);
@@ -414,6 +428,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
       setPapers(pList);
       setTopics(tList);
       setPatrolRuns(rList);
+      setNetworkPapersVersion((v) => v + 1);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -747,9 +762,106 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectionMode, selectedPaperIds.size, manageOpen, patrolDrawerOpen, previewPaper]);
 
-  function openManageModal(mode: "ai" | "standard") {
+  useEffect(() => {
+    if (subTab !== "network") return;
+    if (!isTauriRuntime()) {
+      setNetworkPapers(null);
+      networkPapersLoadedRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    if (!networkPapersLoadedRef.current) {
+      setNetworkPapersLoading(true);
+    }
+    void scholarListPapers({ lightweight: true, limit: 5000 })
+      .then((allLightweight) => {
+        if (!cancelled) {
+          networkPapersLoadedRef.current = true;
+          setNetworkPapers(allLightweight);
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to already-loaded papers
+      })
+      .finally(() => {
+        if (!cancelled) setNetworkPapersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, networkPapersVersion]);
+
+  const mergedNetworkPapers = useMemo(() => {
+    if (!networkPapers || networkPapers.length === 0) return papers;
+    const richById = new Map<string, ScholarPaper>();
+    for (const p of papers) richById.set(p.id, p);
+    const merged = networkPapers.map((lp) => richById.get(lp.id) ?? lp);
+    const seen = new Set(networkPapers.map((lp) => lp.id));
+    for (const p of papers) {
+      if (!seen.has(p.id)) merged.push(p);
+    }
+    return merged;
+  }, [networkPapers, papers]);
+
+  function openManageModal(mode: "ai" | "standard", prefillQuery: string | null = null) {
+    setManagePrefillQuery(prefillQuery);
     setManageSearchMode(mode);
     setManageOpen(true);
+  }
+
+  function openScholarNetwork(scholarId: string | null) {
+    setNetworkScope(scholarId ?? "global");
+    setSubTab("network");
+  }
+
+  function handleTrackCollaborator(authorName: string) {
+    openManageModal("standard", authorName);
+  }
+
+  function handleInspectNetworkPaper(paperId: string, fallbackRef?: ScholarNetworkPaperRef) {
+    const rich = papers.find((p) => p.id === paperId);
+    if (rich) {
+      openTrackedPreview(rich);
+      return;
+    }
+    const lite = networkPapers?.find((p) => p.id === paperId);
+    if (lite) {
+      openTrackedPreview(lite);
+      return;
+    }
+    if (fallbackRef) {
+      openTrackedPreview({
+        id: fallbackRef.id,
+        scholarId: null,
+        scholarName: fallbackRef.authors[0] ?? null,
+        topicId: null,
+        externalId: fallbackRef.doi || fallbackRef.id,
+        title: fallbackRef.title,
+        authors: fallbackRef.authors,
+        venue: fallbackRef.venue,
+        year: fallbackRef.year,
+        publishedDate: fallbackRef.publishedDate,
+        doi: fallbackRef.doi,
+        url: fallbackRef.url,
+        pdfUrl: fallbackRef.pdfUrl,
+        abstractText: "",
+        abstractZh: "",
+        aiSummary: "",
+        keyTakeaway: "",
+        relevanceScore: fallbackRef.relevanceScore,
+        matchedTopics: fallbackRef.matchedTopics,
+        source: fallbackRef.source || "openalex",
+        isRead: false,
+        isStarred: false,
+        importedToZotero: false,
+        createdAt: "",
+      });
+    }
+  }
+
+  function handleFilterScholarPapersFromNetwork(scholarId: string) {
+    setSelectedScholarId(scholarId);
+    setSubTab("papers");
   }
 
   function handleBumpAvatarBust(scholarId: string) {
@@ -1135,6 +1247,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
         whyRead: captureWhy.trim() || undefined,
       });
       setPapers((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      setNetworkPapersVersion((v) => v + 1);
       window.dispatchEvent(new Event("orion:papers-updated"));
       setCaptureInput("");
       setCaptureWhy("");
@@ -1380,6 +1493,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
         }),
       });
       setPapers((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      setNetworkPapersVersion((v) => v + 1);
       window.dispatchEvent(new Event("orion:papers-updated"));
       toast.success(
         tr("已收录到论文清单：「{title}」", "Captured to paper list: \"{title}\"", {
@@ -1539,6 +1653,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
               [
                 { id: "overview", label: tr("学者动态", "Overview") },
                 { id: "analytics", label: tr("动态分析", "Analytics") },
+                { id: "network", label: tr("关系网", "Network") },
                 { id: "papers", label: tr("论文清单", "Papers"), count: filteredPapers.length },
                 { id: "search", label: tr("多源文献检索", "Search") },
                 { id: "patrols", label: tr("巡检记录", "Patrols"), count: patrolRuns.length },
@@ -1679,7 +1794,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
           </form>
 
           {/* 5 KPI Summary Cards */}
-          {subTab !== "patrols" && subTab !== "search" && (
+          {subTab !== "patrols" && subTab !== "search" && subTab !== "network" && (
             <StaggerGrid className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               {/* Card 1: Tracked Scholars */}
               <StaggerItem>
@@ -1889,6 +2004,16 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
                     </button>
                     <button
                       type="button"
+                      onClick={() => openScholarNetwork(selectedScholarId)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    >
+                      <Network className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      {selectedScholarId
+                        ? tr("查看 TA 的关系网", "Scholar Network")
+                        : tr("查看关系网", "Network")}
+                    </button>
+                    <button
+                      type="button"
                       data-ripple="true"
                       onClick={() => openManageModal("ai")}
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white"
@@ -2090,6 +2215,18 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
                                 {tag}
                               </span>
                             ))}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openScholarNetwork(scholar.id);
+                              }}
+                              title={tr("查看该学者的合作关系网", "View this scholar's collaboration network")}
+                              className="ml-auto inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                            >
+                              <Network className="h-2.5 w-2.5" />
+                              {tr("查看关系网", "Network")}
+                            </button>
                           </div>
                           </div>
                         </StaggerItem>
@@ -2187,6 +2324,25 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
               onRelevantOnlyChange={setRelevantOnly}
               onInspectPaper={openTrackedPreview}
               filteredCount={filteredPapers.length}
+            />
+          )}
+
+          {/* SUBTAB 2.5: ACADEMIC COLLABORATION NETWORK */}
+          {!loading && subTab === "network" && (
+            <ScholarNetworkView
+              scholars={scholars}
+              papers={mergedNetworkPapers}
+              loadingPapers={networkPapersLoading}
+              theme={theme}
+              scope={networkScope}
+              onScopeChange={setNetworkScope}
+              avatarBustMap={avatarBustMap}
+              onTrackCollaborator={handleTrackCollaborator}
+              onInspectPaper={handleInspectNetworkPaper}
+              onFilterScholarPapers={handleFilterScholarPapersFromNetwork}
+              onOpenManageModal={(mode) => openManageModal(mode)}
+              onSyncScholars={() => void handleSyncOpenAlex()}
+              syncing={syncingOpenAlex}
             />
           )}
 
@@ -3365,11 +3521,15 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
 
       <ScholarManageModal
         open={manageOpen}
-        onClose={() => setManageOpen(false)}
+        onClose={() => {
+          setManageOpen(false);
+          setManagePrefillQuery(null);
+        }}
         scholars={scholars}
         topics={topics}
         onChanged={loadAll}
         initialSearchMode={manageSearchMode}
+        initialQuery={managePrefillQuery}
         onAvatarUpdated={handleBumpAvatarBust}
       />
 

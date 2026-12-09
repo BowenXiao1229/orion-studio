@@ -51,6 +51,7 @@ interface ScholarManageModalProps {
   topics: ResearchTopic[];
   onChanged: () => Promise<void>;
   initialSearchMode?: "ai" | "standard";
+  initialQuery?: string | null;
   onAvatarUpdated?: (scholarId: string) => void;
 }
 
@@ -191,6 +192,7 @@ export function ScholarManageModal({
   topics,
   onChanged,
   initialSearchMode = "ai",
+  initialQuery = null,
   onAvatarUpdated,
 }: ScholarManageModalProps) {
   const { isEn, tr } = useI18n();
@@ -247,6 +249,28 @@ export function ScholarManageModal({
     if (!open) return;
     setTab("scholars");
     setSearchMode(initialSearchMode);
+
+    const prefill = initialQuery?.trim() || "";
+    if (prefill) {
+      setSearchQuery(prefill);
+      setAiQuery(prefill);
+      setAffiliationFilter("");
+      setSourceFilter("all");
+      setSearchResults([]);
+      setSearchError(null);
+      setAiResponse(null);
+      setAiError(null);
+      setForm({ ...EMPTY_SCHOLAR, name: prefill });
+      setFormChineseName("");
+      setTagsText("");
+      setAvatarCandidates([]);
+      setAvatarNote(null);
+      setFormError(null);
+      if (initialSearchMode === "standard" && isTauriRuntime()) {
+        void handleSearchAuthors(prefill);
+      }
+    }
+
     if (!isTauriRuntime()) return;
     let active = true;
     const syncModel = () => {
@@ -265,7 +289,7 @@ export function ScholarManageModal({
       window.removeEventListener("orion:ai-updated", syncModel);
       window.removeEventListener("orion:settings-updated", syncModel);
     };
-  }, [open, initialSearchMode]);
+  }, [open, initialSearchMode, initialQuery]);
 
   async function resolveCandidateAvatarsInBg(
     list: ScholarSearchCandidate[],
@@ -364,24 +388,27 @@ export function ScholarManageModal({
     }
   }
 
-  async function handleSearchAuthors() {
-    const q = searchQuery.trim();
+  async function handleSearchAuthors(queryOverride?: string) {
+    const q = (queryOverride ?? searchQuery).trim();
     if (!q) return;
+    if (queryOverride !== undefined) setSearchQuery(q);
     const runId = ++searchRunRef.current;
     setSearchLoading(true);
     setSearchError(null);
     try {
       const sources =
-        sourceFilter === "pubmed"
-          ? ["pubmed", "europepmc"]
-          : sourceFilter === "openalex"
-            ? ["openalex"]
-            : ["pubmed", "europepmc", "openalex"];
+        queryOverride !== undefined
+          ? ["pubmed", "europepmc", "openalex"]
+          : sourceFilter === "pubmed"
+            ? ["pubmed", "europepmc"]
+            : sourceFilter === "openalex"
+              ? ["openalex"]
+              : ["pubmed", "europepmc", "openalex"];
 
       const list = await scholarSearchAuthors({
         query: q,
         sources,
-        affiliation: affiliationFilter.trim() || undefined,
+        affiliation: queryOverride !== undefined ? undefined : affiliationFilter.trim() || undefined,
       });
       if (searchRunRef.current !== runId) return;
       setSearchResults(list);
