@@ -34,6 +34,8 @@ import { JournalBadges } from "./JournalBadges";
 import { ScholarAvatar } from "./ScholarAvatar";
 import {
   buildScholarNetwork,
+  computeNetworkNodeSize,
+  computeScholarNetworkLayout,
   searchNetworkNodes,
   type ScholarNetworkEdge,
   type ScholarNetworkLayout,
@@ -70,6 +72,10 @@ type NetworkSelection =
 
 const MAX_NODE_PRESETS = [40, 80, 150] as const;
 const MIN_COAUTHOR_PRESETS = [1, 2, 3, 5] as const;
+const CHART_PAD_LEFT = 64;
+const CHART_PAD_RIGHT = 64;
+const CHART_PAD_TOP = 44;
+const CHART_PAD_BOTTOM = 58;
 
 function escapeHtml(raw: string): string {
   return raw
@@ -125,8 +131,10 @@ export function ScholarNetworkView({
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
-  const lastOptionRef = useRef<echarts.EChartsOption | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
+  const isPointerDraggingRef = useRef<boolean>(false);
+  const suppressNextClickRef = useRef<boolean>(false);
 
   // Build network graph deterministically from pure engine
   const graph = useMemo(
@@ -139,6 +147,15 @@ export function ScholarNetworkView({
         maxNodes,
       }),
     [scholars, papers, scope, minCoauthored, yearFrom, yearTo, maxNodes],
+  );
+
+  // Pre-compute deterministic, collision-free coordinates for both organic ("force") and concentric ("circular") modes
+  const layoutResult = useMemo(
+    () =>
+      computeScholarNetworkLayout(graph, {
+        layout,
+      }),
+    [graph, layout],
   );
 
   const nodeMap = useMemo(() => {
@@ -238,43 +255,16 @@ export function ScholarNetworkView({
     setSelection(null);
   }, []);
 
-  const focusNodeInChart = useCallback(
-    (nodeId: string) => {
-      setSelection({ kind: "node", id: nodeId });
-      const chart = chartRef.current;
-      const idx = nodeIndexMap.get(nodeId);
-      if (chart && !chart.isDisposed() && idx !== undefined) {
-        chart.dispatchAction({ type: "downplay", seriesIndex: 0 });
-        chart.dispatchAction({ type: "highlight", seriesIndex: 0, dataIndex: idx });
-      }
-    },
-    [nodeIndexMap],
-  );
+  const focusNodeInChart = useCallback((nodeId: string) => {
+    setSelection({ kind: "node", id: nodeId });
+  }, []);
 
-  const focusEdgeInChart = useCallback(
-    (edgeId: string) => {
-      setSelection({ kind: "edge", id: edgeId });
-      const chart = chartRef.current;
-      const edge = edgeMap.get(edgeId);
-      if (chart && !chart.isDisposed() && edge) {
-        chart.dispatchAction({ type: "downplay", seriesIndex: 0 });
-        const indices = [nodeIndexMap.get(edge.source), nodeIndexMap.get(edge.target)].filter(
-          (i): i is number => i !== undefined,
-        );
-        if (indices.length > 0) {
-          chart.dispatchAction({ type: "highlight", seriesIndex: 0, dataIndex: indices });
-        }
-      }
-    },
-    [edgeMap, nodeIndexMap],
-  );
+  const focusEdgeInChart = useCallback((edgeId: string) => {
+    setSelection({ kind: "edge", id: edgeId });
+  }, []);
 
   const clearSelection = useCallback(() => {
     setSelection(null);
-    const chart = chartRef.current;
-    if (chart && !chart.isDisposed()) {
-      chart.dispatchAction({ type: "downplay", seriesIndex: 0 });
-    }
   }, []);
 
   // Initialize ECharts instance + ResizeObserver lifecycle on the dedicated always-mounted empty leaf container
@@ -320,11 +310,14 @@ export function ScholarNetworkView({
       if (chartRef.current === chart) {
         chartRef.current = null;
       }
-      lastOptionRef.current = null;
+      pointerDownRef.current = null;
+      isPointerDraggingRef.current = false;
+      suppressNextClickRef.current = false;
     };
   }, [shouldRenderChart]);
 
-  // Compute ECharts option for graph structure/theme/layout (does NOT re-trigger force simulation on node selection!)
+  // Compute ECharts option using pre-computed deterministic, collision-free coordinates (layout: "none").
+  // Avoids ECharts's continuous force solver jitter/explosions on drag while keeping 1:1 node dragging & smooth roam.
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || chart.isDisposed() || !shouldRenderChart) return;
@@ -365,8 +358,6 @@ export function ScholarNetworkView({
     );
 
     const nodeCount = graph.nodes.length;
-    const repulsion =
-      nodeCount <= 25 ? 360 : nodeCount <= 60 ? 270 : nodeCount <= 100 ? 210 : 165;
 
     const categories = [
       {
@@ -396,13 +387,8 @@ export function ScholarNetworkView({
             ? 2
             : 3;
 
-      const symbolSize = node.isEgoCenter
-        ? Math.min(48, Math.max(36, 30 + Math.sqrt(node.paperCount) * 3.2))
-        : node.isTracked
-          ? Math.min(42, Math.max(22, 18 + Math.sqrt(node.paperCount) * 4.2 + Math.sqrt(node.degree) * 1.4))
-          : node.isBridgeCollaborator
-            ? Math.min(32, Math.max(17, 13 + Math.sqrt(node.paperCount) * 3.6 + node.connectedTrackedScholarIds.length * 2.2))
-            : Math.min(26, Math.max(10, 8 + Math.sqrt(node.paperCount) * 3.4 + Math.sqrt(node.degree) * 1.1));
+      const pos = layoutResult.positions[node.id];
+      const symbolSize = pos?.symbolSize ?? computeNetworkNodeSize(node, nodeCount);
 
       const showLabel =
         node.isEgoCenter ||
@@ -439,6 +425,8 @@ export function ScholarNetworkView({
       return {
         id: node.id,
         name: node.name,
+        x: pos?.x ?? 0,
+        y: pos?.y ?? 0,
         value: node.paperCount,
         category,
         symbolSize,
@@ -446,7 +434,7 @@ export function ScholarNetworkView({
           color: fillColor,
           borderColor,
           borderWidth: node.isEgoCenter ? 3 : node.isTracked ? 2.2 : node.isBridgeCollaborator ? 2 : 1.2,
-          shadowBlur: node.isEgoCenter ? 18 : node.isTracked ? 10 : node.isBridgeCollaborator ? 8 : 0,
+          shadowBlur: node.isEgoCenter ? 16 : node.isTracked ? 10 : node.isBridgeCollaborator ? 7 : 0,
           shadowColor: node.isEgoCenter
             ? isDark
               ? "rgba(96, 165, 250, 0.55)"
@@ -456,14 +444,14 @@ export function ScholarNetworkView({
                 ? "rgba(76, 150, 235, 0.38)"
                 : "rgba(22, 119, 255, 0.25)"
               : node.isBridgeCollaborator
-                ? "rgba(249, 115, 22, 0.38)"
+                ? "rgba(249, 115, 22, 0.36)"
                 : "transparent",
         },
         label: {
           show: showLabel,
-          position: (layout === "circular" ? "right" : "bottom") as "right" | "bottom",
-          distance: 4,
-          formatter: () => truncateLabel(node.name, 20),
+          position: "bottom" as const,
+          distance: 5,
+          formatter: () => truncateLabel(node.name, 18),
           color:
             node.isTracked || node.isEgoCenter
               ? palette.textPrimary
@@ -477,31 +465,35 @@ export function ScholarNetworkView({
           backgroundColor:
             node.isTracked || node.isEgoCenter
               ? isDark
-                ? "rgba(20, 20, 20, 0.72)"
-                : "rgba(255, 255, 255, 0.82)"
-              : "transparent",
+                ? "rgba(20, 20, 20, 0.78)"
+                : "rgba(255, 255, 255, 0.88)"
+              : node.isBridgeCollaborator
+                ? isDark
+                  ? "rgba(20, 20, 20, 0.58)"
+                  : "rgba(255, 255, 255, 0.72)"
+                : "transparent",
           borderRadius: 4,
-          padding: node.isTracked || node.isEgoCenter ? [2, 5] : [0, 0],
+          padding: node.isTracked || node.isEgoCenter ? [2, 5] : node.isBridgeCollaborator ? [1, 4] : [0, 0],
         },
       };
     });
 
     const echartsLinks = graph.edges.map((edge) => {
-      const baseWidth = Math.min(5.6, 1.15 + Math.sqrt(edge.weight) * 1.25);
+      const baseWidth = Math.min(5.2, 1.1 + Math.sqrt(edge.weight) * 1.15);
       const width = edge.isDirectTrackedBridge ? baseWidth + 0.9 : baseWidth;
       const color = edge.isDirectTrackedBridge
         ? palette.amber
         : edge.isBridge
           ? isDark
-            ? "rgba(249, 115, 22, 0.58)"
-            : "rgba(217, 119, 6, 0.55)"
+            ? "rgba(249, 115, 22, 0.56)"
+            : "rgba(217, 119, 6, 0.52)"
           : isDark
             ? strong
-              ? "rgba(148, 163, 184, 0.44)"
-              : "rgba(148, 163, 184, 0.28)"
+              ? "rgba(148, 163, 184, 0.4)"
+              : "rgba(148, 163, 184, 0.24)"
             : strong
-              ? "rgba(71, 85, 105, 0.42)"
-              : "rgba(100, 116, 139, 0.28)";
+              ? "rgba(71, 85, 105, 0.38)"
+              : "rgba(100, 116, 139, 0.25)";
 
       return {
         id: edge.id,
@@ -511,16 +503,17 @@ export function ScholarNetworkView({
         lineStyle: {
           width,
           color,
-          opacity: edge.isDirectTrackedBridge ? 0.9 : edge.isBridge ? 0.75 : 0.65,
-          curveness: layout === "circular" ? 0.24 : 0.12,
+          opacity: edge.isDirectTrackedBridge ? 0.9 : edge.isBridge ? 0.72 : 0.6,
+          curveness: layout === "circular" ? 0.14 : 0.1,
         },
       };
     });
 
     const option: echarts.EChartsOption = {
       animation: !reducedMotion,
-      animationDuration: reducedMotion ? 0 : 500,
-      animationEasingUpdate: "quinticInOut",
+      animationDuration: reducedMotion ? 0 : 280,
+      animationDurationUpdate: reducedMotion ? 0 : 240,
+      animationEasingUpdate: "cubicOut",
       tooltip: {
         trigger: "item",
         confine: true,
@@ -533,6 +526,7 @@ export function ScholarNetworkView({
           fontSize: 12,
         },
         formatter: (params: unknown) => {
+          if (isPointerDraggingRef.current) return "";
           const p = params as {
             dataType?: "node" | "edge";
             data?: { id?: string };
@@ -599,65 +593,58 @@ export function ScholarNetworkView({
         {
           name: tr("学术合作网络", "Academic Collaboration Network"),
           type: "graph",
-          layout,
+          layout: "none",
           roam: true,
-          draggable: layout === "force",
-          scaleLimit: { min: 0.3, max: 4.5 },
-          zoom: 1,
+          roamTrigger: "global",
+          draggable: true,
+          left: CHART_PAD_LEFT,
+          right: CHART_PAD_RIGHT,
+          top: CHART_PAD_TOP,
+          bottom: CHART_PAD_BOTTOM,
+          scaleLimit: { min: 0.35, max: 5 },
+          zoom: layoutResult.recommendedZoom,
+          nodeScaleRatio: 0.55,
           categories,
           data: echartsNodes,
           links: echartsLinks,
           labelLayout: {
             hideOverlap: true,
           },
-          circular:
-            layout === "circular"
-              ? {
-                  rotateLabel: true,
-                }
-              : undefined,
-          force:
-            layout === "force"
-              ? {
-                  repulsion,
-                  gravity: 0.09,
-                  edgeLength: [52, 132],
-                  friction: 0.62,
-                  layoutAnimation: !reducedMotion,
-                }
-              : undefined,
           emphasis: {
             focus: "adjacency",
-            scale: 1.15,
+            scale: 1.12,
             label: {
               show: true,
               fontWeight: 600,
             },
             lineStyle: {
-              width: 3.5,
+              width: 3.2,
               opacity: 0.95,
             },
           },
           blur: {
             itemStyle: {
-              opacity: 0.22,
+              opacity: 0.28,
             },
             lineStyle: {
-              opacity: 0.08,
+              opacity: 0.1,
             },
             label: {
-              opacity: 0.2,
+              opacity: 0.25,
             },
           },
         },
       ],
     };
 
-    lastOptionRef.current = option;
     chart.setOption(option, true);
 
     chart.off("click");
     chart.on("click", (params: unknown) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
       const p = params as {
         dataType?: "node" | "edge";
         data?: { id?: string };
@@ -670,23 +657,59 @@ export function ScholarNetworkView({
     });
 
     const zr = chart.getZr();
-    const onBlankClick = (e: { target?: unknown }) => {
-      if (!e.target) {
-        setSelection(null);
+    const onPointerDown = (e: { offsetX?: number; offsetY?: number }) => {
+      pointerDownRef.current = { x: e.offsetX ?? 0, y: e.offsetY ?? 0 };
+      isPointerDraggingRef.current = false;
+      suppressNextClickRef.current = false;
+    };
+    const onPointerMove = (e: { offsetX?: number; offsetY?: number }) => {
+      const start = pointerDownRef.current;
+      if (!start) return;
+      const dist = Math.hypot((e.offsetX ?? 0) - start.x, (e.offsetY ?? 0) - start.y);
+      if (dist > 3 && !isPointerDraggingRef.current) {
+        isPointerDraggingRef.current = true;
         if (!chart.isDisposed()) {
-          chart.dispatchAction({ type: "downplay", seriesIndex: 0 });
+          chart.dispatchAction({ type: "hideTip" });
         }
       }
     };
+    const finishPointerGesture = () => {
+      if (isPointerDraggingRef.current) {
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 60);
+      }
+      pointerDownRef.current = null;
+      isPointerDraggingRef.current = false;
+    };
+    const onBlankClick = (e: { target?: unknown }) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
+      if (!e.target) {
+        setSelection(null);
+      }
+    };
+
+    zr.on("mousedown", onPointerDown);
+    zr.on("mousemove", onPointerMove);
+    zr.on("mouseup", finishPointerGesture);
     zr.on("click", onBlankClick);
+    window.addEventListener("mouseup", finishPointerGesture);
 
     return () => {
+      window.removeEventListener("mouseup", finishPointerGesture);
       if (!chart.isDisposed()) {
         chart.off("click");
+        zr.off("mousedown", onPointerDown);
+        zr.off("mousemove", onPointerMove);
+        zr.off("mouseup", finishPointerGesture);
         zr.off("click", onBlankClick);
       }
     };
-  }, [graph, nodeMap, edgeMap, layout, theme, contrast, isEn, tr, shouldRenderChart]);
+  }, [graph, layoutResult, nodeMap, edgeMap, layout, theme, contrast, isEn, tr, shouldRenderChart]);
 
   // Apply non-destructive highlight for author search, node selection, or edge endpoints without resetting force layout
   useEffect(() => {
@@ -729,27 +752,60 @@ export function ScholarNetworkView({
     shouldRenderChart,
   ]);
 
-  // Canvas Zoom / Reset Controls (graphRoam zooms smoothly around viewport center without resetting force layout)
+  // Canvas Zoom / Reset Controls (graphRoam adjusts camera smoothly without resetting dragged node coordinates)
   const handleZoom = useCallback((factor: number) => {
     const chart = chartRef.current;
     if (!chart || chart.isDisposed()) return;
+    const viewCenterX = (CHART_PAD_LEFT + (chart.getWidth() - CHART_PAD_RIGHT)) / 2;
+    const viewCenterY = (CHART_PAD_TOP + (chart.getHeight() - CHART_PAD_BOTTOM)) / 2;
     chart.dispatchAction({
       type: "graphRoam",
       seriesIndex: 0,
       zoom: factor,
-      originX: chart.getWidth() / 2,
-      originY: chart.getHeight() / 2,
+      originX: viewCenterX,
+      originY: viewCenterY,
     });
   }, []);
 
   const handleResetView = useCallback(() => {
     const chart = chartRef.current;
     if (!chart || chart.isDisposed()) return;
-    if (lastOptionRef.current) {
-      chart.setOption(lastOptionRef.current, true);
+    const opt = chart.getOption() as {
+      series?: Array<{ zoom?: number }>;
+    };
+    const currentZoom = Number(opt.series?.[0]?.zoom ?? layoutResult.recommendedZoom) || 1;
+    const targetZoom = layoutResult.recommendedZoom;
+    const viewCenterX = (CHART_PAD_LEFT + (chart.getWidth() - CHART_PAD_RIGHT)) / 2;
+    const viewCenterY = (CHART_PAD_TOP + (chart.getHeight() - CHART_PAD_BOTTOM)) / 2;
+
+    const centerPx = chart.convertToPixel(
+      { seriesIndex: 0 },
+      [layoutResult.bounds.centerX, layoutResult.bounds.centerY],
+    );
+    if (Array.isArray(centerPx) && Number.isFinite(centerPx[0]) && Number.isFinite(centerPx[1])) {
+      const dx = viewCenterX - centerPx[0];
+      const dy = viewCenterY - centerPx[1];
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        chart.dispatchAction({
+          type: "graphRoam",
+          seriesIndex: 0,
+          dx,
+          dy,
+        });
+      }
     }
-    chart.dispatchAction({ type: "downplay", seriesIndex: 0 });
-  }, []);
+
+    const zoomRatio = targetZoom / currentZoom;
+    if (Number.isFinite(zoomRatio) && Math.abs(zoomRatio - 1) > 0.005) {
+      chart.dispatchAction({
+        type: "graphRoam",
+        seriesIndex: 0,
+        zoom: zoomRatio,
+        originX: viewCenterX,
+        originY: viewCenterY,
+      });
+    }
+  }, [layoutResult]);
 
   const availableYearsDesc = useMemo(
     () => [...graph.stats.availableYears].reverse(),

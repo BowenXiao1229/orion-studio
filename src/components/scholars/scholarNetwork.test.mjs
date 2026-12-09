@@ -8,6 +8,8 @@ import {
   AUTHOR_MATCH_STRONG,
   buildScholarNetwork,
   cleanRawAuthorString,
+  computeNetworkNodeSize,
+  computeScholarNetworkLayout,
   extractAliasesFromPubMedQuery,
   extractLatinNameFromMixed,
   extractPaperYear,
@@ -519,5 +521,315 @@ test("node cap leaving zero surviving edges reports filtered_out instead of null
   assert.equal(capped.nodes.length, 0);
   assert.equal(capped.edges.length, 0);
   assert.equal(capped.emptyReason, "filtered_out");
+});
+
+test("computeScholarNetworkLayout is deterministic, finite, and guarantees generous collision-free spacing on small and dense graphs", () => {
+  // Empty graph safety
+  const emptyGraph = buildScholarNetwork([], []);
+  const emptyLayout = computeScholarNetworkLayout(emptyGraph);
+  assert.equal(Object.keys(emptyLayout.positions).length, 0);
+  assert.equal(emptyLayout.overlapPairs, 0);
+
+  // Small 12-node network
+  const smallScholars = [
+    { id: "s1", name: "Jennifer Doudna" },
+    { id: "s2", name: "Xin Chen" },
+  ];
+  const smallPapers = [
+    {
+      id: "p1",
+      scholarId: "s1",
+      title: "Study A",
+      authors: ["Jennifer Doudna", "Xin Chen", "Bob Wang", "Clara Lin", "Marcus Weber"],
+      year: 2025,
+    },
+    {
+      id: "p2",
+      scholarId: "s1",
+      title: "Study B",
+      authors: ["Jennifer Doudna", "Bob Wang", "Elena Rossi", "David Kim", "Hannah Patel"],
+      year: 2026,
+    },
+    {
+      id: "p3",
+      scholarId: "s2",
+      title: "Study C",
+      authors: ["Xin Chen", "Bob Wang", "Mei Li", "Ken Sato", "Sophia Meyer", "Omar Farooq"],
+      year: 2025,
+    },
+  ];
+  const smallGraph = buildScholarNetwork(smallScholars, smallPapers);
+  assert.equal(smallGraph.nodes.length, 12);
+
+  for (const layoutMode of ["force", "circular"]) {
+    const run1 = computeScholarNetworkLayout(smallGraph, { layout: layoutMode });
+    const run2 = computeScholarNetworkLayout(smallGraph, { layout: layoutMode });
+    assert.deepEqual(run1.positions, run2.positions);
+    assert.equal(run1.overlapPairs, 0);
+    assert.ok(
+      run1.minEdgeGap >= 40,
+      `Expected small ${layoutMode} minEdgeGap >= 40, got ${run1.minEdgeGap}`,
+    );
+    for (const node of smallGraph.nodes) {
+      const pos = run1.positions[node.id];
+      assert.ok(pos && Number.isFinite(pos.x) && Number.isFinite(pos.y));
+    }
+  }
+
+  // Dense ~60-node multi-cluster network with multi-author cliques and cross-scholar bridges
+  const denseScholars = [
+    { id: "s1", name: "Jennifer Doudna" },
+    { id: "s2", name: "Fabian J. Theis" },
+    { id: "s3", name: "Xin Chen" },
+    { id: "s4", name: "Feng Zhang" },
+    { id: "s5", name: "Aviv Regev" },
+  ];
+  const densePapers = [
+    {
+      id: "d1",
+      scholarId: "s1",
+      title: "CRISPR Atlas 1",
+      authors: [
+        "Jennifer Doudna",
+        "Lucas Chen",
+        "Hannah Patel",
+        "Marcus Weber",
+        "Elena Rossi",
+        "Noah Kim",
+        "Sofia Alvarez",
+        "Liam Brooks",
+        "Chloe Martin",
+      ],
+      year: 2025,
+    },
+    {
+      id: "d2",
+      scholarId: "s4",
+      title: "RNA Effectors",
+      authors: [
+        "Feng Zhang",
+        "Jennifer Doudna",
+        "Lucas Chen",
+        "Maya Rao",
+        "Ethan Cole",
+        "Zoe Grant",
+        "Aiden Wu",
+        "Iris Cho",
+        "Victor Hugo",
+        "Tessa Lind",
+      ],
+      year: 2026,
+    },
+    {
+      id: "d3",
+      scholarId: "s2",
+      title: "Perturbation Models 1",
+      authors: [
+        "Fabian J. Theis",
+        "Lukas Heumos",
+        "Malte Luecken",
+        "Maren Buettner",
+        "Felix Fischer",
+        "Anna Schaar",
+        "Philipp Angerer",
+        "David Fischer",
+        "Giovanni Palla",
+        "Hanna Spitzer",
+        "Mohammad Lotfollahi",
+      ],
+      year: 2025,
+    },
+    {
+      id: "d4",
+      scholarId: "s2",
+      title: "Perturbation Models 2",
+      authors: [
+        "Fabian J. Theis",
+        "Mohammad Lotfollahi",
+        "Ilia Kats",
+        "Stefan Peidli",
+        "Yuge Ji",
+        "Laura Martens",
+        "Dominik Klein",
+        "Sergei Rybakov",
+      ],
+      year: 2026,
+    },
+    {
+      id: "d5",
+      scholarId: "s5",
+      title: "Human Cell Atlas",
+      authors: [
+        "Aviv Regev",
+        "Fabian J. Theis",
+        "Malte Luecken",
+        "Mohammad Lotfollahi",
+        "Orit Rozenblatt",
+        "Joshua Levin",
+        "Kamil Slowikowski",
+        "Bo Li",
+        "Gokcen Eraslan",
+        "Tom Norman",
+        "Britt Adamson",
+        "Luke Gilbert",
+      ],
+      year: 2025,
+    },
+    {
+      id: "d6",
+      scholarId: "s3",
+      title: "Immune Plasticity",
+      authors: [
+        "Xin Chen",
+        "Mei Li",
+        "Ken Sato",
+        "Wei-Ming Lin",
+        "Yifan Zhang",
+        "Xinyi Chen",
+        "Omar Farooq",
+        "Sophia Meyer",
+        "Daniel Cho",
+        "Claire Dubois",
+        "Mateo Silva",
+        "Amina Hassan",
+      ],
+      year: 2025,
+    },
+    {
+      id: "d7",
+      scholarId: "s3",
+      title: "Cross-Cluster Bridge Paper",
+      authors: ["Xin Chen", "Jennifer Doudna", "Aviv Regev", "Lucas Chen", "Mei Li", "Bo Li"],
+      year: 2026,
+    },
+    {
+      id: "d8",
+      scholarId: "s2",
+      title: "Cross-Cluster Bridge Paper 2",
+      authors: ["Fabian J. Theis", "Feng Zhang", "Mohammad Lotfollahi", "Maya Rao", "Wei-Ming Lin"],
+      year: 2026,
+    },
+  ];
+  const denseGraph = buildScholarNetwork(denseScholars, densePapers, { maxNodes: 80 });
+  assert.ok(denseGraph.nodes.length >= 50);
+
+  for (const layoutMode of ["force", "circular"]) {
+    const res = computeScholarNetworkLayout(denseGraph, { layout: layoutMode });
+    assert.equal(res.overlapPairs, 0, `Dense ${layoutMode} must have 0 overlapping node pairs`);
+    assert.ok(
+      res.minEdgeGap >= 16,
+      `Expected dense ${layoutMode} minEdgeGap >= 16, got ${res.minEdgeGap}`,
+    );
+    assert.equal(res.recommendedZoom, 1);
+  }
+});
+
+test("computeScholarNetworkLayout handles ego star hubs, disconnected components, and high-cap 120-node graphs cleanly", () => {
+  // 1. Ego star network with 35 collaborators
+  const egoScholars = [{ id: "s-ego", name: "Alice Star" }];
+  const egoPapers = [];
+  for (let b = 0; b < 5; b += 1) {
+    egoPapers.push({
+      id: `ep-${b}`,
+      scholarId: "s-ego",
+      title: `Cohort ${b}`,
+      authors: [
+        "Alice Star",
+        ...Array.from({ length: 7 }, (_, k) => `Coauthor${b}_${k} Family${b}_${k}`),
+      ],
+      year: 2025,
+    });
+  }
+  const egoGraph = buildScholarNetwork(egoScholars, egoPapers, { scope: "s-ego", maxNodes: 80 });
+  assert.equal(egoGraph.nodes.length, 36);
+  for (const layoutMode of ["force", "circular"]) {
+    const egoLayout = computeScholarNetworkLayout(egoGraph, { layout: layoutMode });
+    assert.equal(egoLayout.overlapPairs, 0);
+    assert.ok(egoLayout.minEdgeGap >= 18, `Ego ${layoutMode} gap was ${egoLayout.minEdgeGap}`);
+    const egoPos = egoLayout.positions["tracked:s-ego"];
+    assert.ok(egoPos);
+    // Ego node should sit close to the layout center
+    assert.ok(Math.hypot(egoPos.x, egoPos.y) < 120);
+  }
+
+  // 2. Three completely disconnected labs
+  const discScholars = [
+    { id: "d1", name: "Lab One" },
+    { id: "d2", name: "Lab Two" },
+    { id: "d3", name: "Lab Three" },
+  ];
+  const discPapers = [
+    { id: "dp1", scholarId: "d1", title: "L1", authors: ["Lab One", "A1 B1", "A2 B2", "A3 B3"], year: 2025 },
+    { id: "dp2", scholarId: "d2", title: "L2", authors: ["Lab Two", "C1 D1", "C2 D2", "C3 D3"], year: 2025 },
+    { id: "dp3", scholarId: "d3", title: "L3", authors: ["Lab Three", "E1 F1", "E2 F2", "E3 F3"], year: 2025 },
+  ];
+  const discGraph = buildScholarNetwork(discScholars, discPapers);
+  const discLayout = computeScholarNetworkLayout(discGraph, { layout: "force" });
+  assert.equal(discLayout.overlapPairs, 0);
+  assert.ok(discLayout.minEdgeGap >= 25);
+
+  // 3. Large 120-node graph scales node sizes & recommendedZoom cleanly with zero overlap
+  const bigScholars = Array.from({ length: 4 }, (_, i) => ({
+    id: `big-${i}`,
+    name: `Principal${i} Investigator${i}`,
+  }));
+  const bigPapers = [];
+  for (let i = 0; i < 4; i += 1) {
+    for (let g = 0; g < 6; g += 1) {
+      bigPapers.push({
+        id: `bp-${i}-${g}`,
+        scholarId: `big-${i}`,
+        title: `Big Paper ${i}-${g}`,
+        authors: [
+          `Principal${i} Investigator${i}`,
+          ...Array.from({ length: 5 }, (_, k) => `Member${i}_${g}_${k} Surname${i}_${g}_${k}`),
+        ],
+        year: 2025,
+      });
+    }
+  }
+  const bigGraph = buildScholarNetwork(bigScholars, bigPapers, { maxNodes: 150 });
+  assert.ok(bigGraph.nodes.length >= 110);
+  const bigLayout = computeScholarNetworkLayout(bigGraph, { layout: "force" });
+  assert.equal(bigLayout.overlapPairs, 0);
+  assert.ok(bigLayout.recommendedZoom > 1);
+  assert.ok(bigLayout.minEdgeGap >= 10, `Large 120-node gap was ${bigLayout.minEdgeGap}`);
+
+  // Node size hierarchy check
+  const sampleTracked = computeNetworkNodeSize(
+    {
+      isEgoCenter: false,
+      isTracked: true,
+      isBridgeCollaborator: false,
+      paperCount: 8,
+      degree: 12,
+      connectedTrackedScholarIds: [],
+    },
+    20,
+  );
+  const sampleExternal = computeNetworkNodeSize(
+    {
+      isEgoCenter: false,
+      isTracked: false,
+      isBridgeCollaborator: false,
+      paperCount: 1,
+      degree: 2,
+      connectedTrackedScholarIds: [],
+    },
+    20,
+  );
+  const sampleTrackedDense = computeNetworkNodeSize(
+    {
+      isEgoCenter: false,
+      isTracked: true,
+      isBridgeCollaborator: false,
+      paperCount: 8,
+      degree: 12,
+      connectedTrackedScholarIds: [],
+    },
+    120,
+  );
+  assert.ok(sampleTracked > sampleExternal);
+  assert.ok(sampleTrackedDense < sampleTracked);
 });
 
