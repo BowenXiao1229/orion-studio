@@ -277,29 +277,50 @@ export function ScholarNetworkView({
     }
   }, []);
 
-  // Initialize ECharts instance + ResizeObserver lifecycle whenever canvas mounts
+  // Initialize ECharts instance + ResizeObserver lifecycle on the dedicated always-mounted empty leaf container
   const shouldRenderChart = !loadingPapers && graph.nodes.length > 0;
   useEffect(() => {
     if (!shouldRenderChart) return;
     const el = chartContainerRef.current;
     if (!el) return;
 
+    let disposed = false;
+    let resizeRafId: number | null = null;
+
+    const existing = echarts.getInstanceByDom(el);
+    if (existing && !existing.isDisposed()) {
+      existing.dispose();
+    }
+
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
 
     const ro = new ResizeObserver(() => {
-      if (!chart.isDisposed()) {
-        chart.resize();
-      }
+      if (disposed || chart.isDisposed()) return;
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        if (!disposed && !chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
+          chart.resize();
+        }
+      });
     });
     ro.observe(el);
 
     return () => {
+      disposed = true;
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = null;
+      }
       ro.disconnect();
       if (!chart.isDisposed()) {
         chart.dispose();
       }
-      chartRef.current = null;
+      if (chartRef.current === chart) {
+        chartRef.current = null;
+      }
+      lastOptionRef.current = null;
     };
   }, [shouldRenderChart]);
 
@@ -661,6 +682,7 @@ export function ScholarNetworkView({
 
     return () => {
       if (!chart.isDisposed()) {
+        chart.off("click");
         zr.off("click", onBlankClick);
       }
     };
@@ -695,7 +717,17 @@ export function ScholarNetworkView({
         chart.dispatchAction({ type: "highlight", seriesIndex: 0, dataIndex: indices });
       }
     }
-  }, [selection, authorSearch, searchMatches, nodeIndexMap, edgeMap, shouldRenderChart]);
+  }, [
+    selection,
+    authorSearch,
+    searchMatches,
+    nodeIndexMap,
+    edgeMap,
+    layout,
+    theme,
+    contrast,
+    shouldRenderChart,
+  ]);
 
   // Canvas Zoom / Reset Controls (graphRoam zooms smoothly around viewport center without resetting force layout)
   const handleZoom = useCallback((factor: number) => {
@@ -1110,157 +1142,167 @@ export function ScholarNetworkView({
             )}
           </div>
 
-          {/* Canvas Body / Empty States */}
-          <div className="relative flex-1">
-            {loadingPapers ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-muted)]">
-                <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
-                <span>{tr("正在构建学术合作关系网...", "Building collaboration network...")}</span>
-              </div>
-            ) : graph.emptyReason === "no_scholars" ? (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-                  <Users className="h-5 w-5" />
-                </div>
-                <p className="text-sm font-semibold text-[var(--text-primary)]">
-                  {tr("尚未添加追踪学者", "No tracked scholars yet")}
-                </p>
-                <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
+          {/* Canvas Body: dedicated empty leaf ECharts container + sibling overlays */}
+          <div className="relative flex-1 overflow-hidden">
+            {/* Dedicated empty leaf element for ECharts — NEVER holds React children and is NEVER swapped with sibling states */}
+            <div
+              ref={chartContainerRef}
+              aria-hidden={!shouldRenderChart}
+              className={`h-full w-full ${shouldRenderChart ? "" : "invisible pointer-events-none"}`}
+            />
+
+            {/* Floating Truncation / Hint Pill (Bottom-Left) — sibling overlay */}
+            {shouldRenderChart && (
+              <div className="pointer-events-none absolute right-3 bottom-2.5 left-3 z-10 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/85 px-2 py-1 text-[var(--text-muted)] backdrop-blur-xs">
                   {tr(
-                    "添加关注的学者并同步其文献后，将自动基于论文合著关系生成交互式学术关系网。",
-                    "Add tracked scholars and sync their publications to automatically map co-authorship networks.",
+                    "滚轮缩放 · 拖拽画布/节点 · 点击节点或连线查看详情",
+                    "Scroll to zoom · Drag canvas/nodes · Click node or edge to inspect",
                   )}
-                </p>
-                <div className="mt-4 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenManageModal("ai")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {tr("AI 搜学者", "AI Search Scholars")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenManageModal("standard")}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {tr("手动添加", "Add Manually")}
-                  </button>
-                </div>
-              </div>
-            ) : graph.emptyReason === "no_papers" || graph.emptyReason === "no_coauthors" ? (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-                  <Network className="h-5 w-5" />
-                </div>
-                <p className="text-sm font-semibold text-[var(--text-primary)]">
-                  {graph.emptyReason === "no_papers"
-                    ? egoScholar
-                      ? tr("「{name}」暂无收录论文", "No synced papers for {name} yet", {
-                          name: egoScholar.name,
-                        })
-                      : tr("暂无可用于构建关系网的文献", "No synced papers available yet")
-                    : tr("暂无合著作者数据", "No co-authorship data available")}
-                </p>
-                <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
-                  {graph.emptyReason === "no_coauthors"
-                    ? tr(
-                        "当前收录文献仅包含单一作者或缺少作者列表。请先同步 PubMed / OpenAlex 文献以补全合作者信息。",
-                        "Synced papers currently have single authors or missing author lists. Sync PubMed / OpenAlex to enrich co-author metadata.",
-                      )
-                    : tr(
-                        "点击同步数据从 PubMed 与 OpenAlex 拉取学者最新合著论文，即可立即生成合作图谱。",
-                        "Sync from PubMed and OpenAlex to fetch publications and build the collaboration network.",
+                </span>
+
+                {graph.stats.truncatedNodeCount > 0 && (
+                  <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-[var(--bg-canvas)]/90 px-2 py-1 text-[var(--amber,#f97316)] backdrop-blur-xs">
+                    <Layers className="h-3 w-3" />
+                    <span className="tabular-nums">
+                      {tr(
+                        "已聚焦核心 {shown} / {total} 位作者",
+                        "Showing top {shown} of {total} authors",
+                        {
+                          shown: graph.stats.totalNodes,
+                          total: graph.stats.totalNodesBeforeCap,
+                        },
                       )}
-                </p>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    disabled={syncing}
-                    onClick={onSyncScholars}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-                    {syncing
-                      ? tr("同步中...", "Syncing...")
-                      : tr("同步数据 (PubMed + OA)", "Sync (PubMed + OA)")}
-                  </button>
-                  {egoScholar && (
-                    <button
-                      type="button"
-                      onClick={() => onScopeChange("global")}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      {tr("查看全局网络", "View Global Network")}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : graph.emptyReason === "filtered_out" ? (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-                  <Filter className="h-5 w-5" />
-                </div>
-                <p className="text-sm font-semibold text-[var(--text-primary)]">
-                  {tr("当前筛选条件下无匹配合作关系", "No collaborations match current filters")}
-                </p>
-                <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
-                  {tr(
-                    "可降低「最少合著篇数」阈值或放宽年份区间，查看完整合作网络。",
-                    "Try lowering the minimum co-authored papers threshold or expanding the year range.",
-                  )}
-                </p>
-                <button
-                  type="button"
-                  onClick={handleResetFilters}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {tr("重置筛选条件", "Reset Filters")}
-                </button>
-              </div>
-            ) : (
-              <>
-                <div ref={chartContainerRef} className="h-full w-full" />
-
-                {/* Floating Truncation / Hint Pill (Bottom-Left) */}
-                <div className="pointer-events-none absolute right-3 bottom-2.5 left-3 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
-                  <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/85 px-2 py-1 text-[var(--text-muted)] backdrop-blur-xs">
-                    {tr(
-                      "滚轮缩放 · 拖拽画布/节点 · 点击节点或连线查看详情",
-                      "Scroll to zoom · Drag canvas/nodes · Click node or edge to inspect",
+                    </span>
+                    {maxNodes < 150 && (
+                      <button
+                        type="button"
+                        onClick={() => setMaxNodes(150)}
+                        className="ml-0.5 font-semibold underline underline-offset-2 hover:opacity-80"
+                      >
+                        {tr("扩展至 150", "Expand to 150")}
+                      </button>
                     )}
-                  </span>
+                  </div>
+                )}
+              </div>
+            )}
 
-                  {graph.stats.truncatedNodeCount > 0 && (
-                    <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-[var(--bg-canvas)]/90 px-2 py-1 text-[var(--amber,#f97316)] backdrop-blur-xs">
-                      <Layers className="h-3 w-3" />
-                      <span className="tabular-nums">
-                        {tr(
-                          "已聚焦核心 {shown} / {total} 位作者",
-                          "Showing top {shown} of {total} authors",
-                          {
-                            shown: graph.stats.totalNodes,
-                            total: graph.stats.totalNodesBeforeCap,
-                          },
-                        )}
-                      </span>
-                      {maxNodes < 150 && (
+            {/* Loading & Empty State Sibling Overlay (never shares DOM ownership with ECharts mount) */}
+            {!shouldRenderChart && (
+              <div className="absolute inset-0 z-20 flex h-full flex-col items-center justify-center bg-[var(--bg-surface)]">
+                {loadingPapers ? (
+                  <div className="flex flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-muted)]">
+                    <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
+                    <span>{tr("正在构建学术合作关系网...", "Building collaboration network...")}</span>
+                  </div>
+                ) : graph.emptyReason === "no_scholars" ? (
+                  <div className="flex flex-col items-center justify-center px-6 text-center">
+                    <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <p className="text-sm font-semibold text-[var(--text-primary)]">
+                      {tr("尚未添加追踪学者", "No tracked scholars yet")}
+                    </p>
+                    <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
+                      {tr(
+                        "添加关注的学者并同步其文献后，将自动基于论文合著关系生成交互式学术关系网。",
+                        "Add tracked scholars and sync their publications to automatically map co-authorship networks.",
+                      )}
+                    </p>
+                    <div className="mt-4 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenManageModal("ai")}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {tr("AI 搜学者", "AI Search Scholars")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenManageModal("standard")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {tr("手动添加", "Add Manually")}
+                      </button>
+                    </div>
+                  </div>
+                ) : graph.emptyReason === "no_papers" || graph.emptyReason === "no_coauthors" ? (
+                  <div className="flex flex-col items-center justify-center px-6 text-center">
+                    <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                      <Network className="h-5 w-5" />
+                    </div>
+                    <p className="text-sm font-semibold text-[var(--text-primary)]">
+                      {graph.emptyReason === "no_papers"
+                        ? egoScholar
+                          ? tr("「{name}」暂无收录论文", "No synced papers for {name} yet", {
+                              name: egoScholar.name,
+                            })
+                          : tr("暂无可用于构建关系网的文献", "No synced papers available yet")
+                        : tr("暂无合著作者数据", "No co-authorship data available")}
+                    </p>
+                    <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
+                      {graph.emptyReason === "no_coauthors"
+                        ? tr(
+                            "当前收录文献仅包含单一作者或缺少作者列表。请先同步 PubMed / OpenAlex 文献以补全合作者信息。",
+                            "Synced papers currently have single authors or missing author lists. Sync PubMed / OpenAlex to enrich co-author metadata.",
+                          )
+                        : tr(
+                            "点击同步数据从 PubMed 与 OpenAlex 拉取学者最新合著论文，即可立即生成合作图谱。",
+                            "Sync from PubMed and OpenAlex to fetch publications and build the collaboration network.",
+                          )}
+                    </p>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={syncing}
+                        onClick={onSyncScholars}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+                        {syncing
+                          ? tr("同步中...", "Syncing...")
+                          : tr("同步数据 (PubMed + OA)", "Sync (PubMed + OA)")}
+                      </button>
+                      {egoScholar && (
                         <button
                           type="button"
-                          onClick={() => setMaxNodes(150)}
-                          className="ml-0.5 font-semibold underline underline-offset-2 hover:opacity-80"
+                          onClick={() => onScopeChange("global")}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                         >
-                          {tr("扩展至 150", "Expand to 150")}
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          {tr("查看全局网络", "View Global Network")}
                         </button>
                       )}
                     </div>
-                  )}
-                </div>
-              </>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center px-6 text-center">
+                    <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                      <Filter className="h-5 w-5" />
+                    </div>
+                    <p className="text-sm font-semibold text-[var(--text-primary)]">
+                      {tr("当前筛选条件下无匹配合作关系", "No collaborations match current filters")}
+                    </p>
+                    <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
+                      {tr(
+                        "可降低「最少合著篇数」阈值或放宽年份区间，查看完整合作网络。",
+                        "Try lowering the minimum co-authored papers threshold or expanding the year range.",
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleResetFilters}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {tr("重置筛选条件", "Reset Filters")}
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

@@ -504,3 +504,20 @@ test("anti-hijack initial guards, self-loop prevention, and large-author consort
   assert.equal(xinNode.degree, 31);
 });
 
+test("node cap leaving zero surviving edges reports filtered_out instead of null emptyReason", () => {
+  const scholars = [
+    { id: "s1", name: "Alice One" },
+    { id: "s2", name: "Bob Two" },
+  ];
+  // Two disjoint tracked scholars each only co-authoring with distinct externals
+  const papers = [
+    { id: "p1", scholarId: "s1", title: "Paper 1", authors: ["Alice One", "Ext Alpha"], year: 2025 },
+    { id: "p2", scholarId: "s2", title: "Paper 2", authors: ["Bob Two", "Ext Beta"], year: 2025 },
+  ];
+  // maxNodes=2 keeps only the 2 tracked scholars with 0 mutual edges -> must set emptyReason="filtered_out"
+  const capped = buildScholarNetwork(scholars, papers, { maxNodes: 2 });
+  assert.equal(capped.nodes.length, 0);
+  assert.equal(capped.edges.length, 0);
+  assert.equal(capped.emptyReason, "filtered_out");
+});
+

@@ -341,6 +341,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
   const [networkScope, setNetworkScope] = useState<ScholarNetworkScope>("global");
   const [networkPapers, setNetworkPapers] = useState<ScholarPaper[] | null>(null);
   const [networkPapersLoading, setNetworkPapersLoading] = useState(false);
+  const [networkPapersLoaded, setNetworkPapersLoaded] = useState(false);
   const [networkPapersVersion, setNetworkPapersVersion] = useState(0);
   const networkPapersLoadedRef = useRef(false);
 
@@ -767,6 +768,8 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
     if (!isTauriRuntime()) {
       setNetworkPapers(null);
       networkPapersLoadedRef.current = false;
+      setNetworkPapersLoaded(false);
+      setNetworkPapersLoading(false);
       return;
     }
     let cancelled = false;
@@ -777,11 +780,16 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
       .then((allLightweight) => {
         if (!cancelled) {
           networkPapersLoadedRef.current = true;
+          setNetworkPapersLoaded(true);
           setNetworkPapers(allLightweight);
         }
       })
       .catch(() => {
         // Fallback smoothly to already-loaded papers
+        if (!cancelled) {
+          networkPapersLoadedRef.current = true;
+          setNetworkPapersLoaded(true);
+        }
       })
       .finally(() => {
         if (!cancelled) setNetworkPapersLoading(false);
@@ -790,6 +798,9 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
       cancelled = true;
     };
   }, [subTab, networkPapersVersion]);
+
+  const effectiveNetworkPapersLoading =
+    networkPapersLoading || (subTab === "network" && isTauriRuntime() && !networkPapersLoaded);
 
   const mergedNetworkPapers = useMemo(() => {
     if (!networkPapers || networkPapers.length === 0) return papers;
@@ -2332,7 +2343,7 @@ export function ScholarsPage({ onNavigate, navContext }: PageProps) {
             <ScholarNetworkView
               scholars={scholars}
               papers={mergedNetworkPapers}
-              loadingPapers={networkPapersLoading}
+              loadingPapers={effectiveNetworkPapersLoading}
               theme={theme}
               scope={networkScope}
               onScopeChange={setNetworkScope}
