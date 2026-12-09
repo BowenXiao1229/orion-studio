@@ -1988,7 +1988,7 @@ export function buildScholarNetwork(
       topCollaborators,
       strongestPairs,
     },
-    emptyReason: null,
+    emptyReason: finalNodes.length === 0 ? "filtered_out" : null,
   };
 }
 

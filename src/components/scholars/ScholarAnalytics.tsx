@@ -203,28 +203,55 @@ export function ScholarAnalytics({
       .slice(0, 7);
   }, [papers]);
 
-  // Init & update Heatmap ECharts (re-runs when transitioning from 0 -> >0 scholars)
+  // Init & update Heatmap ECharts on the dedicated always-mounted empty leaf container
   const hasHeatmapScholars = heatmapScholars.length > 0;
   useEffect(() => {
     if (!hasHeatmapScholars) return;
     const el = heatmapRef.current;
     if (!el) return;
+
+    let disposed = false;
+    let resizeRafId: number | null = null;
+
+    const existing = echarts.getInstanceByDom(el);
+    if (existing && !existing.isDisposed()) {
+      existing.dispose();
+    }
+
     const chart = echarts.init(el);
     heatmapChartRef.current = chart;
 
-    const ro = new ResizeObserver(() => chart.resize());
+    const ro = new ResizeObserver(() => {
+      if (disposed || chart.isDisposed()) return;
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        if (!disposed && !chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
+          chart.resize();
+        }
+      });
+    });
     ro.observe(el);
 
     return () => {
+      disposed = true;
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = null;
+      }
       ro.disconnect();
-      chart.dispose();
-      heatmapChartRef.current = null;
+      if (!chart.isDisposed()) {
+        chart.dispose();
+      }
+      if (heatmapChartRef.current === chart) {
+        heatmapChartRef.current = null;
+      }
     };
   }, [hasHeatmapScholars]);
 
   useEffect(() => {
     const chart = heatmapChartRef.current;
-    if (!chart) return;
+    if (!chart || chart.isDisposed() || !hasHeatmapScholars) return;
     const isDark = theme === "dark";
     const chartPalette = getChartThemePalette(theme, contrast);
 
@@ -360,7 +387,14 @@ export function ScholarAnalytics({
         onSelectMonthKey(month.key);
       }
     });
+
+    return () => {
+      if (!chart.isDisposed()) {
+        chart.off("click");
+      }
+    };
   }, [
+    hasHeatmapScholars,
     heatmapScholars,
     heatmapStats,
     months,
@@ -380,22 +414,49 @@ export function ScholarAnalytics({
   useEffect(() => {
     const el = monthlyRef.current;
     if (!el) return;
+
+    let disposed = false;
+    let resizeRafId: number | null = null;
+
+    const existing = echarts.getInstanceByDom(el);
+    if (existing && !existing.isDisposed()) {
+      existing.dispose();
+    }
+
     const chart = echarts.init(el);
     monthlyChartRef.current = chart;
 
-    const ro = new ResizeObserver(() => chart.resize());
+    const ro = new ResizeObserver(() => {
+      if (disposed || chart.isDisposed()) return;
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        if (!disposed && !chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
+          chart.resize();
+        }
+      });
+    });
     ro.observe(el);
 
     return () => {
+      disposed = true;
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = null;
+      }
       ro.disconnect();
-      chart.dispose();
-      monthlyChartRef.current = null;
+      if (!chart.isDisposed()) {
+        chart.dispose();
+      }
+      if (monthlyChartRef.current === chart) {
+        monthlyChartRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
     const chart = monthlyChartRef.current;
-    if (!chart) return;
+    if (!chart || chart.isDisposed()) return;
     const isDark = theme === "dark";
     const chartPalette = getChartThemePalette(theme, contrast);
 
@@ -511,6 +572,12 @@ export function ScholarAnalytics({
       if (!month) return;
       onSelectMonthKey(selectedMonthKey === month.key ? null : month.key);
     });
+
+    return () => {
+      if (!chart.isDisposed()) {
+        chart.off("click");
+      }
+    };
   }, [
     monthlyStats,
     months,
@@ -721,29 +788,38 @@ export function ScholarAnalytics({
               )}
             </div>
 
-            {heatmapScholars.length === 0 ? (
-              <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
-                {tr("暂无学者数据", "No scholar data yet")}
-              </div>
-            ) : (
-              <>
-                <div ref={heatmapRef} style={{ height: `${heatmapHeight}px` }} className="w-full" />
-                <div className="mt-2 flex items-center justify-end gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <span>0</span>
-                  {legendColors.map((c) => (
-                    <span
-                      key={c}
-                      className="inline-block h-2.5 w-2.5 rounded-[2px]"
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                  <span className="tabular-nums">
-                    {isEn
-                      ? `${heatmapStats.maxCount} ${heatmapStats.maxCount === 1 ? "paper" : "papers"}`
-                      : `${heatmapStats.maxCount} 篇`}
-                  </span>
+            {/* Dedicated empty leaf ECharts mount + sibling empty-state overlay */}
+            <div
+              className="relative w-full"
+              style={{ height: `${hasHeatmapScholars ? heatmapHeight : 192}px` }}
+            >
+              <div
+                ref={heatmapRef}
+                aria-hidden={!hasHeatmapScholars}
+                className={`h-full w-full ${hasHeatmapScholars ? "" : "invisible pointer-events-none"}`}
+              />
+              {!hasHeatmapScholars && (
+                <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg-surface)] text-xs text-[var(--text-muted)]">
+                  {tr("暂无学者数据", "No scholar data yet")}
                 </div>
-              </>
+              )}
+            </div>
+            {hasHeatmapScholars && (
+              <div className="mt-2 flex items-center justify-end gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <span>0</span>
+                {legendColors.map((c) => (
+                  <span
+                    key={c}
+                    className="inline-block h-2.5 w-2.5 rounded-[2px]"
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+                <span className="tabular-nums">
+                  {isEn
+                    ? `${heatmapStats.maxCount} ${heatmapStats.maxCount === 1 ? "paper" : "papers"}`
+                    : `${heatmapStats.maxCount} 篇`}
+                </span>
+              </div>
             )}
 
             {/* Topic Distribution */}
