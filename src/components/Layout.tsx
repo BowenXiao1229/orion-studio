@@ -1705,14 +1705,20 @@ export function Layout({
         </motion.aside>
 
         {/* Main Content Area */}
-        <main
-          className={cn(
-            "min-w-0 flex-1",
-            isFullHeightTab ? "h-full overflow-hidden" : "h-full overflow-y-auto",
-          )}
-        >
-          {children}
-        </main>
+        <div className="relative h-full min-w-0 flex-1">
+          <main
+            className={cn(
+              "h-full w-full min-w-0",
+              isFullHeightTab ? "overflow-hidden" : "overflow-y-auto",
+            )}
+          >
+            {children}
+          </main>
+          <div
+            id="orion-main-modal-root"
+            className="pointer-events-none absolute inset-0 z-[15]"
+          />
+        </div>
       </div>
 
       <AppUpdateModal
