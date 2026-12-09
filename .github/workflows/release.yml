@@ -46,7 +46,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-          RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+          RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq "([.[] | select(.tag_name == \"${TAG}\") | .id] | first) // empty")
           if [ -z "${RELEASE_ID}" ]; then
             {
               echo "## Orion Studio ${TAG}"
@@ -63,15 +63,18 @@ jobs:
               echo '  ```'
               echo "  or open **System Settings → Privacy & Security → Open Anyway**."
             } > release-notes.md
-            gh release create "${TAG}" \
-              --draft \
-              --title "Orion Studio ${TAG}" \
-              --notes-file release-notes.md \
-              --target "${GITHUB_SHA}"
-            RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+            RELEASE_ID=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -H "Accept: application/vnd.github+json" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -f name="Orion Studio ${TAG}" \
+              -F body=@release-notes.md \
+              -F draft=true \
+              -F prerelease=false \
+              --jq '.id')
           fi
-          if [ -z "${RELEASE_ID}" ]; then
-            echo "Failed to resolve GitHub Release ID for ${TAG}" >&2
+          if [[ ! "${RELEASE_ID}" =~ ^[0-9]+$ ]]; then
+            echo "Failed to resolve GitHub Release ID for ${TAG} (got: '${RELEASE_ID}')" >&2
             exit 1
           fi
           echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
