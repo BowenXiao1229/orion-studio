@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.6.8-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.8)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.8)
+[![Release](https://img.shields.io/badge/release-v1.6.9-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9)
 [![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -20,12 +20,12 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.6.8`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, clean single-version in-app updates, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.6.9`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — interactive **Academic Collaboration Network** in Scholars Tracking, **Unsaved New Expense Draft Prompt & Stash Recovery** in Lab Accounting, crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, clean single-version in-app updates, and native Windows + macOS Apple Silicon builds.
 
-### What's New in `v1.6.8`
+### What's New in `v1.6.9`
 
-- **Zotero Companion Reader — `Alt` + Mouse Wheel & macOS Trackpad Pinch-to-Zoom**: Added smooth pointer-anchored zooming in the Zotero PDF companion reader via `Alt` + mouse wheel (Windows & macOS) and synchronized macOS trackpad pinch-to-zoom (`Ctrl` + wheel and WKWebView pinch gestures, de-duplicated to avoid double-zooming while preventing blurry native webview magnification). Stays cleanly synced with the toolbar zoom controls and **Fit width** mode, re-rendering pages sharply at the target zoom level.
-- **Zotero Companion Reader — Crisp Text Rendering & HiDPI Sharpness Fix**: Resolved blurry/fuzzy text rendering in the embedded PDF.js reader across standard `1×` and HiDPI / Retina displays (`1.25×`, `1.5×`, `2×`, `3×`) and all zoom levels by aligning canvas backing-store dimensions, device pixel scaling, and CSS layout geometry (with safe canvas memory bounds), while preserving pixel-accurate text selection, highlight overlays, annotations, and figure region cropping.
+- **Scholars Tracking — Interactive Academic Collaboration Network**: Added an interactive ECharts co-authorship collaboration network under a new **Network** view (and per-scholar **View Network** quick action) backed by a lightweight high-capacity backend paper query (loading up to 5,000–10,000 papers without pagination truncation). Supports both **Global Network** (highlighting direct cross-tracked-scholar bridges and shared bridge collaborators) and **Single-Scholar Ego Network**, conservative co-author name normalization & alias matching (with East Asian / initial-only collision guards, DOI deduplication, and large-consortium safeguards), scope/year/minimum-co-authored-papers/max-nodes filters, author search & focus, force-directed vs. circular layouts, smooth zoom/pan, and a theme-aware **Side Inspector Panel** with node metrics, shared co-authored paper links, and one-click **Track Collaborator** pre-fill.
+- **Lab Accounting — Unsaved New Expense Draft Prompt & Stash Recovery**: Protected in-progress **New Expense** entries across all 22 form fields from accidental loss when closing via `×`, clicking outside the modal backdrop, pressing `Esc`, switching sidebar modules (via a decoupled navigation guard while keeping the sidebar interactive), or closing the window (`beforeunload`). Presents a theme-aware bilingual confirmation dialog (**Stash Draft & Leave**, **Discard & Leave**, or **Keep Editing**) while keeping pristine forms, explicit **Cancel**, and successful **Save** frictionless; stashed drafts persist locally with safe quota/corrupt-JSON recovery and surface an Accounting-page recovery banner (**Resume Draft** / **Discard Draft**), header **Draft** badge, and in-modal **Clear & Reset**.
 
 ---
 
@@ -93,16 +93,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.6.8)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.8):
+Download the latest installers from [GitHub Releases (v1.6.9)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.6.9):
 
 ### Windows (`x64`)
 
-- Installer: `Orion Studio_1.6.8_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion Studio_1.6.9_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion Studio_1.6.8_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion Studio_1.6.9_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned open-source build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

@@ -1,6 +1,6 @@
 [package]
 name = "orion-studio"
-version = "1.6.8"
+version = "1.6.9"
 description = "Orion Studio — Cross-Platform Desktop Research Workbench"
 authors = ["Orion Studio"]
 edition = "2021"
