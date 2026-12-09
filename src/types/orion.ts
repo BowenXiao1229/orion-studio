@@ -671,6 +671,7 @@ export interface ScholarPaperFilter {
   starredOnly?: boolean;
   search?: string | null;
   limit?: number;
+  lightweight?: boolean;
 }
 
 export interface CapturePaperInput {

@@ -366,6 +366,8 @@ pub struct ScholarPaperFilter {
     pub search: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(default)]
+    pub lightweight: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
