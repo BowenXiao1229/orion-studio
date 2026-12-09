@@ -50,8 +50,8 @@ jobs:
               echo "## Orion Studio ${TAG}"
               echo ""
               echo "### Installers"
-              echo "- **Windows (x64)**: \`Orion Studio_${VERSION}_x64-setup.exe\` (NSIS installer, per-machine & per-user modes, embedded WebView2 bootstrapper)"
-              echo "- **macOS (Apple Silicon / M1–M4)**: \`Orion Studio_${VERSION}_aarch64.dmg\` (minimum macOS 11.0)"
+              echo "- **Windows (x64)**: \`Orion.Studio_${VERSION}_x64-setup.exe\` (NSIS installer, per-machine & per-user modes, embedded WebView2 bootstrapper)"
+              echo "- **macOS (Apple Silicon / M1–M4)**: \`Orion.Studio_${VERSION}_aarch64.dmg\` (minimum macOS 11.0)"
               echo ""
               echo "### Installation Notes"
               echo "- **Windows SmartScreen**: This open-source build is not commercially code-signed. If SmartScreen appears, click **More info → Run anyway**."
@@ -62,6 +62,7 @@ jobs:
               echo "  or open **System Settings → Privacy & Security → Open Anyway**."
             } > release-notes.md
             gh release create "${TAG}" \
+              --draft \
               --title "Orion Studio ${TAG}" \
               --notes-file release-notes.md \
               --target "${GITHUB_SHA}"
@@ -119,6 +120,17 @@ jobs:
         with:
           tagName: ${{ needs.prepare-release.outputs.tag }}
           releaseName: 'Orion Studio ${{ needs.prepare-release.outputs.tag }}'
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.tauri_args }}
+
+  publish-release:
+    needs: [prepare-release, build-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish GitHub Release after all installers finish uploading
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          gh release edit "${TAG}" --draft=false
