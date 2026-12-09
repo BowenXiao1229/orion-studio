@@ -2038,3 +2038,1091 @@ export function searchNetworkNodes(
     .slice(0, limit)
     .map((item) => item.node);
 }
+
+// ============================================================
+// Deterministic, Collision-Free 2D Network Layout Engine
+// ============================================================
+
+export interface ScholarNetworkLayoutOptions {
+  layout?: ScholarNetworkLayout;
+  /** Reference inner viewport width in CSS px (used for aspect & screen-space separation). */
+  viewportWidth?: number;
+  /** Reference inner viewport height in CSS px (used for aspect & screen-space separation). */
+  viewportHeight?: number;
+}
+
+export interface ScholarNetworkLayoutNodePosition {
+  id: string;
+  x: number;
+  y: number;
+  symbolSize: number;
+  radius: number;
+}
+
+export interface ScholarNetworkLayoutBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+}
+
+export interface ScholarNetworkLayoutResult {
+  layout: ScholarNetworkLayout;
+  positions: Record<string, ScholarNetworkLayoutNodePosition>;
+  bounds: ScholarNetworkLayoutBounds;
+  recommendedZoom: number;
+  /** Minimum edge-to-edge gap (in reference viewport CSS px) across all distinct node pairs. */
+  minEdgeGap: number;
+  /** Number of overlapping node pairs (edge-to-edge gap < 0) at recommendedZoom in reference viewport. */
+  overlapPairs: number;
+}
+
+/**
+ * Computes consistent visual node diameter (px) scaled gracefully by graph density.
+ * Shared by both the collision-aware layout solver and the ECharts renderer.
+ */
+export function computeNetworkNodeSize(
+  node: Pick<
+    ScholarNetworkNode,
+    | "isEgoCenter"
+    | "isTracked"
+    | "isBridgeCollaborator"
+    | "paperCount"
+    | "degree"
+    | "connectedTrackedScholarIds"
+  >,
+  totalNodes: number,
+): number {
+  const densityScale =
+    totalNodes <= 30 ? 1.0 : totalNodes <= 70 ? 0.88 : totalNodes <= 110 ? 0.78 : 0.7;
+
+  const base = node.isEgoCenter
+    ? Math.min(44, Math.max(34, 28 + Math.sqrt(node.paperCount) * 3.0))
+    : node.isTracked
+      ? Math.min(
+          38,
+          Math.max(
+            22,
+            18 + Math.sqrt(node.paperCount) * 3.8 + Math.sqrt(node.degree) * 1.2,
+          ),
+        )
+      : node.isBridgeCollaborator
+        ? Math.min(
+            28,
+            Math.max(
+              16,
+              13 +
+                Math.sqrt(node.paperCount) * 3.0 +
+                node.connectedTrackedScholarIds.length * 1.8,
+            ),
+          )
+        : Math.min(
+            22,
+            Math.max(
+              11,
+              8.5 + Math.sqrt(node.paperCount) * 2.8 + Math.sqrt(node.degree) * 0.9,
+            ),
+          );
+
+  return Math.round(Math.max(10, base * densityScale) * 10) / 10;
+}
+
+/** Deterministic 32-bit FNV-1a hash in [0, 1) for reproducible tie-breaking without Math.random(). */
+function hashStringUnit(value: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return ((h >>> 0) % 1000003) / 1000003;
+}
+
+interface InternalLayoutNode {
+  idx: number;
+  node: ScholarNetworkNode;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  symbolSize: number;
+  radius: number;
+  isCore: boolean;
+  isLabeled: boolean;
+  pinned: boolean;
+}
+
+function findConnectedComponents(
+  nodeCount: number,
+  adj: Array<Array<{ to: number; weight: number }>>,
+): number[][] {
+  const visited = new Uint8Array(nodeCount);
+  const components: number[][] = [];
+  for (let start = 0; start < nodeCount; start += 1) {
+    if (visited[start]) continue;
+    const comp: number[] = [];
+    const queue: number[] = [start];
+    visited[start] = 1;
+    let head = 0;
+    while (head < queue.length) {
+      const u = queue[head++];
+      comp.push(u);
+      for (const edge of adj[u]) {
+        if (!visited[edge.to]) {
+          visited[edge.to] = 1;
+          queue.push(edge.to);
+        }
+      }
+    }
+    components.push(comp);
+  }
+  components.sort((a, b) => b.length - a.length || a[0] - b[0]);
+  return components;
+}
+
+function resolvePairwiseCollisions(
+  items: InternalLayoutNode[],
+  baseMinGap: number,
+  rxBound: number,
+  ryBound: number,
+  passes: number,
+  screenScaleCompensation = 1,
+): void {
+  const n = items.length;
+  if (n <= 1) return;
+  const invScale = 1 / Math.max(0.25, screenScaleCompensation);
+
+  for (let pass = 0; pass < passes; pass += 1) {
+    const stepFactor = pass < passes * 0.7 ? 0.56 : 0.42;
+    let anyMoved = false;
+
+    for (let i = 0; i < n; i += 1) {
+      const a = items[i];
+      for (let j = i + 1; j < n; j += 1) {
+        const b = items[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+
+        const coreBonus = a.isCore && b.isCore ? 16 : a.isCore || b.isCore ? 8 : 0;
+        const labelBonus = a.isLabeled && b.isLabeled ? 8 : 0;
+        const minDist = (a.radius + b.radius + baseMinGap + coreBonus + labelBonus) * invScale;
+
+        if (dist < minDist) {
+          if (dist < 1e-4) {
+            const angle = (hashStringUnit(`${a.node.id}|${b.node.id}`) * Math.PI * 2) + i * 0.13;
+            dx = Math.cos(angle);
+            dy = Math.sin(angle);
+            dist = 1;
+          }
+          const overlap = minDist - dist;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const push = overlap * stepFactor;
+
+          if (a.pinned && !b.pinned) {
+            b.x += nx * overlap * 0.85;
+            b.y += ny * overlap * 0.85;
+          } else if (b.pinned && !a.pinned) {
+            a.x -= nx * overlap * 0.85;
+            a.y -= ny * overlap * 0.85;
+          } else if (!a.pinned && !b.pinned) {
+            // Heavier / core nodes yield slightly less than leaf nodes
+            const wa = a.isCore ? 0.4 : 0.5;
+            const wb = b.isCore ? 0.4 : 0.5;
+            const wSum = wa + wb;
+            a.x -= nx * push * (wa / wSum) * 2;
+            a.y -= ny * push * (wa / wSum) * 2;
+            b.x += nx * push * (wb / wSum) * 2;
+            b.y += ny * push * (wb / wSum) * 2;
+          }
+          anyMoved = true;
+        }
+      }
+    }
+
+    // Soft landscape boundary keeps extreme outliers from shrinking ECharts View scale
+    // without flattening organic clusters against a hard oval rim.
+    if (rxBound > 0 && ryBound > 0) {
+      const pullStrength = pass < passes * 0.7 ? 0.18 : 0.08;
+      for (let i = 0; i < n; i += 1) {
+        const it = items[i];
+        if (it.pinned) continue;
+        const norm = Math.hypot(it.x / rxBound, it.y / ryBound);
+        if (norm > 1.06) {
+          const targetNorm = 1.06 + (norm - 1.06) * (1 - pullStrength);
+          const ratio = targetNorm / norm;
+          it.x *= ratio;
+          it.y *= ratio;
+        }
+      }
+    }
+
+    if (!anyMoved && pass > 8) break;
+  }
+}
+
+function layoutOrganicComponent(
+  items: InternalLayoutNode[],
+  allEdges: Array<{ u: number; v: number; weight: number }>,
+  globalToLocal: Map<number, number>,
+  egoLocalIdx: number | null,
+  arenaW: number,
+  arenaH: number,
+  baseMinGap: number,
+): void {
+  const n = items.length;
+  if (n === 0) return;
+  if (n === 1) {
+    items[0].x = 0;
+    items[0].y = 0;
+    return;
+  }
+  if (n === 2) {
+    const sep = Math.max(150, items[0].radius + items[1].radius + baseMinGap * 2.2);
+    items[0].x = -sep / 2;
+    items[0].y = -14;
+    items[1].x = sep / 2;
+    items[1].y = 14;
+    return;
+  }
+
+  // Filter edges internal to this component
+  const localEdges: Array<{ u: number; v: number; weight: number }> = [];
+  const deg = new Int32Array(n);
+  const localAdj: Array<Array<{ to: number; weight: number }>> = Array.from(
+    { length: n },
+    () => [],
+  );
+  for (const e of allEdges) {
+    const lu = globalToLocal.get(e.u);
+    const lv = globalToLocal.get(e.v);
+    if (lu === undefined || lv === undefined || lu === lv) continue;
+    localEdges.push({ u: lu, v: lv, weight: e.weight });
+    deg[lu] += 1;
+    deg[lv] += 1;
+    localAdj[lu].push({ to: lv, weight: e.weight });
+    localAdj[lv].push({ to: lu, weight: e.weight });
+  }
+
+  const rxMax = arenaW * 0.48;
+  const ryMax = arenaH * 0.48;
+
+  // Topology-aware deterministic initial placement
+  const trackedLocals = items.filter((it) => it.node.isTracked);
+  const bridgeLocals = items.filter((it) => !it.node.isTracked && it.node.isBridgeCollaborator);
+  const extLocals = items.filter((it) => !it.node.isTracked && !it.node.isBridgeCollaborator);
+
+  if (egoLocalIdx !== null) {
+    // Ego star / wheel topology: focal scholar anchored at origin; co-authors grouped by mutual ties
+    const ego = items[egoLocalIdx];
+    ego.x = 0;
+    ego.y = 0;
+    ego.pinned = true;
+
+    const others = items.filter((it) => it.idx !== egoLocalIdx);
+    // Order co-authors greedily by co-authorship adjacency so sub-clusters stay together angularly
+    const remaining = new Set(others.map((it) => it.idx));
+    const ordered: InternalLayoutNode[] = [];
+    const byLocalIdx = new Map<number, InternalLayoutNode>();
+    for (const it of items) byLocalIdx.set(it.idx, it);
+
+    while (remaining.size > 0) {
+      let seedIdx = -1;
+      let bestScore = -1;
+      for (const idx of remaining) {
+        const sc = items[idx].node.weightedDegree * 10 + items[idx].node.degree;
+        if (sc > bestScore) {
+          bestScore = sc;
+          seedIdx = idx;
+        }
+      }
+      if (seedIdx < 0) break;
+      const bfsQueue = [seedIdx];
+      remaining.delete(seedIdx);
+      while (bfsQueue.length > 0) {
+        const cur = bfsQueue.shift()!;
+        ordered.push(items[cur]);
+        const nbs = localAdj[cur]
+          .filter((nb) => nb.to !== egoLocalIdx && remaining.has(nb.to))
+          .sort((a, b) => b.weight - a.weight || a.to - b.to);
+        for (const nb of nbs) {
+          if (remaining.has(nb.to)) {
+            remaining.delete(nb.to);
+            bfsQueue.push(nb.to);
+          }
+        }
+      }
+    }
+
+    const useTwoShells = ordered.length > 18;
+    const innerShellCount = useTwoShells ? Math.min(14, Math.floor(ordered.length * 0.36)) : ordered.length;
+    ordered.forEach((it, orderIdx) => {
+      const angle = (orderIdx / Math.max(1, ordered.length)) * Math.PI * 2 - Math.PI / 2;
+      const isInner = orderIdx < innerShellCount && (!useTwoShells || orderIdx % 2 === 0);
+      const rFrac = useTwoShells ? (isInner ? 0.56 : 0.94) : 0.78;
+      it.x = Math.cos(angle) * rxMax * rFrac;
+      it.y = Math.sin(angle) * ryMax * rFrac;
+    });
+  } else {
+    // Global multi-scholar component: spread tracked scholars cleanly on an inner ellipse,
+    // place bridges between their linked tracked scholars, and fan externals outward as petals.
+    const trackedPos = new Map<string, { x: number; y: number; angle: number }>();
+    const tCount = trackedLocals.length;
+    if (tCount === 1) {
+      const t = trackedLocals[0];
+      t.x = 0;
+      t.y = 0;
+      trackedPos.set(t.node.scholarId ?? t.node.id, { x: 0, y: 0, angle: 0 });
+    } else if (tCount > 1) {
+      const tRx = rxMax * (tCount <= 3 ? 0.46 : 0.52);
+      const tRy = ryMax * (tCount <= 3 ? 0.44 : 0.5);
+      trackedLocals.forEach((t, i) => {
+        const angle = (i / tCount) * Math.PI * 2 - Math.PI / 2;
+        t.x = Math.cos(angle) * tRx;
+        t.y = Math.sin(angle) * tRy;
+        trackedPos.set(t.node.scholarId ?? t.node.id, { x: t.x, y: t.y, angle });
+      });
+    }
+
+    // Place bridge collaborators near weighted centroid of connected tracked scholars with slight spread
+    bridgeLocals.forEach((b, bIdx) => {
+      let cx = 0;
+      let cy = 0;
+      let cnt = 0;
+      for (const sid of b.node.connectedTrackedScholarIds) {
+        const p = trackedPos.get(sid);
+        if (p) {
+          cx += p.x;
+          cy += p.y;
+          cnt += 1;
+        }
+      }
+      const jitterAngle = (bIdx * 2.399963) + hashStringUnit(b.node.id) * 0.5;
+      const spread = 34 + (bIdx % 4) * 18;
+      if (cnt > 0) {
+        b.x = cx / cnt + Math.cos(jitterAngle) * spread;
+        b.y = cy / cnt + Math.sin(jitterAngle) * spread;
+      } else {
+        b.x = Math.cos(jitterAngle) * rxMax * 0.3;
+        b.y = Math.sin(jitterAngle) * ryMax * 0.3;
+      }
+    });
+
+    // Group external collaborators by their primary tracked scholar and fan them radially outward
+    const byOwner = new Map<string, InternalLayoutNode[]>();
+    for (const ext of extLocals) {
+      const ownerSid = ext.node.connectedTrackedScholarIds[0] ?? "__other__";
+      let arr = byOwner.get(ownerSid);
+      if (!arr) {
+        arr = [];
+        byOwner.set(ownerSid, arr);
+      }
+      arr.push(ext);
+    }
+
+    for (const [ownerSid, list] of byOwner.entries()) {
+      const anchor = trackedPos.get(ownerSid);
+      const count = list.length;
+      if (anchor && tCount > 1) {
+        const baseAngle = anchor.angle;
+        const arcSpan = Math.min(Math.PI * 1.15, (Math.PI * 2) / Math.max(2, tCount) * 0.92);
+        list.forEach((ext, idx) => {
+          const frac = count === 1 ? 0 : idx / (count - 1) - 0.5;
+          const angle = baseAngle + frac * arcSpan;
+          const tier = idx % 2 === 0 ? 1.0 : 0.72;
+          const distX = Math.max(76, rxMax * 0.42) * tier;
+          const distY = Math.max(66, ryMax * 0.42) * tier;
+          ext.x = anchor.x + Math.cos(angle) * distX;
+          ext.y = anchor.y + Math.sin(angle) * distY;
+        });
+      } else {
+        // Single tracked scholar or unanchored component: golden-angle phyllotaxis spiral
+        list.forEach((ext, idx) => {
+          const angle = idx * 2.399963229728653;
+          const rFrac = 0.42 + 0.54 * Math.sqrt((idx + 1) / Math.max(1, count));
+          ext.x = Math.cos(angle) * rxMax * rFrac;
+          ext.y = Math.sin(angle) * ryMax * rFrac;
+        });
+      }
+    }
+  }
+
+  // Deterministic bounded Fruchterman-Reingold force iterations with degree-normalized springs
+  // Repulsion is density-normalized so clusters form natural organic constellations instead of hitting a wall.
+  const k = Math.sqrt((arenaW * arenaH) / Math.max(n, 1)) * 0.82;
+  const kSq = k * k;
+  const repScale = 0.42 / Math.max(1, Math.pow(n / 8, 0.78));
+  const iterations = n <= 40 ? 220 : n <= 90 ? 190 : 155;
+  const aspectRatio = arenaW / Math.max(1, arenaH);
+  const initialTemp = Math.min(arenaW, arenaH) * 0.13;
+
+  for (let iter = 0; iter < iterations; iter += 1) {
+    const progress = iter / iterations;
+    const temp = Math.max(0.45, initialTemp * Math.pow(1 - progress, 1.55));
+
+    for (let i = 0; i < n; i += 1) {
+      items[i].dx = 0;
+      items[i].dy = 0;
+    }
+
+    // 1. Density-normalized global repulsion + local separation barrier (zero explosions, natural cluster silhouettes)
+    for (let i = 0; i < n; i += 1) {
+      const a = items[i];
+      for (let j = i + 1; j < n; j += 1) {
+        const b = items[j];
+        let vx = b.x - a.x;
+        let vy = b.y - a.y;
+        let dist = Math.hypot(vx, vy);
+        if (dist < 0.5) {
+          const ang = hashStringUnit(`${a.node.id}:${b.node.id}`) * Math.PI * 2;
+          vx = Math.cos(ang) * 0.5;
+          vy = Math.sin(ang) * 0.5;
+          dist = 0.5;
+        }
+        const ux = vx / dist;
+        const uy = vy / dist;
+
+        const coreBoost =
+          a.node.isTracked && b.node.isTracked
+            ? 2.2
+            : a.isCore && b.isCore
+              ? 1.45
+              : a.isCore || b.isCore
+                ? 1.15
+                : 1.0;
+        let force = (kSq * repScale * coreBoost) / Math.max(dist, 16);
+
+        const desiredMin =
+          a.radius +
+          b.radius +
+          baseMinGap +
+          (a.node.isTracked && b.node.isTracked ? 44 : a.isCore && b.isCore ? 22 : a.isCore || b.isCore ? 10 : 0);
+        const softRange = desiredMin * 1.42;
+        if (dist < softRange) {
+          const t = (softRange - dist) / softRange;
+          force += t * t * k * 1.45;
+        }
+
+        force = Math.min(force, k * 2.6);
+        const fx = ux * force;
+        const fy = uy * force;
+        a.dx -= fx;
+        a.dy -= fy;
+        b.dx += fx;
+        b.dy += fy;
+      }
+    }
+
+    // 2. Degree-normalized spring attraction along edges (keeps co-authors clustered around their tracked scholar)
+    for (let i = 0; i < localEdges.length; i += 1) {
+      const e = localEdges[i];
+      const a = items[e.u];
+      const b = items[e.v];
+      const vx = b.x - a.x;
+      const vy = b.y - a.y;
+      const dist = Math.hypot(vx, vy);
+      if (dist < 0.5) continue;
+
+      const bothTracked = a.node.isTracked && b.node.isTracked;
+      const bothExternal = !a.isCore && !b.isCore;
+      const weightFactor = Math.min(1, Math.log2(e.weight + 1) / 3);
+
+      const idealLen = bothTracked
+        ? k * 2.05
+        : bothExternal
+          ? k * 0.82
+          : a.isCore && b.isCore
+            ? k * 1.32
+            : k * (0.98 - 0.14 * weightFactor);
+
+      // Soften clique edges between externals & normalize by degree so hubs stay centered inside airy clusters
+      const degNorm = 1 / Math.sqrt(Math.max(1, Math.min(deg[e.u], deg[e.v])));
+      const stiffness = (bothExternal ? 0.14 : bothTracked ? 0.42 : a.isCore && b.isCore ? 0.58 : 0.82) * degNorm;
+      const springForce = (dist - idealLen) * stiffness * 0.62;
+
+      const fx = (vx / dist) * springForce;
+      const fy = (vy / dist) * springForce;
+      a.dx += fx;
+      a.dy += fy;
+      b.dx -= fx;
+      b.dy -= fy;
+    }
+
+    // 3. Gentle aspect-aware centering gravity + soft elastic outer boundary (no hard oval wall!)
+    const gravX = 0.042;
+    const gravY = 0.042 * aspectRatio;
+    for (let i = 0; i < n; i += 1) {
+      const it = items[i];
+      if (it.pinned) continue;
+      // Slightly stronger centering for core/tracked hubs so they sit inside their clusters rather than on the rim
+      const coreGrav = it.node.isTracked ? 1.35 : 1.0;
+      it.dx -= it.x * gravX * coreGrav;
+      it.dy -= it.y * gravY * coreGrav;
+
+      const norm = Math.hypot(it.x / rxMax, it.y / ryMax);
+      if (norm > 0.96) {
+        const excess = norm - 0.96;
+        it.dx -= (it.x / norm) * excess * k * 0.55;
+        it.dy -= (it.y / norm) * excess * k * 0.55;
+      }
+    }
+
+    // 4. Integrate with temperature cap and wide emergency outlier guard
+    for (let i = 0; i < n; i += 1) {
+      const it = items[i];
+      if (it.pinned) continue;
+      const disp = Math.hypot(it.dx, it.dy);
+      if (disp > 1e-6) {
+        const clamped = Math.min(disp, temp);
+        it.x += (it.dx / disp) * clamped;
+        it.y += (it.dy / disp) * clamped;
+      }
+      const norm = Math.hypot(it.x / rxMax, it.y / ryMax);
+      if (norm > 1.24) {
+        const pull = 1.24 / norm;
+        it.x *= pull;
+        it.y *= pull;
+      }
+    }
+  }
+
+  // Post-pass deterministic circle-collision relaxation
+  resolvePairwiseCollisions(items, baseMinGap, rxMax * 1.08, ryMax * 1.08, 65, 1);
+}
+
+function layoutCircularGraph(
+  items: InternalLayoutNode[],
+  adj: Array<Array<{ to: number; weight: number }>>,
+  egoIdx: number | null,
+  virtW: number,
+  virtH: number,
+  baseMinGap: number,
+): void {
+  const n = items.length;
+  if (n === 0) return;
+  if (n === 1) {
+    items[0].x = 0;
+    items[0].y = 0;
+    return;
+  }
+
+  // Build angular ordering helper that places connected nodes close together
+  const rxOuter = virtW * 0.47;
+  const ryOuter = virtH * 0.46;
+
+  if (n <= 26) {
+    // Single spacious ring (circle/gentle ellipse) ordered by BFS from hubs to minimize chord crossings
+    const remaining = new Set<number>(items.map((_, i) => i));
+    const ordered: number[] = [];
+    while (remaining.size > 0) {
+      let seed = -1;
+      let bestScore = -1;
+      for (const idx of remaining) {
+        const node = items[idx].node;
+        const sc =
+          (node.isEgoCenter ? 100000 : 0) +
+          (node.isTracked ? 10000 : 0) +
+          (node.isBridgeCollaborator ? 1000 : 0) +
+          node.weightedDegree;
+        if (sc > bestScore) {
+          bestScore = sc;
+          seed = idx;
+        }
+      }
+      if (seed < 0) break;
+      const queue = [seed];
+      remaining.delete(seed);
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        ordered.push(cur);
+        const nbs = adj[cur]
+          .filter((nb) => remaining.has(nb.to))
+          .sort((a, b) => b.weight - a.weight || a.to - b.to);
+        for (const nb of nbs) {
+          if (remaining.has(nb.to)) {
+            remaining.delete(nb.to);
+            queue.push(nb.to);
+          }
+        }
+      }
+    }
+
+    const r = Math.min(rxOuter, ryOuter);
+    const rx = Math.max(r, rxOuter * 0.88);
+    const ry = r;
+    ordered.forEach((nodeIdx, posIdx) => {
+      const angle = (posIdx / ordered.length) * Math.PI * 2 - Math.PI / 2;
+      items[nodeIdx].x = Math.cos(angle) * rx;
+      items[nodeIdx].y = Math.sin(angle) * ry;
+    });
+    resolvePairwiseCollisions(items, baseMinGap, rxOuter * 1.03, ryOuter * 1.03, 35, 1);
+    return;
+  }
+
+  // Concentric multi-ring circular layout for denser graphs (n > 26) so every node stays well-separated!
+  const placedAngles = new Map<number, number>();
+
+  if (egoIdx !== null) {
+    // Ego center at (0, 0), inner ring = strongest co-authors, outer ring(s) = remaining co-authors
+    items[egoIdx].x = 0;
+    items[egoIdx].y = 0;
+    items[egoIdx].pinned = true;
+
+    const others = items
+      .map((_, i) => i)
+      .filter((i) => i !== egoIdx)
+      .sort(
+        (a, b) =>
+          items[b].node.weightedDegree - items[a].node.weightedDegree ||
+          items[b].node.paperCount - items[a].node.paperCount ||
+          items[a].node.name.localeCompare(items[b].node.name),
+      );
+
+    const innerCount = Math.min(18, Math.max(10, Math.round(others.length * 0.34)));
+    const innerRing = others.slice(0, innerCount);
+    const outerRing = others.slice(innerCount);
+
+    innerRing.forEach((idx, i) => {
+      const ang = (i / innerRing.length) * Math.PI * 2 - Math.PI / 2;
+      placedAngles.set(idx, ang);
+      items[idx].x = Math.cos(ang) * rxOuter * 0.5;
+      items[idx].y = Math.sin(ang) * ryOuter * 0.5;
+    });
+
+    placeOuterRingByNeighborAngles(items, adj, outerRing, placedAngles, rxOuter, ryOuter);
+    resolvePairwiseCollisions(items, baseMinGap, rxOuter * 1.03, ryOuter * 1.03, 45, 1);
+    return;
+  }
+
+  // Global dense network: 2 rings (27..76 nodes) or 3 rings (>76 nodes)
+  const coreCandidates = items
+    .map((_, i) => i)
+    .filter((i) => items[i].node.isTracked || items[i].node.isBridgeCollaborator);
+  const extCandidates = items
+    .map((_, i) => i)
+    .filter((i) => !items[i].node.isTracked && !items[i].node.isBridgeCollaborator);
+
+  const maxInnerRing = n <= 76 ? Math.min(22, Math.floor(n * 0.35)) : Math.min(20, Math.floor(n * 0.22));
+  const innerRing = coreCandidates.slice(0, maxInnerRing);
+  const overflowCore = coreCandidates.slice(maxInnerRing);
+  const outerPool = [...overflowCore, ...extCandidates];
+
+  // Place tracked scholars evenly around the inner ring, and interleave bridge collaborators in between
+  const innerTracked = innerRing.filter((i) => items[i].node.isTracked);
+  const innerBridges = innerRing.filter((i) => !items[i].node.isTracked);
+  const useThreeRings = n > 76 && outerPool.length > 44;
+  const innerFrac = useThreeRings ? 0.36 : 0.5;
+
+  if (innerTracked.length > 0 && innerBridges.length > 0) {
+    // Assign each tracked scholar an evenly spaced primary sector angle, then place bridges inside
+    // the exact angular arcs between the tracked scholars they connect so tracked hubs stay balanced.
+    const tCount = innerTracked.length;
+    const trackedAngleMap = new Map<string, number>();
+    const sectorBuckets: number[][] = Array.from({ length: tCount }, () => []);
+
+    innerTracked.forEach((idx, pos) => {
+      const ang = (pos / tCount) * Math.PI * 2 - Math.PI / 2;
+      const sid = items[idx].node.scholarId ?? items[idx].node.id;
+      trackedAngleMap.set(sid, ang);
+      placedAngles.set(idx, ang);
+      items[idx].x = Math.cos(ang) * rxOuter * innerFrac;
+      items[idx].y = Math.sin(ang) * ryOuter * innerFrac;
+    });
+
+    for (const bIdx of innerBridges) {
+      let sx = 0;
+      let sy = 0;
+      for (const sid of items[bIdx].node.connectedTrackedScholarIds) {
+        const ang = trackedAngleMap.get(sid);
+        if (ang !== undefined) {
+          sx += Math.cos(ang);
+          sy += Math.sin(ang);
+        }
+      }
+      const rawAngle =
+        Math.hypot(sx, sy) > 1e-4
+          ? Math.atan2(sy, sx)
+          : hashStringUnit(items[bIdx].node.id) * Math.PI * 2 - Math.PI;
+      const normAngle = (((rawAngle + Math.PI / 2) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const sector = Math.min(tCount - 1, Math.floor((normAngle / (Math.PI * 2)) * tCount));
+      sectorBuckets[sector].push(bIdx);
+    }
+
+    // Spread bridges evenly inside their assigned sector arc between tracked[s] and tracked[(s+1)%tCount]
+    const sectorSpan = (Math.PI * 2) / tCount;
+    for (let s = 0; s < tCount; s += 1) {
+      const bucket = sectorBuckets[s];
+      if (bucket.length === 0) continue;
+      const startAng = s * sectorSpan - Math.PI / 2;
+      bucket.forEach((bIdx, kPos) => {
+        const frac = (kPos + 1) / (bucket.length + 1);
+        const ang = startAng + frac * sectorSpan;
+        // Stagger slightly inward/outward if a sector holds many bridges so arc spacing stays generous
+        const radialOffset = bucket.length >= 4 ? (kPos % 2 === 0 ? 0.94 : 1.08) : 1.0;
+        placedAngles.set(bIdx, ang);
+        items[bIdx].x = Math.cos(ang) * rxOuter * innerFrac * radialOffset;
+        items[bIdx].y = Math.sin(ang) * ryOuter * innerFrac * radialOffset;
+      });
+    }
+  } else {
+    innerRing.forEach((idx, pos) => {
+      const ang = (pos / Math.max(1, innerRing.length)) * Math.PI * 2 - Math.PI / 2;
+      placedAngles.set(idx, ang);
+      items[idx].x = Math.cos(ang) * rxOuter * innerFrac;
+      items[idx].y = Math.sin(ang) * ryOuter * innerFrac;
+    });
+  }
+
+  if (useThreeRings) {
+    const midCount = Math.round(outerPool.length * 0.42);
+    const midRing = outerPool.slice(0, midCount);
+    const farRing = outerPool.slice(midCount);
+    placeOuterRingByNeighborAngles(
+      items,
+      adj,
+      midRing,
+      placedAngles,
+      rxOuter * 0.69,
+      ryOuter * 0.69,
+    );
+    placeOuterRingByNeighborAngles(items, adj, farRing, placedAngles, rxOuter, ryOuter);
+  } else {
+    placeOuterRingByNeighborAngles(items, adj, outerPool, placedAngles, rxOuter, ryOuter);
+  }
+
+  resolvePairwiseCollisions(items, baseMinGap, rxOuter * 1.04, ryOuter * 1.04, 45, 1);
+}
+
+function placeOuterRingByNeighborAngles(
+  items: InternalLayoutNode[],
+  adj: Array<Array<{ to: number; weight: number }>>,
+  ringIndices: number[],
+  placedAngles: Map<number, number>,
+  rx: number,
+  ry: number,
+): void {
+  if (ringIndices.length === 0) return;
+
+  const scored = ringIndices.map((idx) => {
+    let sx = 0;
+    let sy = 0;
+    let totalW = 0;
+    for (const nb of adj[idx]) {
+      const ang = placedAngles.get(nb.to);
+      if (ang !== undefined) {
+        const w = nb.weight * (items[nb.to].node.isTracked ? 2.5 : 1);
+        sx += Math.cos(ang) * w;
+        sy += Math.sin(ang) * w;
+        totalW += w;
+      }
+    }
+    const desiredAngle =
+      totalW > 0 && Math.hypot(sx, sy) > 1e-4
+        ? Math.atan2(sy, sx)
+        : hashStringUnit(items[idx].node.id) * Math.PI * 2 - Math.PI;
+    return { idx, desiredAngle };
+  });
+
+  scored.sort((a, b) => a.desiredAngle - b.desiredAngle || a.idx - b.idx);
+
+  // Align ring start angle to minimize total angular displacement
+  let sinDiff = 0;
+  let cosDiff = 0;
+  scored.forEach((ent, i) => {
+    const slotAngle = (i / scored.length) * Math.PI * 2;
+    const diff = ent.desiredAngle - slotAngle;
+    sinDiff += Math.sin(diff);
+    cosDiff += Math.cos(diff);
+  });
+  const baseOffset = Math.atan2(sinDiff, cosDiff);
+
+  scored.forEach((ent, i) => {
+    const ang = baseOffset + (i / scored.length) * Math.PI * 2;
+    placedAngles.set(ent.idx, ang);
+    items[ent.idx].x = Math.cos(ang) * rx;
+    items[ent.idx].y = Math.sin(ang) * ry;
+  });
+}
+
+function computeLayoutBounds(items: InternalLayoutNode[]): ScholarNetworkLayoutBounds {
+  if (items.length === 0) {
+    return { minX: 0, maxX: 0, minY: 0, maxY: 0, width: 0, height: 0, centerX: 0, centerY: 0 };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const it of items) {
+    if (it.x < minX) minX = it.x;
+    if (it.x > maxX) maxX = it.x;
+    if (it.y < minY) minY = it.y;
+    if (it.y > maxY) maxY = it.y;
+  }
+  const width = maxX - minX;
+  const height = maxY - minY;
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    width,
+    height,
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2,
+  };
+}
+
+function measureScreenSpaceSeparation(
+  items: InternalLayoutNode[],
+  bounds: ScholarNetworkLayoutBounds,
+  refW: number,
+  refH: number,
+  zoom: number,
+): { scale: number; minEdgeGap: number; overlapPairs: number } {
+  const n = items.length;
+  if (n <= 1) {
+    return { scale: 1, minEdgeGap: Infinity, overlapPairs: 0 };
+  }
+  const bw = Math.max(bounds.width, 2);
+  const bh = Math.max(bounds.height, 2);
+  const scale = Math.min(refW / bw, refH / bh) * zoom;
+
+  let minEdgeGap = Infinity;
+  let overlapPairs = 0;
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) {
+      const distPx = Math.hypot(items[i].x - items[j].x, items[i].y - items[j].y) * scale;
+      const gapPx = distPx - (items[i].radius + items[j].radius);
+      if (gapPx < minEdgeGap) minEdgeGap = gapPx;
+      if (gapPx < 0) overlapPairs += 1;
+    }
+  }
+  return { scale, minEdgeGap, overlapPairs };
+}
+
+/**
+ * Computes a deterministic, collision-free, generously spaced 2D layout for both
+ * organic ("force") and concentric ("circular") modes.
+ * Rendered with ECharts `layout: "none"` + `draggable: true` so interactions never
+ * trigger jittery continuous physics restarts, explosions, or snap-back.
+ */
+export function computeScholarNetworkLayout(
+  graph: ScholarNetworkGraph,
+  options: ScholarNetworkLayoutOptions = {},
+): ScholarNetworkLayoutResult {
+  const layout: ScholarNetworkLayout = options.layout ?? "force";
+  const refW = Math.max(320, options.viewportWidth ?? 680);
+  const refH = Math.max(240, options.viewportHeight ?? 480);
+  const n = graph.nodes.length;
+
+  if (n === 0) {
+    return {
+      layout,
+      positions: {},
+      bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, width: 0, height: 0, centerX: 0, centerY: 0 },
+      recommendedZoom: 1,
+      minEdgeGap: 0,
+      overlapPairs: 0,
+    };
+  }
+
+  // Keep <= 75 nodes fully visible inside initial viewport; expand smoothly for 80–150 node caps
+  const recommendedZoom =
+    n <= 75 ? 1.0 : Math.min(1.55, Math.round(Math.sqrt(n / 70) * 100) / 100);
+  const virtW = refW * recommendedZoom;
+  const virtH = refH * recommendedZoom;
+
+  const baseMinGap = n <= 18 ? 48 : n <= 36 ? 32 : n <= 65 ? 22 : 17;
+
+  const topLabelBudget = n <= 45 ? 14 : n <= 90 ? 9 : 6;
+  const topExternalLabelIds = new Set(
+    graph.nodes
+      .filter((node) => !node.isTracked && !node.isBridgeCollaborator)
+      .sort((a, b) => b.weightedDegree - a.weightedDegree || b.paperCount - a.paperCount)
+      .slice(0, topLabelBudget)
+      .map((node) => node.id),
+  );
+
+  const idToIndex = new Map<string, number>();
+  const items: InternalLayoutNode[] = graph.nodes.map((node, idx) => {
+    idToIndex.set(node.id, idx);
+    const symbolSize = computeNetworkNodeSize(node, n);
+    const isCore = node.isEgoCenter || node.isTracked || node.isBridgeCollaborator;
+    const isLabeled = isCore || topExternalLabelIds.has(node.id);
+    return {
+      idx,
+      node,
+      x: 0,
+      y: 0,
+      dx: 0,
+      dy: 0,
+      symbolSize,
+      radius: symbolSize / 2,
+      isCore,
+      isLabeled,
+      pinned: false,
+    };
+  });
+
+  const adj: Array<Array<{ to: number; weight: number }>> = Array.from({ length: n }, () => []);
+  const indexedEdges: Array<{ u: number; v: number; weight: number }> = [];
+  for (const e of graph.edges) {
+    const u = idToIndex.get(e.source);
+    const v = idToIndex.get(e.target);
+    if (u === undefined || v === undefined || u === v) continue;
+    indexedEdges.push({ u, v, weight: e.weight });
+    adj[u].push({ to: v, weight: e.weight });
+    adj[v].push({ to: u, weight: e.weight });
+  }
+
+  const egoIdx = graph.egoNodeId ? (idToIndex.get(graph.egoNodeId) ?? null) : null;
+
+  if (layout === "circular") {
+    layoutCircularGraph(items, adj, egoIdx, virtW, virtH, baseMinGap);
+  } else {
+    const components = findConnectedComponents(n, adj);
+    if (components.length <= 1) {
+      const globalToLocal = new Map<number, number>();
+      items.forEach((_, i) => globalToLocal.set(i, i));
+      layoutOrganicComponent(items, indexedEdges, globalToLocal, egoIdx, virtW, virtH, baseMinGap);
+    } else {
+      // Lay out each disconnected component independently and pack them cleanly side-by-side
+      const compBoxes: Array<{
+        compItems: InternalLayoutNode[];
+        bounds: ScholarNetworkLayoutBounds;
+      }> = [];
+
+      for (const comp of components) {
+        const share = Math.sqrt(comp.length / n);
+        const cW = Math.max(180, virtW * Math.max(0.32, share * 0.96));
+        const cH = Math.max(160, virtH * Math.max(0.36, share * 0.96));
+        const compItems: InternalLayoutNode[] = comp.map((gIdx, lIdx) => ({
+          ...items[gIdx],
+          idx: lIdx,
+        }));
+        const globalToLocal = new Map<number, number>();
+        comp.forEach((gIdx, lIdx) => globalToLocal.set(gIdx, lIdx));
+        const compEgoLocal = egoIdx !== null ? (globalToLocal.get(egoIdx) ?? null) : null;
+
+        layoutOrganicComponent(
+          compItems,
+          indexedEdges,
+          globalToLocal,
+          compEgoLocal,
+          cW,
+          cH,
+          baseMinGap,
+        );
+
+        const cBounds = computeLayoutBounds(compItems);
+        // Center component around (0, 0)
+        for (const it of compItems) {
+          it.x -= cBounds.centerX;
+          it.y -= cBounds.centerY;
+        }
+        compBoxes.push({
+          compItems,
+          bounds: computeLayoutBounds(compItems),
+        });
+      }
+
+      // Pack component boxes cleanly in rows matching landscape aspect ratio
+      const pad = Math.max(68, baseMinGap * 2.2);
+      const maxRowWidth = Math.max(
+        virtW * 1.05,
+        compBoxes[0].bounds.width + pad * 2,
+      );
+      let cursorX = 0;
+      let cursorY = 0;
+      let rowHeight = 0;
+
+      for (let c = 0; c < compBoxes.length; c += 1) {
+        const box = compBoxes[c];
+        const bw = Math.max(80, box.bounds.width + 44);
+        const bh = Math.max(80, box.bounds.height + 44);
+        if (cursorX > 0 && cursorX + bw > maxRowWidth) {
+          cursorX = 0;
+          cursorY += rowHeight + pad;
+          rowHeight = 0;
+        }
+        const offsetX = cursorX + bw / 2;
+        const offsetY = cursorY + bh / 2;
+        for (let i = 0; i < components[c].length; i += 1) {
+          const gIdx = components[c][i];
+          items[gIdx].x = box.compItems[i].x + offsetX;
+          items[gIdx].y = box.compItems[i].y + offsetY;
+        }
+        cursorX += bw + pad;
+        if (bh > rowHeight) rowHeight = bh;
+      }
+
+      // Final gentle global separation pass across all components
+      const packedBounds = computeLayoutBounds(items);
+      for (const it of items) {
+        it.x -= packedBounds.centerX;
+        it.y -= packedBounds.centerY;
+      }
+      resolvePairwiseCollisions(
+        items,
+        baseMinGap,
+        Math.max(virtW * 0.56, packedBounds.width * 0.55),
+        Math.max(virtH * 0.56, packedBounds.height * 0.55),
+        30,
+        1,
+      );
+    }
+  }
+
+  // Center coordinates cleanly around (0, 0)
+  let bounds = computeLayoutBounds(items);
+  for (const it of items) {
+    it.x -= bounds.centerX;
+    it.y -= bounds.centerY;
+  }
+  bounds = computeLayoutBounds(items);
+
+  // Verify screen-space separation and run one safety compensation pass if ECharts View scale < 0.95
+  let sep = measureScreenSpaceSeparation(items, bounds, refW, refH, recommendedZoom);
+  const minSafeGap = n <= 40 ? 18 : n <= 75 ? 14 : 10;
+  if (n > 1 && (sep.overlapPairs > 0 || sep.minEdgeGap < minSafeGap)) {
+    resolvePairwiseCollisions(
+      items,
+      Math.max(minSafeGap + 4, baseMinGap * 0.85),
+      Math.max(virtW * 0.5, bounds.width * 0.51),
+      Math.max(virtH * 0.5, bounds.height * 0.51),
+      50,
+      sep.scale,
+    );
+    bounds = computeLayoutBounds(items);
+    for (const it of items) {
+      it.x -= bounds.centerX;
+      it.y -= bounds.centerY;
+    }
+    bounds = computeLayoutBounds(items);
+    sep = measureScreenSpaceSeparation(items, bounds, refW, refH, recommendedZoom);
+  }
+
+  const positions: Record<string, ScholarNetworkLayoutNodePosition> = {};
+  for (const it of items) {
+    positions[it.node.id] = {
+      id: it.node.id,
+      x: Math.round(it.x * 100) / 100,
+      y: Math.round(it.y * 100) / 100,
+      symbolSize: it.symbolSize,
+      radius: it.radius,
+    };
+  }
+
+  return {
+    layout,
+    positions,
+    bounds,
+    recommendedZoom,
+    minEdgeGap: Number.isFinite(sep.minEdgeGap) ? Math.round(sep.minEdgeGap * 10) / 10 : 0,
+    overlapPairs: sep.overlapPairs,
+  };
+}
