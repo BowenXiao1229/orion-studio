@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/badge/release-v1.7.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
-[![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
 
@@ -20,7 +20,7 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.7.1`）**：Orion Studio 以单一统一开源版本发布，完整集成 **零乱闪拖拽与防重叠多密度排布的学者交互式学术关系网**、**支持系统代理、断点续传与草稿门控发布的可靠应用内更新**、实验记账 **未保存新建账目草稿提示与暂存恢复**、高清锐利 Zotero PDF 伴读（支持 **Alt + 鼠标滚轮与 macOS 触控板双指缩放**）、三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.7.1`）**：Orion Studio 以单一统一源码公开版本发布，完整集成 **零乱闪拖拽与防重叠多密度排布的学者交互式学术关系网**、**支持系统代理、断点续传与草稿门控发布的可靠应用内更新**、实验记账 **未保存新建账目草稿提示与暂存恢复**、高清锐利 Zotero PDF 伴读（支持 **Alt + 鼠标滚轮与 macOS 触控板双指缩放**）、三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
 ### `v1.7.1` 更新亮点
 
@@ -98,12 +98,12 @@
 ### Windows（`x64`）
 
 - 安装包：`Orion.Studio_1.7.1_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
-- **Windows SmartScreen 提示**：开源版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
+- **Windows SmartScreen 提示**：当前发行版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
 - 安装镜像：`Orion.Studio_1.7.1_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
-- **macOS 门禁（Gatekeeper）说明**：开源版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
+- **macOS 门禁（Gatekeeper）说明**：当前发行版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
   ```
@@ -185,8 +185,8 @@ ORION_DATA_DIR="$HOME/orion-dev-data" npm run tauri:dev
 
 ---
 
-## 数据致谢与开源许可
+## 数据致谢与使用许可
 
 离线期刊分区与影响因子索引整理自公开的 MIT 协议中科院期刊分区表（2025）与 Clarivate JCR（2024）数据集、美国国家医学图书馆公有领域 `J_Medline.txt` 期刊缩写表，以及 OpenAlex、PubMed、Europe PMC、CrossRef、arXiv、bioRxiv、medRxiv 与 Semantic Scholar 公开接口。
 
-本项目基于 [MIT License](./LICENSE) 开源。
+本项目基于 [MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE)（源码可用许可）发布。

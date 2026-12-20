@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/badge/release-v1.7.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
-[![License](https://img.shields.io/badge/license-MIT-2ea043.svg)](./LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -20,7 +20,7 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.7.1`)**: Orion Studio ships as a single unified open-source edition bringing together every capability — interactive **Academic Collaboration Network** with **zero-flicker node dragging & collision-free multi-density spacing**, **Reliable OS-Proxy & Resumable In-App Updater** with draft-gated releases, **Unsaved New Expense Draft Prompt & Stash Recovery** in Lab Accounting, crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.7.1`)**: Orion Studio ships as a single unified source-available edition bringing together every capability — interactive **Academic Collaboration Network** with **zero-flicker node dragging & collision-free multi-density spacing**, **Reliable OS-Proxy & Resumable In-App Updater** with draft-gated releases, **Unsaved New Expense Draft Prompt & Stash Recovery** in Lab Accounting, crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, and native Windows + macOS Apple Silicon builds.
 
 ### What's New in `v1.7.1`
 
@@ -98,12 +98,12 @@ Download the latest installers from [GitHub Releases (v1.7.1)](https://github.co
 ### Windows (`x64`)
 
 - Installer: `Orion.Studio_1.7.1_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
-- **Windows SmartScreen note**: Because this open-source release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
+- **Windows SmartScreen note**: Because this release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
 - Disk Image: `Orion.Studio_1.7.1_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
-- **macOS Gatekeeper note (unsigned open-source build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
+- **macOS Gatekeeper note (unsigned build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
   ```
@@ -189,4 +189,4 @@ ORION_DATA_DIR="$HOME/orion-dev-data" npm run tauri:dev
 
 The offline journal metrics index is compiled from public MIT-licensed Chinese Academy of Sciences (CAS 2025) journal division and Clarivate JCR (2024) datasets, the U.S. National Library of Medicine public-domain `J_Medline.txt` title abbreviation table, and public APIs from OpenAlex, PubMed, Europe PMC, CrossRef, arXiv, bioRxiv, medRxiv, and Semantic Scholar.
 
-Licensed under the [MIT License](./LICENSE).
+Licensed under the [MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE) (source-available).

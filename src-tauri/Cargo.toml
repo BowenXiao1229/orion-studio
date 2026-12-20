@@ -4,6 +4,7 @@ version = "1.7.1"
 description = "Orion Studio — Cross-Platform Desktop Research Workbench"
 authors = ["Orion Studio"]
 edition = "2021"
+license-file = "../LICENSE"
 
 [lib]
 name = "orion_studio_lib"
