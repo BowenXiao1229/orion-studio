@@ -52,11 +52,12 @@ import {
 } from "../lib/omicworkApi";
 import { isTauriRuntime, pickDirectory, saveFile } from "../lib/tauri";
 import { useI18n } from "../components/I18nContext";
+import { useTheme } from "../components/ThemeContext";
 import { useToast } from "../components/ToastContext";
 import { ConfirmDialog, cn, getErrorMessage } from "../components/SharedUi";
 import { ActivePill, DocumentStage, PulseDot } from "../components/Motion";
 import { OmicWorkLogo } from "../components/omicwork/OmicWorkLogo";
-import { OverviewTab } from "../components/omicwork/OverviewTab";
+import { OMIC_PALETTE, OverviewTab } from "../components/omicwork/OverviewTab";
 import { DataTab } from "../components/omicwork/DataTab";
 import { CodeTab } from "../components/omicwork/CodeTab";
 import { ResultsTab } from "../components/omicwork/ResultsTab";
@@ -113,6 +114,8 @@ export function OmicWorkPage({
   onResultsOutlineChange,
 }: OmicWorkPageProps) {
   const { tr, fmtRelative } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const pal = OMIC_PALETTE[resolvedTheme];
   const toast = useToast();
 
   const [session, setSession] = useState<OmicWorkSessionDetail | null>(null);
@@ -718,7 +721,7 @@ export function OmicWorkPage({
                   <PulseDot
                     size={7}
                     active={mcpRunning}
-                    color={mcpRunning ? "var(--emerald)" : "var(--amber)"}
+                    color={mcpRunning ? pal.sage.dot : pal.amber.dot}
                   />
                   <span style={{ color: "var(--text-primary)" }}>
                     {mcpRunning
@@ -847,15 +850,22 @@ export function OmicWorkPage({
     label: string;
     count: number;
     icon: React.ComponentType<{ className?: string }>;
-    hasAttention?: boolean;
+    dotColor?: string;
   }> = [
     {
       id: "overview",
       label: tr("概览与决策", "Overview"),
       count: session.counts.totalDecisions,
       icon: LayoutDashboard,
-      hasAttention:
-        session.counts.needsChangesDecisions > 0 || session.counts.pendingDecisions > 0,
+      dotColor:
+        session.counts.needsChangesDecisions > 0
+          ? pal.rose.dot
+          : session.counts.pendingDecisions > 0
+            ? pal.amber.dot
+            : session.counts.totalDecisions > 0 &&
+                session.counts.decidedDecisions === session.counts.totalDecisions
+              ? pal.sage.dot
+              : undefined,
     },
     {
       id: "data",
@@ -874,7 +884,12 @@ export function OmicWorkPage({
       label: tr("结果与图表", "Results & figures"),
       count: session.counts.totalResults,
       icon: BarChart3,
-      hasAttention: session.counts.staleResults > 0,
+      dotColor:
+        session.counts.staleResults > 0
+          ? pal.amber.dot
+          : session.counts.validResults > 0
+            ? pal.sage.dot
+            : undefined,
     },
     {
       id: "notes",
@@ -889,6 +904,9 @@ export function OmicWorkPage({
       icon: Folder,
     },
   ];
+
+  const feedbackAccentDot =
+    session.needsChangesDecisionIds.length > 0 ? pal.rose.dot : pal.amber.dot;
 
   const displaySessionTitle = session.title.trim() || session.goal.title.trim() || session.id;
 
@@ -1080,15 +1098,18 @@ export function OmicWorkPage({
                 className="mt-2.5 overflow-hidden rounded-lg border border-l-2"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
-                  borderColor: "var(--border-subtle)",
-                  borderLeftColor: "var(--amber)",
+                  borderTopColor: "var(--border-subtle)",
+                  borderRightColor: "var(--border-subtle)",
+                  borderBottomColor: "var(--border-subtle)",
+                  borderLeftColor: feedbackAccentDot,
                 }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                   <div className="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: "var(--amber)" }}
+                      style={{ backgroundColor: feedbackAccentDot }}
+                      aria-hidden="true"
                     />
                     <span
                       className="truncate font-medium"
@@ -1174,6 +1195,11 @@ export function OmicWorkPage({
                   >
                     {unconsumedFeedback.map((item, idx) => {
                       const isDeleting = deletingFeedbackIds.has(item.id);
+                      const targetChipTone = /^[Rr]\d/.test(item.targetId)
+                        ? pal.milestone
+                        : /^[Dd]\d/.test(item.targetId)
+                          ? pal.decision
+                          : null;
                       return (
                         <div
                           key={item.id}
@@ -1186,12 +1212,20 @@ export function OmicWorkPage({
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] leading-none"
-                                style={{
-                                  borderColor: "var(--border-subtle)",
-                                  backgroundColor: "var(--bg-elevated)",
-                                  color: "var(--text-secondary)",
-                                }}
+                                className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-none tabular-nums"
+                                style={
+                                  targetChipTone
+                                    ? {
+                                        borderColor: targetChipTone.border,
+                                        backgroundColor: targetChipTone.bg,
+                                        color: targetChipTone.fg,
+                                      }
+                                    : {
+                                        borderColor: "var(--border-subtle)",
+                                        backgroundColor: "var(--bg-elevated)",
+                                        color: "var(--text-secondary)",
+                                      }
+                                }
                               >
                                 {item.targetId}
                               </span>
@@ -1282,10 +1316,11 @@ export function OmicWorkPage({
                     >
                       {tab.count}
                     </span>
-                    {tab.hasAttention && (
+                    {tab.dotColor && (
                       <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: "var(--amber)" }}
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: tab.dotColor }}
+                        aria-hidden="true"
                       />
                     )}
                     {isActive && (

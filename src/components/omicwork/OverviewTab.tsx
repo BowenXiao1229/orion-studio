@@ -20,6 +20,7 @@ import type {
   ResultItem,
 } from "../../types/omicwork";
 import { useI18n } from "../I18nContext";
+import { useTheme } from "../ThemeContext";
 import { EmptyState, cn } from "../SharedUi";
 import { AnimatedProgressBar, MotionCollapse } from "../Motion";
 
@@ -54,9 +55,117 @@ export interface OverviewTabProps {
   onJumpToResults: () => void;
 }
 
-// Single restrained slate-blue anchor for the entire view (adapts to light/dark/contrast).
-const MUTED_ACCENT = "color-mix(in srgb, var(--accent) 72%, var(--text-secondary))";
-const MUTED_ACCENT_RULE = "color-mix(in srgb, var(--accent) 42%, var(--border-strong))";
+// Shared Swarm-inspired restrained semantic palette (WCAG AA on dark #161616 & light #ffffff).
+export const OMIC_PALETTE = {
+  dark: {
+    // Done / 已拍板 / 有效 / + Pros / Selected option / Completed bar / Healthy dot
+    sage: {
+      fg: "#72c479",
+      dot: "#65b86c",
+      bar: "#65b86c",
+      bg: "rgba(101, 184, 108, 0.14)",
+      bgSubtle: "rgba(101, 184, 108, 0.06)",
+      border: "rgba(114, 196, 121, 0.28)",
+    },
+    // Pending / 待拍板 / 待重算 Stale / 拟建议 Suggested / In-progress bar
+    amber: {
+      fg: "#e09f5a",
+      dot: "#d6924a",
+      bar: "#d6924a",
+      bg: "rgba(214, 146, 74, 0.14)",
+      bgSubtle: "rgba(214, 146, 74, 0.06)",
+      border: "rgba(224, 159, 90, 0.28)",
+    },
+    // Revision / 需修改 / 需修订 / − Cons
+    rose: {
+      fg: "#e07a78",
+      dot: "#d46866",
+      bar: "#d46866",
+      bg: "rgba(212, 104, 102, 0.14)",
+      bgSubtle: "rgba(212, 104, 102, 0.06)",
+      border: "rgba(224, 122, 120, 0.28)",
+    },
+    // Milestone IDs (R01, R02), 01–04 narrative numerals, active scan scope (Nordic slate-teal)
+    milestone: {
+      fg: "#76b3c8",
+      bg: "rgba(118, 179, 200, 0.12)",
+      bgSubtle: "rgba(118, 179, 200, 0.09)",
+      border: "rgba(118, 179, 200, 0.25)",
+    },
+    // Decision IDs (D01, D02), AI Recommended pill & rule (Muted slate-indigo)
+    decision: {
+      fg: "#89a7d6",
+      bg: "rgba(137, 167, 214, 0.11)",
+      border: "rgba(137, 167, 214, 0.24)",
+      rule: "rgba(137, 167, 214, 0.36)",
+    },
+    // Secondary milestone states: 草稿 (draft) & 已归档/已替代 (archived/superseded)
+    draft: {
+      fg: "#9aa8bc",
+      dot: "#8797ad",
+      bg: "rgba(154, 168, 188, 0.10)",
+      border: "rgba(154, 168, 188, 0.24)",
+    },
+    neutral: {
+      fg: "#8c929c",
+      dot: "#737984",
+      bg: "rgba(140, 146, 156, 0.10)",
+      border: "rgba(140, 146, 156, 0.22)",
+    },
+  },
+  light: {
+    sage: {
+      fg: "#1f7a37",
+      dot: "#2b9348",
+      bar: "#2b9348",
+      bg: "rgba(43, 147, 72, 0.10)",
+      bgSubtle: "rgba(43, 147, 72, 0.045)",
+      border: "rgba(43, 147, 72, 0.25)",
+    },
+    amber: {
+      fg: "#b45d09",
+      dot: "#d47514",
+      bar: "#d47514",
+      bg: "rgba(212, 117, 20, 0.10)",
+      bgSubtle: "rgba(212, 117, 20, 0.045)",
+      border: "rgba(212, 117, 20, 0.26)",
+    },
+    rose: {
+      fg: "#be3a38",
+      dot: "#d14946",
+      bar: "#d14946",
+      bg: "rgba(209, 73, 70, 0.09)",
+      bgSubtle: "rgba(209, 73, 70, 0.04)",
+      border: "rgba(209, 73, 70, 0.24)",
+    },
+    milestone: {
+      fg: "#1d6886",
+      bg: "rgba(29, 104, 134, 0.09)",
+      bgSubtle: "rgba(29, 104, 134, 0.065)",
+      border: "rgba(29, 104, 134, 0.22)",
+    },
+    decision: {
+      fg: "#2d5a9e",
+      bg: "rgba(45, 90, 158, 0.08)",
+      border: "rgba(45, 90, 158, 0.21)",
+      rule: "rgba(45, 90, 158, 0.34)",
+    },
+    draft: {
+      fg: "#4a5d78",
+      dot: "#627794",
+      bg: "rgba(74, 93, 120, 0.08)",
+      border: "rgba(74, 93, 120, 0.22)",
+    },
+    neutral: {
+      fg: "#5c6675",
+      dot: "#7a8596",
+      bg: "rgba(92, 102, 117, 0.08)",
+      border: "rgba(92, 102, 117, 0.20)",
+    },
+  },
+} as const;
+
+type OmicPalette = (typeof OMIC_PALETTE)[keyof typeof OMIC_PALETTE];
 
 function isDecisionChangeFeedback(item: PendingFeedbackItem): boolean {
   return (
@@ -114,22 +223,23 @@ function buildDecisionFeedbackPrompt(
 
 interface DecisionStatusIndicatorProps {
   status: DecisionStatus;
+  pal: OmicPalette;
 }
 
-function DecisionStatusIndicator({ status }: DecisionStatusIndicatorProps) {
+function DecisionStatusIndicator({ status, pal }: DecisionStatusIndicatorProps) {
   const { tr } = useI18n();
 
   if (status === "decided") {
     return (
       <span
-        className="inline-flex items-center gap-1 whitespace-nowrap text-[11.5px]"
-        style={{ color: "var(--text-secondary)" }}
+        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
+        style={{
+          backgroundColor: pal.sage.bg,
+          borderColor: pal.sage.border,
+          color: pal.sage.fg,
+        }}
       >
-        <Check
-          className="h-3 w-3 shrink-0"
-          style={{ color: "var(--text-muted)" }}
-          aria-hidden="true"
-        />
+        <Check className="h-3 w-3 shrink-0 stroke-[2.25]" aria-hidden="true" />
         <span>{tr("已拍板", "Decided")}</span>
       </span>
     );
@@ -138,12 +248,16 @@ function DecisionStatusIndicator({ status }: DecisionStatusIndicatorProps) {
   if (status === "pending_human") {
     return (
       <span
-        className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11.5px] font-medium"
-        style={{ color: "var(--text-primary)" }}
+        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
+        style={{
+          backgroundColor: pal.amber.bg,
+          borderColor: pal.amber.border,
+          color: pal.amber.fg,
+        }}
       >
         <span
-          className="h-2 w-2 shrink-0 rounded-full border"
-          style={{ borderColor: MUTED_ACCENT, borderWidth: "1.5px" }}
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: pal.amber.dot }}
           aria-hidden="true"
         />
         <span>{tr("待拍板", "Pending")}</span>
@@ -153,11 +267,11 @@ function DecisionStatusIndicator({ status }: DecisionStatusIndicatorProps) {
 
   return (
     <span
-      className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-none"
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
       style={{
-        backgroundColor: "var(--bg-elevated)",
-        borderColor: "var(--border-strong)",
-        color: "var(--text-primary)",
+        backgroundColor: pal.rose.bg,
+        borderColor: pal.rose.border,
+        color: pal.rose.fg,
       }}
     >
       <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -171,6 +285,7 @@ interface DecisionCardProps {
   sessionId: string;
   pendingFeedback: PendingFeedbackItem[];
   isFocused: boolean;
+  pal: OmicPalette;
   onRequestDecisionChange: OverviewTabProps["onRequestDecisionChange"];
   onDeletePendingFeedback: OverviewTabProps["onDeletePendingFeedback"];
   onCopyPrompt: OverviewTabProps["onCopyPrompt"];
@@ -181,6 +296,7 @@ function DecisionCard({
   sessionId,
   pendingFeedback,
   isFocused,
+  pal,
   onRequestDecisionChange,
   onDeletePendingFeedback,
   onCopyPrompt,
@@ -304,6 +420,8 @@ function DecisionCard({
     linkedFeedback[linkedFeedback.length - 1]?.summary ||
     "";
 
+  const baseBorderColor = isFocused ? "var(--accent)" : "var(--border-subtle)";
+
   return (
     <article
       ref={cardRef}
@@ -312,13 +430,16 @@ function DecisionCard({
         isFocused && "orion-highlight-flash",
       )}
       style={{
-        borderColor: isFocused ? "var(--accent)" : "var(--border-subtle)",
-        borderLeftWidth: isNeedsChanges ? "2px" : undefined,
+        backgroundColor: "var(--bg-surface)",
+        borderTopColor: baseBorderColor,
+        borderRightColor: baseBorderColor,
+        borderBottomColor: baseBorderColor,
         borderLeftColor: isNeedsChanges
           ? isFocused
             ? "var(--accent)"
-            : "var(--border-strong)"
-          : undefined,
+            : pal.rose.dot
+          : baseBorderColor,
+        borderLeftWidth: isNeedsChanges ? "2px" : undefined,
       }}
     >
       {/* Header Toggle */}
@@ -329,10 +450,25 @@ function DecisionCard({
         className="flex w-full cursor-pointer items-start justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
       >
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
-              className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums"
-              style={{ color: "var(--text-muted)" }}
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{
+                backgroundColor: isDecided
+                  ? pal.sage.dot
+                  : isPending
+                    ? pal.amber.dot
+                    : pal.rose.dot,
+              }}
+              aria-hidden="true"
+            />
+            <span
+              className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums"
+              style={{
+                backgroundColor: pal.decision.bg,
+                borderColor: pal.decision.border,
+                color: pal.decision.fg,
+              }}
             >
               {decision.id}
             </span>
@@ -346,10 +482,22 @@ function DecisionCard({
           </div>
           {!expanded && summaryLine && (
             <p
-              className="mt-1 line-clamp-1 text-[12px] leading-relaxed"
+              className="mt-1.5 pl-4 line-clamp-1 text-[12px] leading-relaxed"
               style={{ color: "var(--text-secondary)" }}
             >
-              {summaryLine}
+              {isDecided && chosenOpt ? (
+                <>
+                  <span
+                    className="font-mono font-semibold"
+                    style={{ color: pal.sage.fg }}
+                  >
+                    {chosenOpt.id}
+                  </span>
+                  {` · ${chosenOpt.label}${decision.humanNote ? ` — ${decision.humanNote}` : ""}`}
+                </>
+              ) : (
+                summaryLine
+              )}
             </p>
           )}
         </div>
@@ -365,7 +513,7 @@ function DecisionCard({
               })}
             </span>
           )}
-          <DecisionStatusIndicator status={decision.status} />
+          <DecisionStatusIndicator status={decision.status} pal={pal} />
           {expanded ? (
             <ChevronDown
               className="h-3.5 w-3.5"
@@ -424,10 +572,10 @@ function DecisionCard({
               {(decision.recommendedOption || decision.recommendationRationale) && (
                 <div
                   className="border-l-2 py-0.5 pl-3 text-[12px] leading-relaxed"
-                  style={{ borderColor: MUTED_ACCENT_RULE }}
+                  style={{ borderColor: pal.decision.rule }}
                 >
                   {decision.recommendedOption && (
-                    <span className="font-medium" style={{ color: MUTED_ACCENT }}>
+                    <span className="font-medium" style={{ color: pal.decision.fg }}>
                       {tr("AI 推荐 · 方案 {opt}", "AI Recommended · {opt}", {
                         opt: decision.recommendedOption,
                       })}
@@ -463,7 +611,7 @@ function DecisionCard({
             </div>
           )}
 
-          {/* Candidate Options (strictly read-only) */}
+          {/* Candidate Options (horizontal full-width stacked rows, strictly read-only) */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
               <span
@@ -483,132 +631,230 @@ function DecisionCard({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            <div className="flex flex-col gap-2" role="list">
               {decision.options.map((opt) => {
                 const isSelected = decision.selectedOption === opt.id;
                 const isRecommended = decision.recommendedOption === opt.id;
+                const isSuggested = !isSelected && changeOption === opt.id;
+
+                const handleActivate = () => {
+                  if (isSelected) {
+                    if (changeOption) setChangeOption("");
+                    return;
+                  }
+                  setChangeOption((prev) => (prev === opt.id ? "" : opt.id));
+                };
+
+                const rowStyle: React.CSSProperties | undefined = isSelected
+                  ? {
+                      backgroundColor: pal.sage.bgSubtle,
+                      borderTopColor: pal.sage.border,
+                      borderRightColor: pal.sage.border,
+                      borderBottomColor: pal.sage.border,
+                      borderLeftColor: pal.sage.dot,
+                      borderLeftWidth: "2.5px",
+                    }
+                  : isSuggested
+                    ? {
+                        backgroundColor: pal.amber.bgSubtle,
+                        borderTopColor: pal.amber.border,
+                        borderRightColor: pal.amber.border,
+                        borderBottomColor: pal.amber.border,
+                        borderLeftColor: pal.amber.dot,
+                        borderLeftWidth: "2.5px",
+                      }
+                    : undefined;
 
                 return (
                   <div
                     key={opt.id}
-                    className="flex flex-col rounded-lg border p-3.5"
-                    style={{
-                      backgroundColor: isSelected
-                        ? "var(--bg-elevated)"
-                        : "var(--bg-surface)",
-                      borderColor: isSelected
-                        ? "var(--border-strong)"
-                        : "var(--border-subtle)",
+                    role="listitem"
+                    tabIndex={!isSelected ? 0 : undefined}
+                    onClick={() => {
+                      if (
+                        typeof window !== "undefined" &&
+                        window.getSelection()?.toString()
+                      ) {
+                        return;
+                      }
+                      handleActivate();
                     }}
+                    onKeyDown={
+                      !isSelected
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleActivate();
+                            }
+                          }
+                        : undefined
+                    }
+                    title={
+                      isSelected
+                        ? undefined
+                        : isSuggested
+                          ? tr(
+                              "再次点击取消作为修改建议方案",
+                              "Click again to clear suggested option",
+                            )
+                          : tr(
+                              "点击标记为下方修改意见的建议方案（不直接拍板）",
+                              "Click to suggest this option in feedback below (read-only)",
+                            )
+                    }
+                    className={cn(
+                      "group relative flex w-full items-start gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]",
+                      isSelected
+                        ? "cursor-default"
+                        : isSuggested
+                          ? "cursor-pointer"
+                          : "cursor-pointer bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]",
+                    )}
+                    style={rowStyle}
                   >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[11px] font-semibold"
-                          style={{
-                            backgroundColor: isSelected
-                              ? "var(--text-primary)"
-                              : "var(--bg-elevated)",
-                            color: isSelected
-                              ? "var(--bg-surface)"
-                              : "var(--text-secondary)",
-                            border: isSelected
-                              ? "1px solid transparent"
-                              : "1px solid var(--border-subtle)",
-                          }}
-                        >
-                          {opt.id}
-                        </span>
-                        <span
-                          className={cn(
-                            "text-[13px] leading-snug",
-                            isSelected || isRecommended
-                              ? "font-semibold"
-                              : "font-medium",
-                          )}
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          {opt.label}
-                        </span>
-                      </div>
+                    {/* Left Circular Letter / Radio Marker */}
+                    <span
+                      className="mt-0.5 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-semibold tabular-nums transition-colors"
+                      style={
+                        isSelected
+                          ? {
+                              backgroundColor: pal.sage.bg,
+                              borderColor: pal.sage.border,
+                              color: pal.sage.fg,
+                            }
+                          : isSuggested
+                            ? {
+                                backgroundColor: pal.amber.bg,
+                                borderColor: pal.amber.border,
+                                color: pal.amber.fg,
+                              }
+                            : {
+                                backgroundColor: "var(--bg-elevated)",
+                                borderColor: "var(--border-strong)",
+                                color: "var(--text-secondary)",
+                              }
+                      }
+                    >
+                      {opt.id}
+                    </span>
 
-                      {(isRecommended || isSelected) && (
-                        <div className="flex shrink-0 items-center gap-2 pt-0.5 text-[11px]">
+                    {/* Right Full-Width Body */}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span
+                            className={cn(
+                              "text-[13px] leading-snug",
+                              isSelected ? "font-semibold" : "font-medium",
+                            )}
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {opt.label}
+                          </span>
                           {isRecommended && (
                             <span
-                              className="whitespace-nowrap font-medium"
-                              style={{ color: MUTED_ACCENT }}
+                              className="inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium leading-none"
+                              style={{
+                                backgroundColor: pal.decision.bg,
+                                borderColor: pal.decision.border,
+                                color: pal.decision.fg,
+                              }}
                             >
-                              {tr("推荐", "Rec")}
-                            </span>
-                          )}
-                          {isSelected && (
-                            <span
-                              className="inline-flex items-center gap-1 whitespace-nowrap font-medium"
-                              style={{ color: "var(--text-primary)" }}
-                            >
-                              <Check className="h-3 w-3" aria-hidden="true" />
-                              {tr("已选", "Selected")}
+                              {tr("AI 推荐", "Recommended")}
                             </span>
                           )}
                         </div>
-                      )}
-                    </div>
 
-                    {opt.summary && (
-                      <p
-                        className="mt-2 text-[12px] leading-relaxed"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        {opt.summary}
-                      </p>
-                    )}
-
-                    {(opt.pros.length > 0 || opt.cons.length > 0) && (
-                      <div className="mt-2.5 space-y-1.5">
-                        {opt.pros.length > 0 && (
-                          <ul className="space-y-1 text-[11.5px] leading-relaxed">
-                            {opt.pros.map((p, idx) => (
-                              <li key={idx} className="flex items-start gap-1.5">
-                                <span
-                                  className="mt-px w-3 shrink-0 text-center font-mono text-[12px]"
-                                  style={{ color: "var(--text-muted)" }}
+                        {(isSelected || isSuggested) && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isSelected ? (
+                              <span
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium leading-none"
+                                style={{
+                                  backgroundColor: pal.sage.bg,
+                                  borderColor: pal.sage.border,
+                                  color: pal.sage.fg,
+                                }}
+                              >
+                                <Check
+                                  className="h-3 w-3 stroke-[2.25]"
                                   aria-hidden="true"
-                                >
-                                  +
-                                </span>
-                                <span style={{ color: "var(--text-secondary)" }}>
-                                  {p}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                        {opt.cons.length > 0 && (
-                          <ul className="space-y-1 text-[11.5px] leading-relaxed">
-                            {opt.cons.map((c, idx) => (
-                              <li key={idx} className="flex items-start gap-1.5">
-                                <span
-                                  className="mt-px w-3 shrink-0 text-center font-mono text-[12px]"
-                                  style={{ color: "var(--text-muted)" }}
-                                  aria-hidden="true"
-                                >
-                                  −
-                                </span>
-                                <span style={{ color: "var(--text-secondary)" }}>
-                                  {c}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
+                                />
+                                <span>{tr("已拍板", "Selected")}</span>
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium leading-none"
+                                style={{
+                                  backgroundColor: pal.amber.bg,
+                                  borderColor: pal.amber.border,
+                                  color: pal.amber.fg,
+                                }}
+                              >
+                                {tr("拟建议改选", "Suggested")}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
 
-                    {opt.impact && (
-                      <div className="mt-auto pt-2.5">
+                      {opt.summary && (
+                        <p
+                          className="text-[12px] leading-relaxed"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {opt.summary}
+                        </p>
+                      )}
+
+                      {(opt.pros.length > 0 || opt.cons.length > 0) && (
+                        <ul className="space-y-1 pt-0.5">
+                          {opt.pros.map((p, idx) => (
+                            <li
+                              key={`pro-${idx}`}
+                              className="flex items-start gap-2 text-[12px] leading-relaxed"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="mt-[2px] inline-flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono text-[11.5px] font-semibold leading-none"
+                                style={{
+                                  backgroundColor: pal.sage.bg,
+                                  color: pal.sage.fg,
+                                }}
+                              >
+                                +
+                              </span>
+                              <span style={{ color: "var(--text-secondary)" }}>
+                                {p}
+                              </span>
+                            </li>
+                          ))}
+                          {opt.cons.map((c, idx) => (
+                            <li
+                              key={`con-${idx}`}
+                              className="flex items-start gap-2 text-[12px] leading-relaxed"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="mt-[2px] inline-flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono text-[11.5px] font-semibold leading-none"
+                                style={{
+                                  backgroundColor: pal.rose.bg,
+                                  color: pal.rose.fg,
+                                }}
+                              >
+                                −
+                              </span>
+                              <span style={{ color: "var(--text-secondary)" }}>
+                                {c}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {opt.impact && (
                         <div
-                          className="border-t pt-2 text-[11.5px] leading-relaxed"
+                          className="border-t pt-1.5 text-[11.5px] leading-relaxed"
                           style={{
                             borderColor: "var(--border-subtle)",
                             color: "var(--text-muted)",
@@ -619,8 +865,8 @@ function DecisionCard({
                             {opt.impact}
                           </span>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -663,6 +909,15 @@ function DecisionCard({
                 }}
               >
                 <div className="flex items-center gap-2 text-[11.5px] font-medium">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: isNeedsChanges
+                        ? pal.rose.dot
+                        : pal.amber.dot,
+                    }}
+                    aria-hidden="true"
+                  />
                   <span style={{ color: "var(--text-primary)" }}>
                     {tr("已记录修改意见", "Recorded change requests")}
                   </span>
@@ -1012,6 +1267,8 @@ export function OverviewTab({
   onJumpToResults,
 }: OverviewTabProps) {
   const { tr, isEn } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const pal = OMIC_PALETTE[resolvedTheme];
 
   const [editingGoal, setEditingGoal] = useState(false);
   const [titleDraft, setTitleDraft] = useState(session.goal.title);
@@ -1150,65 +1407,186 @@ export function OverviewTab({
         )}
       </section>
 
-      {/* Progress & Built-in AI Quick Bar */}
+      {/* Swarm-Style Progress Summary Strip & Built-in AI Quick Bar */}
       <section className="orion-card px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-[220px] flex-1">
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-              <span
-                className="font-medium tabular-nums"
-                style={{ color: "var(--text-primary)" }}
+          <div className="flex min-w-[240px] flex-1 items-center gap-3">
+            {/* Swarm Circular Status Badge */}
+            {counts.totalDecisions > 0 && !hasPending && !hasIssues ? (
+              <div
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: pal.sage.bg,
+                  borderColor: pal.sage.border,
+                  color: pal.sage.fg,
+                }}
+                aria-hidden="true"
               >
-                {counts.totalDecisions === 0
-                  ? tr("尚无登记决策", "No decisions logged yet")
-                  : !hasPending && !hasIssues
-                    ? tr(
-                        "全部 {total} 项决策均已拍板生效",
-                        "All {total} decisions finalized",
-                        { total: counts.totalDecisions },
-                      )
-                    : tr(
-                        "已拍板 {decided}/{total} · 待拍板 {pending} · 需修改 {changes}",
-                        "{decided}/{total} decided · {pending} pending · {changes} needs changes",
-                        {
-                          decided: counts.decidedDecisions,
-                          total: counts.totalDecisions,
-                          pending: counts.pendingDecisions,
-                          changes: counts.needsChangesDecisions,
-                        },
-                      )}
-              </span>
+                <Check className="h-3.5 w-3.5 stroke-[2.25]" />
+              </div>
+            ) : counts.needsChangesDecisions > 0 ? (
+              <div
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: pal.rose.bg,
+                  borderColor: pal.rose.border,
+                  color: pal.rose.fg,
+                }}
+                aria-hidden="true"
+              >
+                <AlertCircle className="h-3.5 w-3.5" />
+              </div>
+            ) : hasPending || counts.staleResults > 0 ? (
+              <div
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: pal.amber.bg,
+                  borderColor: pal.amber.border,
+                  color: pal.amber.fg,
+                }}
+                aria-hidden="true"
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: pal.amber.dot }}
+                />
+              </div>
+            ) : (
+              <div
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                }}
+                aria-hidden="true"
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: "var(--text-muted)" }}
+                />
+              </div>
+            )}
 
-              {counts.staleResults > 0 && (
-                <button
-                  type="button"
-                  onClick={onJumpToResults}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors hover:bg-[var(--bg-hover)]"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <AlertCircle className="h-3 w-3" aria-hidden="true" />
-                  <span>
-                    {tr("{count} 个结果过期", "{count} stale", {
-                      count: counts.staleResults,
-                    })}
+            {/* Headline + Progress Bar */}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                {counts.totalDecisions === 0 ? (
+                  <span
+                    className="font-medium tabular-nums"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {tr("尚无登记决策", "No decisions logged yet")}
                   </span>
-                </button>
+                ) : !hasPending && !hasIssues ? (
+                  <span className="inline-flex flex-wrap items-baseline gap-2">
+                    <span>
+                      <span
+                        className="font-semibold tabular-nums"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {tr("全部 {total} 项", "{total} of {total}", {
+                          total: counts.totalDecisions,
+                        })}
+                      </span>
+                      {isEn ? " " : ""}
+                      <span style={{ color: "var(--text-secondary)" }}>
+                        {tr("决策均已拍板生效", "decisions finalized")}
+                      </span>
+                    </span>
+                    <span
+                      className="font-mono text-[11.5px] font-medium tabular-nums"
+                      style={{ color: pal.sage.fg }}
+                    >
+                      {counts.decidedDecisions}/{counts.totalDecisions}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex flex-wrap items-center gap-1.5 tabular-nums">
+                    <span
+                      className="font-semibold"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {tr("已拍板 {decided}/{total}", "{decided}/{total} decided", {
+                        decided: counts.decidedDecisions,
+                        total: counts.totalDecisions,
+                      })}
+                    </span>
+                    {counts.pendingDecisions > 0 && (
+                      <>
+                        <span
+                          style={{ color: "var(--text-muted)" }}
+                          aria-hidden="true"
+                        >
+                          ·
+                        </span>
+                        <span
+                          className="font-medium"
+                          style={{ color: pal.amber.fg }}
+                        >
+                          {tr("待拍板 {pending}", "{pending} pending", {
+                            pending: counts.pendingDecisions,
+                          })}
+                        </span>
+                      </>
+                    )}
+                    {counts.needsChangesDecisions > 0 && (
+                      <>
+                        <span
+                          style={{ color: "var(--text-muted)" }}
+                          aria-hidden="true"
+                        >
+                          ·
+                        </span>
+                        <span
+                          className="font-medium"
+                          style={{ color: pal.rose.fg }}
+                        >
+                          {tr("需修改 {changes}", "{changes} needs changes", {
+                            changes: counts.needsChangesDecisions,
+                          })}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                )}
+
+                {counts.staleResults > 0 && (
+                  <button
+                    type="button"
+                    onClick={onJumpToResults}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-opacity hover:opacity-85"
+                    style={{
+                      backgroundColor: pal.amber.bg,
+                      borderColor: pal.amber.border,
+                      color: pal.amber.fg,
+                    }}
+                  >
+                    <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {tr("{count} 个结果过期", "{count} stale", {
+                        count: counts.staleResults,
+                      })}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {counts.totalDecisions > 0 && (
+                <AnimatedProgressBar
+                  value={progressPct}
+                  height={4}
+                  color={
+                    counts.needsChangesDecisions > 0
+                      ? pal.rose.bar
+                      : hasPending || counts.staleResults > 0
+                        ? pal.amber.bar
+                        : pal.sage.bar
+                  }
+                  trackColor="var(--bg-hover)"
+                  className="mt-2 max-w-[260px]"
+                />
               )}
             </div>
-
-            {counts.totalDecisions > 0 && (
-              <AnimatedProgressBar
-                value={progressPct}
-                height={3}
-                color={hasIssues ? "var(--text-primary)" : MUTED_ACCENT}
-                trackColor="var(--bg-hover)"
-                className="mt-2 max-w-xs"
-              />
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1221,7 +1599,7 @@ export function OverviewTab({
                 "Run built-in AI assistant to summarize the current step",
               )}
             >
-              <Sparkles className="h-3.5 w-3.5" style={{ color: MUTED_ACCENT }} />
+              <Sparkles className="h-3.5 w-3.5" style={{ color: pal.decision.fg }} />
               <span>{tr("阶段总结", "Summarize step")}</span>
             </button>
 
@@ -1244,7 +1622,7 @@ export function OverviewTab({
                   )
                 }
               >
-                <Copy className="h-3 w-3" />
+                <Copy className="h-3 w-3" style={{ color: pal.amber.fg }} />
                 <span>{tr("重算过期结果", "Recompute stale")}</span>
               </button>
             )}
@@ -1322,6 +1700,7 @@ export function OverviewTab({
               sessionId={session.id}
               pendingFeedback={session.pendingFeedback}
               isFocused={focusId === decision.id}
+              pal={pal}
               onRequestDecisionChange={onRequestDecisionChange}
               onDeletePendingFeedback={onDeletePendingFeedback}
               onCopyPrompt={onCopyPrompt}

@@ -2,7 +2,59 @@ import { useEffect, useState } from "react";
 import { FolderSearch, Loader2, ScanSearch, Trash2 } from "lucide-react";
 import type { ScanWorkspaceSummary } from "../../types/omicwork";
 import { useI18n } from "../I18nContext";
-import { Badge, cn } from "../SharedUi";
+import { useTheme } from "../ThemeContext";
+import { cn } from "../SharedUi";
+
+const OMIC_PALETTE = {
+  dark: {
+    sage: {
+      fg: "#72c479",
+      dot: "#65b86c",
+      bar: "#65b86c",
+      bg: "rgba(101, 184, 108, 0.14)",
+      bgSubtle: "rgba(101, 184, 108, 0.06)",
+      border: "rgba(114, 196, 121, 0.28)",
+    },
+    amber: {
+      fg: "#e09f5a",
+      dot: "#d6924a",
+      bar: "#d6924a",
+      bg: "rgba(214, 146, 74, 0.14)",
+      bgSubtle: "rgba(214, 146, 74, 0.06)",
+      border: "rgba(224, 159, 90, 0.28)",
+    },
+    milestone: {
+      fg: "#76b3c8",
+      bg: "rgba(118, 179, 200, 0.12)",
+      bgSubtle: "rgba(118, 179, 200, 0.09)",
+      border: "rgba(118, 179, 200, 0.25)",
+    },
+  },
+  light: {
+    sage: {
+      fg: "#1f7a37",
+      dot: "#2b9348",
+      bar: "#2b9348",
+      bg: "rgba(43, 147, 72, 0.10)",
+      bgSubtle: "rgba(43, 147, 72, 0.045)",
+      border: "rgba(43, 147, 72, 0.25)",
+    },
+    amber: {
+      fg: "#b45d09",
+      dot: "#d47514",
+      bar: "#d47514",
+      bg: "rgba(212, 117, 20, 0.10)",
+      bgSubtle: "rgba(212, 117, 20, 0.045)",
+      border: "rgba(212, 117, 20, 0.26)",
+    },
+    milestone: {
+      fg: "#1d6886",
+      bg: "rgba(29, 104, 134, 0.09)",
+      bgSubtle: "rgba(29, 104, 134, 0.065)",
+      border: "rgba(29, 104, 134, 0.22)",
+    },
+  },
+} as const;
 
 export interface ScanControlsBarProps {
   hasWorkspace: boolean;
@@ -34,6 +86,8 @@ export function ScanControlsBar({
   className,
 }: ScanControlsBarProps) {
   const { tr } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const pal = OMIC_PALETTE[resolvedTheme];
   const [selectedSubDir, setSelectedSubDir] = useState<string>(taskDir ?? "");
   const [clearedCount, setClearedCount] = useState<number | null>(null);
 
@@ -88,7 +142,10 @@ export function ScanControlsBar({
             className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
             style={{ color: "var(--text-secondary)" }}
           >
-            <FolderSearch className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
+            <FolderSearch
+              className="h-3.5 w-3.5"
+              style={{ color: hasWorkspace ? pal.milestone.fg : "var(--text-muted)" }}
+            />
             {tr("扫描范围", "Scan scope")}
           </span>
           <span
@@ -97,14 +154,26 @@ export function ScanControlsBar({
             aria-hidden="true"
           />
           {effectiveScopeDisplay ? (
-            <Badge
-              variant="muted"
-              size="xs"
-              className="max-w-[260px] truncate font-mono"
+            <span
+              className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium"
+              style={{
+                backgroundColor: pal.milestone.bg,
+                borderColor: pal.milestone.border,
+                color: pal.milestone.fg,
+              }}
               title={effectiveScopeDisplay}
             >
-              {effectiveScopeDisplay}
-            </Badge>
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: lastScanSummary?.rootOnly
+                    ? pal.amber.dot
+                    : pal.sage.dot,
+                }}
+                aria-hidden="true"
+              />
+              <span className="truncate">{effectiveScopeDisplay}</span>
+            </span>
           ) : (
             <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
               {hasWorkspace

@@ -1378,7 +1378,7 @@ mod tests {
             let resp = out.response.unwrap();
             assert_eq!(resp["result"]["protocolVersion"], ver);
             assert_eq!(resp["result"]["serverInfo"]["name"], "orion-studio-omicwork");
-            assert_eq!(resp["result"]["serverInfo"]["version"], "1.8.2");
+            assert_eq!(resp["result"]["serverInfo"]["version"], "1.8.3");
             assert_eq!(
                 resp["result"]["serverInfo"]["version"],
                 env!("CARGO_PKG_VERSION")

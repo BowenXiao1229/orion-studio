@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.8.2-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.2)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.2)
+[![Release](https://img.shields.io/badge/release-v1.8.3-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.3)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.3)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -20,15 +20,13 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.8.2`)**: Orion Studio ships as a single unified source-available edition bringing together every capability — **Dual-Mode `OrionWork | OmicWork` Workspace** with a unified drag-resizable sidebar (`180px`–`420px`), a redesigned calm **6-tab Bioinformatics Workbench** with a docked **Built-in AI Drawer**, collapsible **Results Outline**, read-only decision review with reversible change requests, and a built-in **Dual-Mode MCP Server (`orion-mcp` stdio + Local Streamable HTTP)** for Antigravity / Codex / Claude Code; interactive **Academic Collaboration Network** with zero-flicker node dragging & collision-free spacing; reliable OS-proxy & resumable in-app updater; crisp HiDPI Zotero PDF reading with `Alt` + wheel & macOS trackpad pinch-to-zoom; Tri-Engine AI; ORCID-enriched scholar disambiguation; Lab Quick Notes image paste, SOP batch editing, and full ZIP/PDF/JSON export; Lab Accounting with draft recovery & PDF reports; dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)**; native **macOS Overlay titlebar & Liquid Glass window adaptation**; and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.8.3`)**: Orion Studio ships as a single unified source-available edition bringing together every capability — **Dual-Mode `OrionWork | OmicWork` Workspace** with a unified drag-resizable sidebar (`180px`–`420px`), a calm Swarm-accented **6-tab Bioinformatics Workbench** with horizontal full-width decision options, a docked **Built-in AI Drawer**, collapsible **Results Outline**, read-only decision review with reversible change requests, and a built-in **Dual-Mode MCP Server (`orion-mcp` stdio + Local Streamable HTTP)** for Antigravity / Codex / Claude Code; interactive **Academic Collaboration Network** with zero-flicker node dragging & collision-free spacing; reliable OS-proxy & resumable in-app updater; crisp HiDPI Zotero PDF reading with `Alt` + wheel & macOS trackpad pinch-to-zoom; Tri-Engine AI; ORCID-enriched scholar disambiguation; Lab Quick Notes image paste, SOP batch editing, and full ZIP/PDF/JSON export; Lab Accounting with draft recovery & PDF reports; dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)**; native **macOS Overlay titlebar & Liquid Glass window adaptation**; and native Windows + macOS Apple Silicon builds.
 
-### What's New in `v1.8.2`
+### What's New in `v1.8.3`
 
-- **Restrained Workbench Redesign (Light / Dark / Strong Contrast)**: Redesigned `OmicWorkPage`, `OverviewTab`, `ResultsTab`, `ScanControlsBar`, and `OmicWorkSidebar` around neutral surfaces, fine hairline dividers, and a single muted accent — removing cluttered colored pills, nested 2×2 boxes, and bright green/orange pros/cons styling.
-- **Built-in Right-Side AI Drawer (`OmicWorkAiDrawer`)**: Replaced copy-only "Summarize Step" and "Organize Milestone" prompt buttons with direct streaming invocation of Orion Studio's configured AI providers (**Codex CLI** / **Antigravity** / **Custom OpenAI-Compatible API**) via a resizable (`340px`–`680px`) docked drawer reusing `AiModelSelector`. Supports task-specific histories (`summarize_step`, `organize_milestone`, `ask`), cancellation, Markdown copy, save-to-notes, and one-click saving of parsed `milestoneDraft` cards.
-- **Read-Only Decisions in Desktop UI (Harness Remains Authoritative)**: Removed the "Organize Forks" prompt action and in-app decision confirmation buttons so decisions are finalized exclusively through external AI harnesses via MCP (`omicwork_submit_decision` stays intact). Orion Studio focuses on clear read-only inspection and submitting change requests.
-- **Collapsible Milestones & Bottom-Left Results Outline**: Added per-milestone and expand/collapse-all controls in `ResultsTab`, paired with a collapsible bottom-left outline in `OmicWorkSidebar` (shown only while viewing `Results & figures`) featuring active-section highlighting, smooth scroll jump, and automatic expansion.
-- **Undo / Delete Pending Change Requests**: Added undo/delete controls for unconsumed feedback items in both decision cards and the pending-feedback banner (`omicwork_delete_pending_feedback`), cleanly restoring prior `decided` / `pending_human` state, revision history, residual change requests (including already-consumed earlier requests), and `stale` flags while broadcasting updates and syncing DB revisions.
+- **Swarm-Inspired Restrained Semantic Color Accents (Dark & Light Themes)**: Restored calm, high-legibility semantic hierarchy across OmicWork (`OverviewTab`, `ResultsTab`, `OmicWorkPage`, `ScanControlsBar`, and `OmicWorkSidebar`) without adding visual noise — bringing back soft sage-green completion checkmarks, status dots, and progress bars alongside muted amber (`pending`/`stale`) and rose (`needs changes`) accents cleanly harmonized across both dark and light themes.
+- **Horizontal Full-Width Decision Option Rows & Colored `+`/`−` Pros/Cons**: Replaced square grid option blocks in `OverviewTab` with vertically stacked full-width horizontal option rows featuring circular radio/letter markers, `AI Recommended` / `Decided` / `Suggested` pills, and clearly distinguished sage `+` / rose `−` pros & cons indicators while preserving strict read-only decision rules and reversible change requests.
+- **Colored Milestone & Dependency Tokens (`R01`, `Valid`, `D01`–`D02`, `01`–`04`)**: Upgraded `ResultsTab`, `ScanControlsBar`, and `OmicWorkSidebar` with Nordic slate-teal `R01` milestone ID chips and `01`–`04` narrative index badges, soft sage `Valid` (`有效`) status pills (plus restrained amber/rose/slate states for `stale`, `needs revision`, `draft`, and `archived`), slate-indigo `D01`/`D02` upstream dependency chips with live status dots, and consistent sidebar/outline status indicators.
 
 ---
 
@@ -105,16 +103,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.8.2)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.2):
+Download the latest installers from [GitHub Releases (v1.8.3)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.3):
 
 ### Windows (`x64`)
 
-- Installer: `Orion.Studio_1.8.2_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion.Studio_1.8.3_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion.Studio_1.8.2_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion.Studio_1.8.3_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

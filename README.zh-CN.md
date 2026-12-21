@@ -1,7 +1,7 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.8.2-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.2)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.2)
+[![Release](https://img.shields.io/badge/release-v1.8.3-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.3)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.3)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
@@ -20,15 +20,13 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.8.2`）**：Orion Studio 以单一统一源码公开版本发布，完整集成 **双模式 `OrionWork | OmicWork` 工作台**（含双模式一致且支持自由拖拽调宽 `180px`–`420px` 的统一侧边栏、克制去噪重做的 **6 标签生信分析协作工作台**、右侧停靠式 **内置 AI 面板**、可折叠 **结果大纲**、只读决策与可撤销修改意见，以及内置 **`orion-mcp` stdio + 本地 Streamable HTTP 双模式 MCP 服务**，一键对接 Antigravity / Codex CLI / Claude Code）、零乱闪拖拽的学者交互式学术关系网、可靠应用内更新、高清 Zotero PDF 伴读（支持 `Alt` + 滚轮与 macOS 触控板双指缩放）、三引擎 AI、ORCID 增强学者消歧、实验中心随手记贴图 / SOP 批量编辑 / ZIP·PDF·JSON 全量导出、实验记账草稿保护与 PDF 报表、双模式跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）、macOS 原生 Overlay 标题栏与 Liquid Glass 窗口控件适配，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.8.3`）**：Orion Studio 以单一统一源码公开版本发布，完整集成 **双模式 `OrionWork | OmicWork` 工作台**（含双模式一致且支持自由拖拽调宽 `180px`–`420px` 的统一侧边栏、克制 Swarm 语义配色的 **6 标签生信分析协作工作台**、横向通栏决策方案条、右侧停靠式 **内置 AI 面板**、可折叠 **结果大纲**、只读决策与可撤销修改意见，以及内置 **`orion-mcp` stdio + 本地 Streamable HTTP 双模式 MCP 服务**，一键对接 Antigravity / Codex CLI / Claude Code）、零乱闪拖拽的学者交互式学术关系网、可靠应用内更新、高清 Zotero PDF 伴读（支持 `Alt` + 滚轮与 macOS 触控板双指缩放）、三引擎 AI、ORCID 增强学者消歧、实验中心随手记贴图 / SOP 批量编辑 / ZIP·PDF·JSON 全量导出、实验记账草稿保护与 PDF 报表、双模式跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）、macOS 原生 Overlay 标题栏与 Liquid Glass 窗口控件适配，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
-### `v1.8.2` 更新亮点
+### `v1.8.3` 更新亮点
 
-- **OmicWork 工作台去噪重做（明暗与高对比度三主题适配）**：重构 `OmicWorkPage`、`OverviewTab`、`ResultsTab`、`ScanControlsBar` 与 `OmicWorkSidebar`，统一采用中性灰度表面、细分隔线与单一低饱和强调色；移除五颜六色徽章胶囊、四宫格套娃边框与亮绿/亮橙优缺点样式。
-- **右侧内置 AI 面板（`OmicWorkAiDrawer`）**：将“阶段总结”与“整理阶段解读”由仅复制提示词改为直接流式调用 Orion Studio 已配置的 AI 提供商（**Codex CLI** / **Antigravity** / **Custom OpenAI-Compatible API**），右侧抽屉支持拖拽调宽（`340px`–`680px`）并嵌入 `AiModelSelector`，支持 `summarize_step` / `organize_milestone` / `ask` 独立记录、停止取消、复制 Markdown、存入笔记及一键将 `milestoneDraft` 保存为里程碑。
-- **桌面端决策只读，保留 Harness/MCP 拍板**：移除“整理分岔指令”与界面内选择方案/确认拍板交互，拍板统一留在外部 AI Harness 通过 MCP 完成（完整保留 `omicwork_submit_decision` 工具）；桌面端专注于清晰查阅与提交修改意见。
-- **里程碑可折叠与左下角结果大纲**：`ResultsTab` 支持单卡折叠/展开与全部展开/折叠；浏览“结果与图表”时左下角侧栏出现可折叠大纲，支持当前视口高亮、点击平滑跳转至对应里程碑（自动展开）或“图表与结果文件”区块，切离后自动隐藏。
-- **待同步修改意见可撤销/删除**：决策卡片与顶部待同步栏均提供“撤销”操作（`omicwork_delete_pending_feedback`），可安全恢复先前 `decided` / `pending_human` 状态、修订历史、保留尚存或已确认的变更请求并精准清理对应 `stale` 标记，同时更新 SQLite revision 并广播刷新事件。
+- **Swarm 风格克制语义色阶（深浅双主题统一）**：在保持界面冷静低噪的前提下，为 `OverviewTab`、`ResultsTab`、`OmicWorkPage`、`ScanControlsBar` 与 `OmicWorkSidebar` 恢复清晰的语义层级——回归柔和鼠尾草绿完成勾圈、状态圆点与进度条，并配以低饱和琥珀色（`待拍板` / `待重算`）与珊瑚红（`需修改` / `需修订`），在暗色与浅色主题下均具备清晰对比度。
+- **横向通栏决策选项与彩色 `+`/`−` 优缺点**：将决策选项由方格卡片重构为纵向堆叠的横向全宽选项条，内置圆点/字母标识、`AI 推荐` / `已拍板` / `拟建议改选` 标签以及鼠尾草绿 `+` / 珊瑚红 `−` 优缺点徽章，完整保留桌面端只读决策规则与可撤销修改意见交互。
+- **彩色里程碑与依赖徽章（`R01`、`有效`、`D01`–`D02`、`01`–`04`）**：为 `ResultsTab`、`ScanControlsBar` 与 `OmicWorkSidebar` 引入北欧蓝灰 `R01` 里程碑编号与 `01`–`04` 解读段落索引、柔和绿色 `有效` 状态胶囊（及 `待重算` / `需修订` / `草稿` / `已归档` 等差异化状态）、带状态圆点的蓝灰 `D01`/`D02` 上游决策依赖芯片，以及侧栏项目与结果大纲的统一状态点提示。
 
 ---
 
@@ -105,16 +103,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.8.2)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.2) 下载对应平台安装包：
+前往 [GitHub Releases (v1.8.3)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.3) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion.Studio_1.8.2_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion.Studio_1.8.3_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：当前发行版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion.Studio_1.8.2_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion.Studio_1.8.3_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：当前发行版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"

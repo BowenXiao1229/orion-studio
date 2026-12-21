@@ -72,6 +72,75 @@ type StatusFilter = "all" | "pending" | "stale";
 
 const DEFAULT_VISIBLE_SESSIONS = 6;
 
+const OMIC_PALETTE = {
+  dark: {
+    sage: {
+      fg: "#72c479",
+      dot: "#65b86c",
+      bar: "#65b86c",
+      bg: "rgba(101, 184, 108, 0.14)",
+      bgSubtle: "rgba(101, 184, 108, 0.06)",
+      border: "rgba(114, 196, 121, 0.28)",
+    },
+    amber: {
+      fg: "#e09f5a",
+      dot: "#d6924a",
+      bar: "#d6924a",
+      bg: "rgba(214, 146, 74, 0.14)",
+      bgSubtle: "rgba(214, 146, 74, 0.06)",
+      border: "rgba(224, 159, 90, 0.28)",
+    },
+    rose: {
+      fg: "#e07a78",
+      dot: "#d46866",
+      bar: "#d46866",
+      bg: "rgba(212, 104, 102, 0.14)",
+      bgSubtle: "rgba(212, 104, 102, 0.06)",
+      border: "rgba(224, 122, 120, 0.28)",
+    },
+    milestone: {
+      fg: "#76b3c8",
+      bg: "rgba(118, 179, 200, 0.12)",
+      bgSubtle: "rgba(118, 179, 200, 0.09)",
+      border: "rgba(118, 179, 200, 0.25)",
+    },
+  },
+  light: {
+    sage: {
+      fg: "#1f7a37",
+      dot: "#2b9348",
+      bar: "#2b9348",
+      bg: "rgba(43, 147, 72, 0.10)",
+      bgSubtle: "rgba(43, 147, 72, 0.045)",
+      border: "rgba(43, 147, 72, 0.25)",
+    },
+    amber: {
+      fg: "#b45d09",
+      dot: "#d47514",
+      bar: "#d47514",
+      bg: "rgba(212, 117, 20, 0.10)",
+      bgSubtle: "rgba(212, 117, 20, 0.045)",
+      border: "rgba(212, 117, 20, 0.26)",
+    },
+    rose: {
+      fg: "#be3a38",
+      dot: "#d14946",
+      bar: "#d14946",
+      bg: "rgba(209, 73, 70, 0.09)",
+      bgSubtle: "rgba(209, 73, 70, 0.04)",
+      border: "rgba(209, 73, 70, 0.24)",
+    },
+    milestone: {
+      fg: "#1d6886",
+      bg: "rgba(29, 104, 134, 0.09)",
+      bgSubtle: "rgba(29, 104, 134, 0.065)",
+      border: "rgba(29, 104, 134, 0.22)",
+    },
+  },
+} as const;
+
+type OmicSidebarPalette = (typeof OMIC_PALETTE)["dark"] | (typeof OMIC_PALETTE)["light"];
+
 function getProjectInitials(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return "OW";
@@ -86,27 +155,30 @@ function getProjectInitials(name: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
-function getSessionStatusDot(s: OmicWorkSessionSummary): {
+function getSessionStatusDot(
+  s: OmicWorkSessionSummary,
+  pal: OmicSidebarPalette,
+): {
   color: string;
   labelZh: string;
   labelEn: string;
 } {
-  if (s.needsChangesDecisions > 0 || s.staleResults > 0) {
+  if (s.needsChangesDecisions > 0) {
     return {
-      color: "var(--amber)",
-      labelZh: "存在需修改决策或过期结果",
-      labelEn: "Needs changes or stale results",
+      color: pal.rose.dot,
+      labelZh: "存在需修改决策",
+      labelEn: "Decisions need changes",
     };
   }
-  if (s.pendingDecisions > 0 || s.pendingFeedbackCount > 0) {
+  if (s.staleResults > 0 || s.pendingDecisions > 0 || s.pendingFeedbackCount > 0) {
     return {
-      color: "var(--text-secondary)",
-      labelZh: "有待处理决策或待同步反馈",
-      labelEn: "Pending decisions or feedback",
+      color: pal.amber.dot,
+      labelZh: "有待处理决策或过期结果",
+      labelEn: "Pending decisions or stale results",
     };
   }
   return {
-    color: "var(--border-strong)",
+    color: pal.sage.dot,
     labelZh: "状态正常",
     labelEn: "Up to date",
   };
@@ -129,6 +201,7 @@ export function OmicWorkSidebar({
 }: OmicWorkSidebarProps) {
   const { tr } = useI18n();
   const { resolvedTheme, toggleTheme } = useTheme();
+  const pal = OMIC_PALETTE[resolvedTheme];
   const toast = useToast();
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -370,10 +443,11 @@ export function OmicWorkSidebar({
               (s) =>
                 s.pendingDecisions > 0 ||
                 s.needsChangesDecisions > 0 ||
-                s.staleResults > 0,
+                s.staleResults > 0 ||
+                s.pendingFeedbackCount > 0,
             );
-            const hasUrgent = proj.sessions.some(
-              (s) => s.needsChangesDecisions > 0 || s.staleResults > 0,
+            const hasNeedsChanges = proj.sessions.some(
+              (s) => s.needsChangesDecisions > 0,
             );
 
             return (
@@ -409,7 +483,7 @@ export function OmicWorkSidebar({
                   <span
                     className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
                     style={{
-                      backgroundColor: hasUrgent ? "var(--amber)" : "var(--text-muted)",
+                      backgroundColor: hasNeedsChanges ? pal.rose.dot : pal.amber.dot,
                     }}
                   />
                 )}
@@ -835,7 +909,7 @@ export function OmicWorkSidebar({
                         <>
                           {visibleSessions.map((sess) => {
                             const active = selectedSessionId === sess.id;
-                            const dot = getSessionStatusDot(sess);
+                            const dot = getSessionStatusDot(sess, pal);
                             const displayTitle =
                               sess.title.trim() || sess.goalTitle.trim() || sess.id;
 
@@ -878,7 +952,10 @@ export function OmicWorkSidebar({
                                 <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2">
                                   <span
                                     className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                    style={{ backgroundColor: dot.color }}
+                                    style={{
+                                      backgroundColor: dot.color,
+                                      opacity: active ? 1 : 0.78,
+                                    }}
                                     title={tr(dot.labelZh, dot.labelEn)}
                                   />
                                   <span
@@ -1020,9 +1097,9 @@ export function OmicWorkSidebar({
                         />
                       )}
                       <span
-                        className="shrink-0 font-mono text-[10.5px] tabular-nums"
+                        className="shrink-0 font-mono text-[10.5px] font-medium tabular-nums"
                         style={{
-                          color: isActive ? "var(--text-primary)" : "var(--text-muted)",
+                          color: item.stale ? pal.amber.fg : pal.milestone.fg,
                         }}
                       >
                         {item.id}
@@ -1035,13 +1112,14 @@ export function OmicWorkSidebar({
                       >
                         {item.title}
                       </span>
-                      {item.stale && (
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: "var(--amber)" }}
-                          title={tr("待重算", "Stale")}
-                        />
-                      )}
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: item.stale ? pal.amber.dot : pal.sage.dot,
+                          opacity: item.stale || isActive ? 0.95 : 0.7,
+                        }}
+                        title={item.stale ? tr("待重算", "Stale") : tr("有效", "Valid")}
+                      />
                     </button>
                   );
                 })

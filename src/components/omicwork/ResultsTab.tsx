@@ -26,6 +26,7 @@ import {
 } from "../../types/omicwork";
 import { formatOmicBytes, omicworkPreviewFile } from "../../lib/omicworkApi";
 import { useI18n } from "../I18nContext";
+import { useTheme } from "../ThemeContext";
 import { Badge, EmptyState, MarkdownView, cn } from "../SharedUi";
 import { ScanControlsBar } from "./ScanControlsBar";
 import type { PreviewTarget } from "./FilePreviewModal";
@@ -74,6 +75,206 @@ export interface ResultsTabProps {
 
 const FILES_SECTION_ID = "__files__";
 const FILES_DOM_ID = "omicwork-results-files";
+
+const OMIC_PALETTE = {
+  dark: {
+    sage: {
+      fg: "#72c479",
+      dot: "#65b86c",
+      bar: "#65b86c",
+      bg: "rgba(101, 184, 108, 0.14)",
+      bgSubtle: "rgba(101, 184, 108, 0.06)",
+      border: "rgba(114, 196, 121, 0.28)",
+    },
+    amber: {
+      fg: "#e09f5a",
+      dot: "#d6924a",
+      bar: "#d6924a",
+      bg: "rgba(214, 146, 74, 0.14)",
+      bgSubtle: "rgba(214, 146, 74, 0.06)",
+      border: "rgba(224, 159, 90, 0.28)",
+    },
+    rose: {
+      fg: "#e07a78",
+      dot: "#d46866",
+      bar: "#d46866",
+      bg: "rgba(212, 104, 102, 0.14)",
+      bgSubtle: "rgba(212, 104, 102, 0.06)",
+      border: "rgba(224, 122, 120, 0.28)",
+    },
+    milestone: {
+      fg: "#76b3c8",
+      bg: "rgba(118, 179, 200, 0.12)",
+      bgSubtle: "rgba(118, 179, 200, 0.09)",
+      border: "rgba(118, 179, 200, 0.25)",
+    },
+    decision: {
+      fg: "#89a7d6",
+      bg: "rgba(137, 167, 214, 0.11)",
+      border: "rgba(137, 167, 214, 0.24)",
+      rule: "rgba(137, 167, 214, 0.36)",
+    },
+    draft: {
+      fg: "#9aa8bc",
+      dot: "#8797ad",
+      bg: "rgba(154, 168, 188, 0.10)",
+      border: "rgba(154, 168, 188, 0.24)",
+    },
+    neutral: {
+      fg: "#8c929c",
+      dot: "#737984",
+      bg: "rgba(140, 146, 156, 0.10)",
+      border: "rgba(140, 146, 156, 0.22)",
+    },
+  },
+  light: {
+    sage: {
+      fg: "#1f7a37",
+      dot: "#2b9348",
+      bar: "#2b9348",
+      bg: "rgba(43, 147, 72, 0.10)",
+      bgSubtle: "rgba(43, 147, 72, 0.045)",
+      border: "rgba(43, 147, 72, 0.25)",
+    },
+    amber: {
+      fg: "#b45d09",
+      dot: "#d47514",
+      bar: "#d47514",
+      bg: "rgba(212, 117, 20, 0.10)",
+      bgSubtle: "rgba(212, 117, 20, 0.045)",
+      border: "rgba(212, 117, 20, 0.26)",
+    },
+    rose: {
+      fg: "#be3a38",
+      dot: "#d14946",
+      bar: "#d14946",
+      bg: "rgba(209, 73, 70, 0.09)",
+      bgSubtle: "rgba(209, 73, 70, 0.04)",
+      border: "rgba(209, 73, 70, 0.24)",
+    },
+    milestone: {
+      fg: "#1d6886",
+      bg: "rgba(29, 104, 134, 0.09)",
+      bgSubtle: "rgba(29, 104, 134, 0.065)",
+      border: "rgba(29, 104, 134, 0.22)",
+    },
+    decision: {
+      fg: "#2d5a9e",
+      bg: "rgba(45, 90, 158, 0.08)",
+      border: "rgba(45, 90, 158, 0.21)",
+      rule: "rgba(45, 90, 158, 0.34)",
+    },
+    draft: {
+      fg: "#4a5d78",
+      dot: "#627794",
+      bg: "rgba(74, 93, 120, 0.08)",
+      border: "rgba(74, 93, 120, 0.22)",
+    },
+    neutral: {
+      fg: "#5c6675",
+      dot: "#7a8596",
+      bg: "rgba(92, 102, 117, 0.08)",
+      border: "rgba(92, 102, 117, 0.20)",
+    },
+  },
+} as const;
+
+type OmicPalette = (typeof OMIC_PALETTE)["dark"] | (typeof OMIC_PALETTE)["light"];
+
+interface MilestoneStatusMeta {
+  label: string;
+  fg: string;
+  dot: string;
+  bg: string;
+  border: string;
+  isDraft: boolean;
+}
+
+function getMilestoneStatusMeta(
+  rawStatus: string,
+  pal: OmicPalette,
+  tr: (zh: string, en: string) => string,
+): MilestoneStatusMeta {
+  const normalized = rawStatus.trim().toLowerCase();
+  if (normalized === "stale") {
+    return {
+      label: tr("待重算", "Stale"),
+      fg: pal.amber.fg,
+      dot: pal.amber.dot,
+      bg: pal.amber.bg,
+      border: pal.amber.border,
+      isDraft: false,
+    };
+  }
+  if (normalized === "expired") {
+    return {
+      label: tr("已过期", "Expired"),
+      fg: pal.amber.fg,
+      dot: pal.amber.dot,
+      bg: pal.amber.bg,
+      border: pal.amber.border,
+      isDraft: false,
+    };
+  }
+  if (normalized === "needs_revision" || normalized === "needs_changes") {
+    return {
+      label: tr("需修订", "Needs revision"),
+      fg: pal.rose.fg,
+      dot: pal.rose.dot,
+      bg: pal.rose.bg,
+      border: pal.rose.border,
+      isDraft: false,
+    };
+  }
+  if (normalized === "draft") {
+    return {
+      label: tr("草稿", "Draft"),
+      fg: pal.draft.fg,
+      dot: pal.draft.dot,
+      bg: pal.draft.bg,
+      border: pal.draft.border,
+      isDraft: true,
+    };
+  }
+  if (normalized === "archived") {
+    return {
+      label: tr("已归档", "Archived"),
+      fg: pal.neutral.fg,
+      dot: pal.neutral.dot,
+      bg: pal.neutral.bg,
+      border: pal.neutral.border,
+      isDraft: false,
+    };
+  }
+  if (normalized === "superseded") {
+    return {
+      label: tr("已替代", "Superseded"),
+      fg: pal.neutral.fg,
+      dot: pal.neutral.dot,
+      bg: pal.neutral.bg,
+      border: pal.neutral.border,
+      isDraft: false,
+    };
+  }
+  if (normalized === "historical" || normalized === "history") {
+    return {
+      label: tr("历史", "Historical"),
+      fg: pal.neutral.fg,
+      dot: pal.neutral.dot,
+      bg: pal.neutral.bg,
+      border: pal.neutral.border,
+      isDraft: false,
+    };
+  }
+  return {
+    label: tr("有效", "Valid"),
+    fg: pal.sage.fg,
+    dot: pal.sage.dot,
+    bg: pal.sage.bg,
+    border: pal.sage.border,
+    isDraft: false,
+  };
+}
 
 function getMilestoneDomId(milestoneId: string): string {
   return `omicwork-milestone-${milestoneId}`;
@@ -157,11 +358,13 @@ function useLazyThumb(
 function EvidenceItemCard({
   sessionId,
   evidence,
+  pal,
   onPreviewFile,
   onOpenPath,
 }: {
   sessionId: string;
   evidence: ResultEvidenceRef;
+  pal: OmicPalette;
   onPreviewFile: (target: PreviewTarget) => void;
   onOpenPath: (path: string, revealInFolder?: boolean) => Promise<void>;
 }) {
@@ -277,9 +480,16 @@ function EvidenceItemCard({
             </Badge>
           )}
           {!evidence.exists && (
-            <Badge variant="amber" size="xs">
+            <span
+              className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-none whitespace-nowrap"
+              style={{
+                backgroundColor: pal.amber.bg,
+                borderColor: pal.amber.border,
+                color: pal.amber.fg,
+              }}
+            >
               {tr("路径缺失", "Missing")}
-            </Badge>
+            </span>
           )}
         </div>
       </div>
@@ -290,12 +500,14 @@ function EvidenceItemCard({
 function FigureGalleryTile({
   sessionId,
   asset,
+  pal,
   autoLoadThumb,
   onPreviewFile,
   onOpenPath,
 }: {
   sessionId: string;
   asset: BioAssetItem;
+  pal: OmicPalette;
   autoLoadThumb: boolean;
   onPreviewFile: (target: PreviewTarget) => void;
   onOpenPath: (path: string, revealInFolder?: boolean) => Promise<void>;
@@ -368,7 +580,7 @@ function FigureGalleryTile({
         {asset.status === "stale" && (
           <span
             className="absolute top-2 right-2 h-2 w-2 rounded-full"
-            style={{ backgroundColor: "var(--amber)" }}
+            style={{ backgroundColor: pal.amber.dot }}
             title={tr("上游决策变更，结果待更新", "Stale")}
           />
         )}
@@ -428,6 +640,7 @@ function MilestoneCard({
   result,
   decisions,
   results,
+  pal,
   collapsed,
   isHighlighted,
   onToggleCollapse,
@@ -441,6 +654,7 @@ function MilestoneCard({
   result: ResultItem;
   decisions: DecisionNode[];
   results: ResultItem[];
+  pal: OmicPalette;
   collapsed: boolean;
   isHighlighted: boolean;
   onToggleCollapse: (milestoneId: string) => void;
@@ -452,6 +666,7 @@ function MilestoneCard({
 }) {
   const { tr, isEn, fmtRelative } = useI18n();
   const isStale = result.status === "stale";
+  const statusMeta = getMilestoneStatusMeta(result.status as string, pal, tr);
   const assetCount = result.evidences.length || result.assetIds.length;
 
   const sections = [
@@ -488,9 +703,9 @@ function MilestoneCard({
       style={{
         backgroundColor: "var(--bg-surface)",
         borderColor: isHighlighted
-          ? "var(--accent-border)"
+          ? pal.milestone.border
           : isStale
-            ? "var(--amber-border)"
+            ? pal.amber.border
             : "var(--border-subtle)",
         boxShadow: "var(--shadow-card)",
       }}
@@ -524,11 +739,11 @@ function MilestoneCard({
           )}
 
           <span
-            className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums"
+            className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums"
             style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
+              backgroundColor: pal.milestone.bg,
+              borderColor: pal.milestone.border,
+              color: pal.milestone.fg,
             }}
           >
             {result.id}
@@ -547,33 +762,24 @@ function MilestoneCard({
             {result.title}
           </h3>
 
-          {isStale ? (
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none",
+              statusMeta.isDraft && "border-dashed",
+            )}
+            style={{
+              backgroundColor: statusMeta.bg,
+              borderColor: statusMeta.border,
+              color: statusMeta.fg,
+            }}
+          >
             <span
-              className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none"
-              style={{
-                backgroundColor: "var(--amber-soft)",
-                borderColor: "var(--amber-border)",
-                color: "var(--amber)",
-              }}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: "var(--amber)" }}
-              />
-              {tr("待重算", "Stale")}
-            </span>
-          ) : (
-            <span
-              className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none"
-              style={{
-                backgroundColor: "transparent",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-muted)",
-              }}
-            >
-              {tr("有效", "Valid")}
-            </span>
-          )}
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: statusMeta.dot }}
+              aria-hidden="true"
+            />
+            {statusMeta.label}
+          </span>
 
           {collapsed && result.summary && (
             <span
@@ -589,11 +795,14 @@ function MilestoneCard({
         <div className="flex shrink-0 items-center gap-2.5">
           {assetCount > 0 && (
             <span
-              className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums"
-              style={{ color: "var(--text-muted)" }}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                color: "var(--text-secondary)",
+              }}
               title={tr("挂载资产数", "Linked assets")}
             >
-              <Paperclip className="h-3 w-3" />
+              <Paperclip className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
               {assetCount}
             </span>
           )}
@@ -615,7 +824,7 @@ function MilestoneCard({
                 )
               }
             >
-              <Copy className="h-3 w-3" style={{ color: "var(--amber)" }} />
+              <Copy className="h-3 w-3" style={{ color: pal.amber.fg }} />
               <span className="hidden sm:inline">{tr("复制重算指令", "Copy Recompute")}</span>
             </button>
           )}
@@ -648,31 +857,60 @@ function MilestoneCard({
                     if (d) {
                       const needsAttention = d.status === "needs_changes";
                       const isPending = d.status === "pending_human";
+                      const isTinted = needsAttention || isPending;
+                      const dotColor = needsAttention
+                        ? pal.rose.dot
+                        : isPending
+                          ? pal.amber.dot
+                          : pal.sage.dot;
+                      const idColor = needsAttention
+                        ? pal.rose.fg
+                        : isPending
+                          ? pal.amber.fg
+                          : pal.decision.fg;
+                      const titleColor = needsAttention ? pal.rose.fg : pal.amber.fg;
                       return (
                         <button
                           key={depId}
                           type="button"
                           onClick={() => onJumpToDecision(d.id)}
                           title={`${d.id}: ${d.title}`}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            borderColor: needsAttention ? "var(--amber-border)" : "var(--border-subtle)",
-                            color: needsAttention ? "var(--amber)" : "var(--text-secondary)",
-                          }}
-                        >
-                          {(needsAttention || isPending) && (
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full"
-                              style={{
-                                backgroundColor: needsAttention
-                                  ? "var(--amber)"
-                                  : "var(--text-muted)",
-                              }}
-                            />
+                          className={cn(
+                            "group inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                            isTinted
+                              ? "hover:border-[var(--border-strong)] hover:opacity-90"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]",
                           )}
-                          <span className="font-mono font-medium">{d.id}</span>
-                          <span className="max-w-[160px] truncate">{d.title}</span>
+                          style={
+                            isTinted
+                              ? {
+                                  backgroundColor: needsAttention ? pal.rose.bg : pal.amber.bg,
+                                  borderColor: needsAttention ? pal.rose.border : pal.amber.border,
+                                }
+                              : undefined
+                          }
+                        >
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className="font-mono font-semibold tabular-nums"
+                            style={{ color: idColor }}
+                          >
+                            {d.id}
+                          </span>
+                          <span
+                            className={cn(
+                              "max-w-[180px] truncate transition-colors",
+                              !isTinted &&
+                                "text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]",
+                            )}
+                            style={isTinted ? { color: titleColor } : undefined}
+                          >
+                            {d.title}
+                          </span>
                         </button>
                       );
                     }
@@ -685,28 +923,53 @@ function MilestoneCard({
                           type="button"
                           onClick={() => onJumpToResult(r.id)}
                           title={`${r.id}: ${r.title}`}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            borderColor: depStale ? "var(--amber-border)" : "var(--border-subtle)",
-                            color: depStale ? "var(--amber)" : "var(--text-secondary)",
-                          }}
-                        >
-                          {depStale && (
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: "var(--amber)" }}
-                            />
+                          className={cn(
+                            "group inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                            depStale
+                              ? "hover:border-[var(--border-strong)] hover:opacity-90"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]",
                           )}
-                          <span className="font-mono font-medium">{r.id}</span>
-                          <span className="max-w-[160px] truncate">{r.title}</span>
+                          style={
+                            depStale
+                              ? {
+                                  backgroundColor: pal.amber.bg,
+                                  borderColor: pal.amber.border,
+                                }
+                              : undefined
+                          }
+                        >
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: depStale ? pal.amber.dot : pal.sage.dot,
+                            }}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className="font-mono font-semibold tabular-nums"
+                            style={{
+                              color: depStale ? pal.amber.fg : pal.milestone.fg,
+                            }}
+                          >
+                            {r.id}
+                          </span>
+                          <span
+                            className={cn(
+                              "max-w-[180px] truncate transition-colors",
+                              !depStale &&
+                                "text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]",
+                            )}
+                            style={depStale ? { color: pal.amber.fg } : undefined}
+                          >
+                            {r.title}
+                          </span>
                         </button>
                       );
                     }
                     return (
                       <span
                         key={depId}
-                        className="inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px]"
+                        className="inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] tabular-nums"
                         style={{
                           backgroundColor: "var(--bg-elevated)",
                           borderColor: "var(--border-subtle)",
@@ -727,11 +990,11 @@ function MilestoneCard({
             <div
               className="space-y-1 rounded-lg border px-3 py-2 text-[12px]"
               style={{
-                backgroundColor: "var(--amber-soft)",
-                borderColor: "var(--amber-border)",
+                backgroundColor: pal.amber.bg,
+                borderColor: pal.amber.border,
               }}
             >
-              <div className="flex items-center gap-1.5 font-medium" style={{ color: "var(--amber)" }}>
+              <div className="flex items-center gap-1.5 font-medium" style={{ color: pal.amber.fg }}>
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span>{tr("受上游决策变更影响，需重算更新", "Marked stale after upstream decision change")}</span>
               </div>
@@ -740,7 +1003,7 @@ function MilestoneCard({
                   <button
                     type="button"
                     className="mr-1.5 cursor-pointer font-mono font-medium underline underline-offset-2"
-                    style={{ color: "var(--amber)" }}
+                    style={{ color: pal.amber.fg }}
                     onClick={() => onJumpToDecision(sr.decisionId)}
                   >
                     {sr.decisionId}
@@ -767,21 +1030,24 @@ function MilestoneCard({
               <div
                 key={sec.num}
                 className={cn(
-                  "grid grid-cols-1 gap-1.5 py-3 sm:grid-cols-[172px_minmax(0,1fr)] sm:gap-5",
+                  "grid grid-cols-1 gap-1.5 py-3 sm:grid-cols-[184px_minmax(0,1fr)] sm:gap-5",
                   idx < sections.length - 1 && "border-b",
                 )}
                 style={{ borderColor: "var(--border-subtle)" }}
               >
-                <div className="flex items-baseline gap-2 pt-0.5">
+                <div className="flex items-center gap-2 self-start pt-0.5">
                   <span
-                    className="font-mono text-[11px] font-medium tabular-nums"
-                    style={{ color: "var(--text-muted)" }}
+                    className="inline-flex h-[18px] min-w-[22px] shrink-0 items-center justify-center rounded px-1 font-mono text-[10.5px] font-semibold leading-none tabular-nums"
+                    style={{
+                      backgroundColor: pal.milestone.bgSubtle,
+                      color: pal.milestone.fg,
+                    }}
                   >
                     {sec.num}
                   </span>
                   <h4
                     className="text-[12px] font-semibold leading-snug"
-                    style={{ color: "var(--text-secondary)" }}
+                    style={{ color: "var(--text-primary)", opacity: 0.88 }}
                   >
                     {sec.title}
                   </h4>
@@ -825,6 +1091,7 @@ function MilestoneCard({
                     key={ev.assetId || ev.path}
                     sessionId={sessionId}
                     evidence={ev}
+                    pal={pal}
                     onPreviewFile={onPreviewFile}
                     onOpenPath={onOpenPath}
                   />
@@ -865,6 +1132,8 @@ export function ResultsTab({
   onActiveSectionChange,
 }: ResultsTabProps) {
   const { tr, isEn } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const pal = OMIC_PALETTE[resolvedTheme];
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastJumpNonceRef = useRef<number | null>(null);
   const lastFocusIdRef = useRef<string | null>(null);
@@ -1093,7 +1362,7 @@ export function ResultsTab({
             className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
             onClick={() => onInvokeAiTask({ taskKind: "organize_milestone" })}
           >
-            <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
+            <Sparkles className="h-3.5 w-3.5" style={{ color: pal.milestone.fg }} />
             <span>{tr("整理阶段解读", "Organize Milestone")}</span>
           </button>
         </div>
@@ -1119,12 +1388,12 @@ export function ResultsTab({
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5"
           style={{
-            backgroundColor: "var(--amber-soft)",
-            borderColor: "var(--amber-border)",
+            backgroundColor: pal.amber.bg,
+            borderColor: pal.amber.border,
           }}
         >
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-[12.5px] font-medium" style={{ color: "var(--amber)" }}>
+            <div className="flex items-center gap-1.5 text-[12.5px] font-medium" style={{ color: pal.amber.fg }}>
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {tr(
@@ -1148,7 +1417,7 @@ export function ResultsTab({
               )
             }
           >
-            <Copy className="h-3 w-3" style={{ color: "var(--amber)" }} />
+            <Copy className="h-3 w-3" style={{ color: pal.amber.fg }} />
             <span>{tr("复制按 DAG 重算指令", "Copy Recompute All Stale")}</span>
           </button>
         </section>
@@ -1176,6 +1445,7 @@ export function ResultsTab({
               result={r}
               decisions={decisions}
               results={results}
+              pal={pal}
               collapsed={Boolean(collapsedMap[r.id])}
               isHighlighted={focusId === r.id || flashMilestoneId === r.id}
               onToggleCollapse={handleToggleCollapse}
@@ -1231,6 +1501,7 @@ export function ResultsTab({
                 key={asset.id}
                 sessionId={sessionId}
                 asset={asset}
+                pal={pal}
                 autoLoadThumb={idx < 12}
                 onPreviewFile={onPreviewFile}
                 onOpenPath={onOpenPath}
