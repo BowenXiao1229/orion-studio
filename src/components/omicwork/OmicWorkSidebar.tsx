@@ -6,6 +6,8 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Image as ImageIcon,
+  ListTree,
   Loader2,
   Moon,
   MoreHorizontal,
@@ -36,6 +38,20 @@ import { useToast } from "../ToastContext";
 import { ConfirmDialog, cn, getErrorMessage } from "../SharedUi";
 import { AnimatePresence, MotionPopover, PulseDot, SPRING_PILL, SPRING_SNAPPY, motion } from "../Motion";
 
+export interface OmicWorkResultsOutlineItem {
+  id: string;
+  title: string;
+  stale: boolean;
+}
+
+export interface OmicWorkResultsOutline {
+  visible: boolean;
+  sessionId: string;
+  milestones: OmicWorkResultsOutlineItem[];
+  filesCount: number;
+  activeSectionId: string | null;
+}
+
 export interface OmicWorkSidebarProps {
   expanded: boolean;
   projects: OmicWorkProject[];
@@ -47,6 +63,9 @@ export interface OmicWorkSidebarProps {
   onRefresh: () => void;
   onOpenSettingsMcp: () => void;
   onProjectsChanged: () => void;
+  resultsOutline?: OmicWorkResultsOutline | null;
+  onJumpToMilestone?: (milestoneId: string) => void;
+  onJumpToFiles?: () => void;
 }
 
 type StatusFilter = "all" | "pending" | "stale";
@@ -74,20 +93,20 @@ function getSessionStatusDot(s: OmicWorkSessionSummary): {
 } {
   if (s.needsChangesDecisions > 0 || s.staleResults > 0) {
     return {
-      color: "var(--danger)",
+      color: "var(--amber)",
       labelZh: "存在需修改决策或过期结果",
       labelEn: "Needs changes or stale results",
     };
   }
   if (s.pendingDecisions > 0 || s.pendingFeedbackCount > 0) {
     return {
-      color: "var(--amber)",
-      labelZh: "有待拍板决策或待同步反馈",
+      color: "var(--text-secondary)",
+      labelZh: "有待处理决策或待同步反馈",
       labelEn: "Pending decisions or feedback",
     };
   }
   return {
-    color: "var(--emerald)",
+    color: "var(--border-strong)",
     labelZh: "状态正常",
     labelEn: "Up to date",
   };
@@ -104,6 +123,9 @@ export function OmicWorkSidebar({
   onRefresh,
   onOpenSettingsMcp,
   onProjectsChanged,
+  resultsOutline,
+  onJumpToMilestone,
+  onJumpToFiles,
 }: OmicWorkSidebarProps) {
   const { tr } = useI18n();
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -121,6 +143,7 @@ export function OmicWorkSidebar({
   const [deletingProject, setDeletingProject] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [creatingSessionFor, setCreatingSessionFor] = useState<string | null>(null);
+  const [outlineExpanded, setOutlineExpanded] = useState(true);
 
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -371,13 +394,13 @@ export function OmicWorkSidebar({
                   !hasActiveSession && "hover:bg-[var(--bg-hover)]",
                 )}
                 style={{
-                  backgroundColor: hasActiveSession ? "var(--accent-soft)" : "transparent",
-                  color: hasActiveSession ? "var(--accent)" : "var(--text-secondary)",
+                  backgroundColor: hasActiveSession ? "var(--bg-active)" : "transparent",
+                  color: hasActiveSession ? "var(--text-primary)" : "var(--text-secondary)",
                 }}
               >
                 {hasActiveSession && (
                   <span
-                    className="orion-sidebar-active-bar pointer-events-none absolute top-2 bottom-2 -left-1.5 w-[3px] rounded-r-full"
+                    className="orion-sidebar-active-bar pointer-events-none absolute top-2 bottom-2 -left-1.5 w-[2.5px] rounded-r-full"
                     style={{ backgroundColor: "var(--accent)" }}
                   />
                 )}
@@ -386,7 +409,7 @@ export function OmicWorkSidebar({
                   <span
                     className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
                     style={{
-                      backgroundColor: hasUrgent ? "var(--danger)" : "var(--amber)",
+                      backgroundColor: hasUrgent ? "var(--amber)" : "var(--text-muted)",
                     }}
                   />
                 )}
@@ -516,7 +539,7 @@ export function OmicWorkSidebar({
             className={cn(
               "orion-btn-ghost h-6 w-6 p-0",
               (searchOpen || statusFilter !== "all") &&
-                "bg-[var(--accent-soft)] text-[var(--accent)]",
+                "bg-[var(--bg-active)] text-[var(--text-primary)]",
             )}
           >
             <Search className="h-3.5 w-3.5" />
@@ -564,8 +587,8 @@ export function OmicWorkSidebar({
             {(
               [
                 ["all", tr("全部", "All"), tr("全部会话", "All sessions")],
-                ["pending", tr("待拍板", "Pending"), tr("有待拍板决策或反馈", "Pending decisions or feedback")],
-                ["stale", tr("需改", "Stale"), tr("需修改决策或过期结果", "Needs changes or stale results")],
+                ["pending", tr("待处理", "Pending"), tr("有待决策或待同步反馈", "Pending decisions or feedback")],
+                ["stale", tr("待更新", "Stale"), tr("需修改决策或过期结果", "Needs changes or stale results")],
               ] as const
             ).map(([key, label, tip]) => (
               <button
@@ -578,10 +601,10 @@ export function OmicWorkSidebar({
                 )}
                 style={{
                   backgroundColor:
-                    statusFilter === key ? "var(--accent-soft)" : "var(--bg-elevated)",
+                    statusFilter === key ? "var(--bg-active)" : "var(--bg-elevated)",
                   borderColor:
-                    statusFilter === key ? "var(--accent-border)" : "var(--border-subtle)",
-                  color: statusFilter === key ? "var(--accent)" : "var(--text-secondary)",
+                    statusFilter === key ? "var(--border-strong)" : "var(--border-subtle)",
+                  color: statusFilter === key ? "var(--text-primary)" : "var(--text-secondary)",
                 }}
               >
                 {label}
@@ -681,16 +704,12 @@ export function OmicWorkSidebar({
                         {collapsed ? (
                           <Folder
                             className="h-3.5 w-3.5 shrink-0"
-                            style={{
-                              color: proj.pinned ? "var(--accent)" : "var(--text-secondary)",
-                            }}
+                            style={{ color: "var(--text-secondary)" }}
                           />
                         ) : (
                           <FolderOpen
                             className="h-3.5 w-3.5 shrink-0"
-                            style={{
-                              color: proj.pinned ? "var(--accent)" : "var(--text-secondary)",
-                            }}
+                            style={{ color: "var(--text-secondary)" }}
                           />
                         )}
                         <span
@@ -702,7 +721,7 @@ export function OmicWorkSidebar({
                         {proj.pinned && (
                           <Pin
                             className="h-2.5 w-2.5 shrink-0"
-                            style={{ color: "var(--accent)" }}
+                            style={{ color: "var(--text-muted)" }}
                           />
                         )}
                       </button>
@@ -836,7 +855,7 @@ export function OmicWorkSidebar({
                                   !active && "hover:bg-[var(--bg-hover)]",
                                 )}
                                 style={{
-                                  color: active ? "var(--accent)" : "var(--text-secondary)",
+                                  color: active ? "var(--text-primary)" : "var(--text-secondary)",
                                 }}
                               >
                                 {active && (
@@ -845,12 +864,12 @@ export function OmicWorkSidebar({
                                       layoutId="omicwork-sidebar-active"
                                       transition={SPRING_PILL}
                                       className="orion-sidebar-active-pill pointer-events-none absolute inset-0 rounded-lg"
-                                      style={{ backgroundColor: "var(--accent-soft)" }}
+                                      style={{ backgroundColor: "var(--bg-active)" }}
                                     />
                                     <motion.span
                                       layoutId="omicwork-sidebar-bar"
                                       transition={SPRING_PILL}
-                                      className="orion-sidebar-active-bar pointer-events-none absolute top-1.5 bottom-1.5 -left-1.5 w-[3px] rounded-r-full"
+                                      className="orion-sidebar-active-bar pointer-events-none absolute top-1.5 bottom-1.5 -left-1.5 w-[2.5px] rounded-r-full"
                                       style={{ backgroundColor: "var(--accent)" }}
                                     />
                                   </>
@@ -865,7 +884,7 @@ export function OmicWorkSidebar({
                                   <span
                                     className={cn(
                                       "truncate text-[12px]",
-                                      active ? "font-semibold" : "font-normal",
+                                      active ? "font-medium" : "font-normal",
                                     )}
                                   >
                                     {displayTitle}
@@ -875,8 +894,8 @@ export function OmicWorkSidebar({
                                 <span
                                   className="relative z-10 shrink-0 font-mono text-[10.5px] tabular-nums"
                                   style={{
-                                    color: active ? "var(--accent)" : "var(--text-muted)",
-                                    opacity: active ? 0.9 : 0.78,
+                                    color: active ? "var(--text-secondary)" : "var(--text-muted)",
+                                    opacity: active ? 0.95 : 0.78,
                                   }}
                                 >
                                   {formatCompactAge(sess.updatedAt)}
@@ -925,6 +944,163 @@ export function OmicWorkSidebar({
           </div>
         )}
       </div>
+
+      {/* Bottom-left Results Outline Panel (visible only on Results & Figures tab) */}
+      {resultsOutline?.visible &&
+        (!selectedSessionId || resultsOutline.sessionId === selectedSessionId) && (
+        <section
+          aria-label={tr("结果大纲", "Results outline")}
+          className="flex max-h-[42%] shrink-0 flex-col overflow-hidden"
+          style={{
+            borderTop: "var(--chrome-border-w, 1px) solid var(--sidebar-border, var(--border-subtle))",
+          }}
+        >
+          <button
+            type="button"
+            aria-expanded={outlineExpanded}
+            onClick={() => setOutlineExpanded((v) => !v)}
+            className="flex shrink-0 cursor-pointer items-center justify-between gap-1.5 px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {outlineExpanded ? (
+                <ChevronDown className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
+              )}
+              <ListTree className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
+              <span
+                className="truncate text-[11px] font-semibold tracking-wider uppercase"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {tr("大纲", "Outline")}
+              </span>
+            </div>
+            <span
+              className="shrink-0 rounded px-1 py-px font-mono text-[10px] tabular-nums"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {resultsOutline.milestones.length}
+            </span>
+          </button>
+
+          {outlineExpanded && (
+            <div className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-2 pb-2">
+              {resultsOutline.milestones.length === 0 ? (
+                <div
+                  className="px-2 py-1 text-[11px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {tr("暂无里程碑", "No milestones yet")}
+                </div>
+              ) : (
+                resultsOutline.milestones.map((item) => {
+                  const isActive = resultsOutline.activeSectionId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onJumpToMilestone?.(item.id)}
+                      title={`${item.id} ${item.title}`}
+                      className={cn(
+                        "relative flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left transition-colors",
+                        !isActive && "hover:bg-[var(--bg-hover)]",
+                      )}
+                      style={{
+                        backgroundColor: isActive ? "var(--bg-active)" : "transparent",
+                        color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {isActive && (
+                        <span
+                          className="pointer-events-none absolute top-1.5 bottom-1.5 left-0 w-[2px] rounded-r-full"
+                          style={{ backgroundColor: "var(--accent)" }}
+                        />
+                      )}
+                      <span
+                        className="shrink-0 font-mono text-[10.5px] tabular-nums"
+                        style={{
+                          color: isActive ? "var(--text-primary)" : "var(--text-muted)",
+                        }}
+                      >
+                        {item.id}
+                      </span>
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-[11.5px]",
+                          isActive ? "font-medium" : "font-normal",
+                        )}
+                      >
+                        {item.title}
+                      </span>
+                      {item.stale && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: "var(--amber)" }}
+                          title={tr("待重算", "Stale")}
+                        />
+                      )}
+                    </button>
+                  );
+                })
+              )}
+
+              <div
+                className="my-1 border-t"
+                style={{ borderColor: "var(--border-subtle)" }}
+              />
+
+              {(() => {
+                const isFilesActive = resultsOutline.activeSectionId === "__files__";
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToFiles?.()}
+                    title={tr("图表与结果文件", "Figures & Output Files")}
+                    className={cn(
+                      "relative flex h-7 w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 text-left transition-colors",
+                      !isFilesActive && "hover:bg-[var(--bg-hover)]",
+                    )}
+                    style={{
+                      backgroundColor: isFilesActive ? "var(--bg-active)" : "transparent",
+                      color: isFilesActive ? "var(--text-primary)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {isFilesActive && (
+                      <span
+                        className="pointer-events-none absolute top-1.5 bottom-1.5 left-0 w-[2px] rounded-r-full"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      />
+                    )}
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <ImageIcon
+                        className="h-3 w-3 shrink-0"
+                        style={{ color: isFilesActive ? "var(--text-primary)" : "var(--text-muted)" }}
+                      />
+                      <span
+                        className={cn(
+                          "truncate text-[11.5px]",
+                          isFilesActive ? "font-medium" : "font-normal",
+                        )}
+                      >
+                        {tr("图表与结果文件", "Figures & Output Files")}
+                      </span>
+                    </div>
+                    <span
+                      className="shrink-0 font-mono text-[10.5px] tabular-nums"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {resultsOutline.filesCount}
+                    </span>
+                  </button>
+                );
+              })()}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Bottom Footer: Live MCP Pill + Theme + Settings */}
       <div

@@ -74,11 +74,11 @@ export function ScanControlsBar({
   return (
     <div
       className={cn(
-        "flex flex-col gap-1.5 rounded-xl border px-3 py-2",
+        "flex flex-col gap-1.5 rounded-lg border px-3 py-2",
         className,
       )}
       style={{
-        backgroundColor: "var(--bg-elevated)",
+        backgroundColor: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",
       }}
     >
@@ -89,10 +89,20 @@ export function ScanControlsBar({
             style={{ color: "var(--text-secondary)" }}
           >
             <FolderSearch className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
-            {tr("扫描范围", "Scan scope")}:
+            {tr("扫描范围", "Scan scope")}
           </span>
+          <span
+            className="h-3 w-px shrink-0"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+            aria-hidden="true"
+          />
           {effectiveScopeDisplay ? (
-            <Badge variant="default" size="xs" className="font-mono" title={effectiveScopeDisplay}>
+            <Badge
+              variant="muted"
+              size="xs"
+              className="max-w-[260px] truncate font-mono"
+              title={effectiveScopeDisplay}
+            >
               {effectiveScopeDisplay}
             </Badge>
           ) : (
@@ -136,7 +146,7 @@ export function ScanControlsBar({
             {busyScan ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <ScanSearch className="h-3.5 w-3.5" />
+              <ScanSearch className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
             )}
             <span>{busyScan ? tr("扫描中...", "Scanning...") : tr("扫描工作区", "Scan workspace")}</span>
           </button>
@@ -161,7 +171,7 @@ export function ScanControlsBar({
       </div>
 
       {clearedCount !== null && (
-        <p className="text-[11px]" style={{ color: "var(--emerald)" }}>
+        <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
           {tr(
             "已清空 {count} 个扫描项（AI 登记资产已完整保留）。",
             "Cleared {count} scanned items (agent-registered assets preserved).",

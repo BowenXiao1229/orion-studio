@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Database,
@@ -13,11 +15,13 @@ import {
   FolderPlus,
   LayoutDashboard,
   Loader2,
+  PanelRight,
   Pencil,
   Plug,
   RefreshCw,
   StickyNote,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import type {
   OmicWorkProject,
@@ -34,6 +38,7 @@ import {
   omicworkClearScanned,
   omicworkCreateProject,
   omicworkCreateSession,
+  omicworkDeletePendingFeedback,
   omicworkDeleteSession,
   omicworkExportMarkdown,
   omicworkGetSession,
@@ -42,14 +47,13 @@ import {
   omicworkRequestDecisionChange,
   omicworkSaveNote,
   omicworkScanWorkspace,
-  omicworkSubmitDecision,
   omicworkUpdateGoal,
   resolveOmicOpenTarget,
 } from "../lib/omicworkApi";
 import { isTauriRuntime, pickDirectory, saveFile } from "../lib/tauri";
 import { useI18n } from "../components/I18nContext";
 import { useToast } from "../components/ToastContext";
-import { Badge, ConfirmDialog, cn, getErrorMessage } from "../components/SharedUi";
+import { ConfirmDialog, cn, getErrorMessage } from "../components/SharedUi";
 import { ActivePill, DocumentStage, PulseDot } from "../components/Motion";
 import { OmicWorkLogo } from "../components/omicwork/OmicWorkLogo";
 import { OverviewTab } from "../components/omicwork/OverviewTab";
@@ -59,6 +63,31 @@ import { ResultsTab } from "../components/omicwork/ResultsTab";
 import { NotesTab, type SaveNotePayload } from "../components/omicwork/NotesTab";
 import { FilesTab } from "../components/omicwork/FilesTab";
 import { FilePreviewModal, type PreviewTarget } from "../components/omicwork/FilePreviewModal";
+import {
+  OmicWorkAiDrawer,
+  type OmicWorkAiTrigger,
+  type OmicWorkAiTriggerParams,
+} from "../components/omicwork/OmicWorkAiDrawer";
+
+export interface OmicWorkResultsOutlineItem {
+  id: string;
+  title: string;
+  stale: boolean;
+}
+
+export interface OmicWorkResultsOutline {
+  visible: boolean;
+  sessionId: string;
+  milestones: OmicWorkResultsOutlineItem[];
+  filesCount: number;
+  activeSectionId: string | null;
+}
+
+export interface OmicWorkOutlineJumpRequest {
+  targetType: "milestone" | "files";
+  milestoneId?: string;
+  nonce: number;
+}
 
 export interface OmicWorkPageProps {
   projects: OmicWorkProject[];
@@ -68,6 +97,8 @@ export interface OmicWorkPageProps {
   onSelectSession: (sessionId: string | null) => void;
   onProjectsChanged: () => void;
   onOpenSettingsMcp: () => void;
+  outlineJumpRequest?: OmicWorkOutlineJumpRequest | null;
+  onResultsOutlineChange?: (outline: OmicWorkResultsOutline | null) => void;
 }
 
 export function OmicWorkPage({
@@ -78,6 +109,8 @@ export function OmicWorkPage({
   onSelectSession,
   onProjectsChanged,
   onOpenSettingsMcp,
+  outlineJumpRequest,
+  onResultsOutlineChange,
 }: OmicWorkPageProps) {
   const { tr, fmtRelative } = useI18n();
   const toast = useToast();
@@ -89,6 +122,16 @@ export function OmicWorkPage({
   const [activeTab, setActiveTab] = useState<OmicWorkTab>("overview");
   const [focusId, setFocusId] = useState<string | null>(null);
 
+  // Results outline tracking
+  const [activeResultSectionId, setActiveResultSectionId] = useState<string | null>(null);
+  const [localJumpRequest, setLocalJumpRequest] = useState<OmicWorkOutlineJumpRequest | null>(null);
+  const localJumpNonceRef = useRef(0);
+
+  // Built-in AI drawer state
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiTrigger, setAiTrigger] = useState<OmicWorkAiTrigger | null>(null);
+  const aiTriggerNonceRef = useRef(0);
+
   // Header actions state
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -97,8 +140,10 @@ export function OmicWorkPage({
   const [deletingSession, setDeletingSession] = useState(false);
 
   // Feedback banner state
+  const [feedbackExpanded, setFeedbackExpanded] = useState(false);
   const [copyingFeedbackPrompt, setCopyingFeedbackPrompt] = useState(false);
   const [dismissingFeedback, setDismissingFeedback] = useState(false);
+  const [deletingFeedbackIds, setDeletingFeedbackIds] = useState<Set<string>>(new Set());
 
   // Scanner state
   const [busyScan, setBusyScan] = useState(false);
@@ -111,22 +156,19 @@ export function OmicWorkPage({
   // Preview Modal
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
-  const loadSession = useCallback(
-    async (id: string, silent = false) => {
-      if (!isTauriRuntime()) return;
-      if (!silent) setLoading(true);
-      setLoadError(null);
-      try {
-        const detail = await omicworkGetSession(id);
-        setSession(detail);
-      } catch (err) {
-        setLoadError(getErrorMessage(err));
-      } finally {
-        if (!silent) setLoading(false);
-      }
-    },
-    [],
-  );
+  const loadSession = useCallback(async (id: string, silent = false) => {
+    if (!isTauriRuntime()) return;
+    if (!silent) setLoading(true);
+    setLoadError(null);
+    try {
+      const detail = await omicworkGetSession(id);
+      setSession(detail);
+    } catch (err) {
+      setLoadError(getErrorMessage(err));
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!selectedSessionId) {
@@ -134,13 +176,71 @@ export function OmicWorkPage({
       setLoadError(null);
       setLastScanSummary(null);
       setEditingTitle(false);
+      setActiveResultSectionId(null);
+      setFeedbackExpanded(false);
       return;
     }
     setLastScanSummary(null);
     setFocusId(null);
     setEditingTitle(false);
+    setActiveResultSectionId(null);
+    setLocalJumpRequest(null);
+    setFeedbackExpanded(false);
     void loadSession(selectedSessionId);
   }, [selectedSessionId, loadSession]);
+
+  // Reset active section and stale jump requests when switching away from results tab
+  useEffect(() => {
+    if (activeTab !== "results") {
+      setActiveResultSectionId(null);
+      setLocalJumpRequest(null);
+    }
+  }, [activeTab]);
+
+  // Keep sidebar outline in sync with active results tab
+  const resultsOutline = useMemo<OmicWorkResultsOutline | null>(() => {
+    if (!session || activeTab !== "results") return null;
+    const filesCount = session.assets.filter((a) => a.category === "result").length;
+    return {
+      visible: true,
+      sessionId: session.id,
+      milestones: session.results.map((r) => ({
+        id: r.id,
+        title: r.title,
+        stale: r.status === "stale",
+      })),
+      filesCount,
+      activeSectionId: activeResultSectionId,
+    };
+  }, [session, activeTab, activeResultSectionId]);
+
+  useEffect(() => {
+    onResultsOutlineChange?.(resultsOutline);
+  }, [resultsOutline, onResultsOutlineChange]);
+
+  useEffect(() => {
+    return () => {
+      onResultsOutlineChange?.(null);
+    };
+  }, [onResultsOutlineChange]);
+
+  // Respond immediately to outline jump highlight
+  useEffect(() => {
+    if (!outlineJumpRequest) return;
+    if (outlineJumpRequest.targetType === "milestone" && outlineJumpRequest.milestoneId) {
+      setActiveResultSectionId(outlineJumpRequest.milestoneId);
+    } else if (outlineJumpRequest.targetType === "files") {
+      setActiveResultSectionId("__files__");
+    }
+  }, [outlineJumpRequest]);
+
+  const effectiveJumpRequest = useMemo<OmicWorkOutlineJumpRequest | null>(() => {
+    const external = outlineJumpRequest ?? null;
+    if (!external && !localJumpRequest) return null;
+    if (external && !localJumpRequest) return external;
+    if (!external && localJumpRequest) return localJumpRequest;
+    return localJumpRequest!.nonce >= external!.nonce ? localJumpRequest : external;
+  }, [outlineJumpRequest, localJumpRequest]);
 
   // Live refresh whenever MCP (HTTP or stdio) or the 3s SQLite revision fallback updates the session
   useEffect(() => {
@@ -175,6 +275,13 @@ export function OmicWorkPage({
     [session?.pendingFeedback],
   );
 
+  // Auto-collapse expanded feedback list when empty
+  useEffect(() => {
+    if (unconsumedFeedback.length === 0 && feedbackExpanded) {
+      setFeedbackExpanded(false);
+    }
+  }, [unconsumedFeedback.length, feedbackExpanded]);
+
   const showFeedbackBanner = Boolean(
     session &&
       (unconsumedFeedback.length > 0 ||
@@ -203,6 +310,19 @@ export function OmicWorkPage({
     [toast, tr],
   );
 
+  const handleInvokeAiTask = useCallback((params: OmicWorkAiTriggerParams) => {
+    setAiDrawerOpen(true);
+    aiTriggerNonceRef.current += 1;
+    setAiTrigger({
+      ...params,
+      nonce: aiTriggerNonceRef.current,
+    });
+  }, []);
+
+  const handleAiTriggerHandled = useCallback((nonce: number) => {
+    setAiTrigger((curr) => (curr && curr.nonce === nonce ? null : curr));
+  }, []);
+
   const handleCopyFeedbackBannerPrompt = async () => {
     if (!session || copyingFeedbackPrompt) return;
     setCopyingFeedbackPrompt(true);
@@ -210,7 +330,7 @@ export function OmicWorkPage({
       const prompt = await omicworkBuildFeedbackPrompt(session.id);
       await handleCopyPrompt(
         prompt,
-        tr("已复制结构化回发指令，可一键粘贴到 Antigravity / Codex", "Structured AI feedback prompt copied"),
+        tr("已复制结构化回发指令，可粘贴到外部 AI Harness", "Structured feedback prompt copied"),
       );
     } catch (err) {
       toast.error(getErrorMessage(err), tr("生成回发指令失败", "Failed to build feedback prompt"));
@@ -230,13 +350,70 @@ export function OmicWorkPage({
       });
       setSession(updated);
       onProjectsChanged();
-      toast.success(tr("已标记反馈为已同步", "Marked feedback as synced"));
+      toast.success(tr("已标记反馈为已处理", "Marked feedback as handled"));
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
       setDismissingFeedback(false);
     }
   };
+
+  const handleDeletePendingFeedback = useCallback(
+    async (feedbackId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!session) return { ok: false, error: tr("无活动会话", "No active session") };
+      if (deletingFeedbackIds.has(feedbackId)) return { ok: false };
+
+      setDeletingFeedbackIds((prev) => new Set(prev).add(feedbackId));
+      try {
+        const res = await omicworkDeletePendingFeedback({
+          sessionId: session.id,
+          feedbackId,
+        });
+        setSession(extractSessionDetail(res));
+        onProjectsChanged();
+
+        if (res.restoredDecisionId) {
+          const statusLabel =
+            res.restoredDecisionStatus === "decided"
+              ? tr("已拍板", "decided")
+              : res.restoredDecisionStatus === "pending_human"
+                ? tr("待拍板", "pending")
+                : res.restoredDecisionStatus || "";
+          toast.success(
+            res.clearedStaleResults.length > 0
+              ? tr(
+                  "已撤销修改意见，{id} 已恢复为{status}，并解除 {count} 项过期标记",
+                  "Revoked change request; restored {id} to {status} and cleared {count} stale mark(s)",
+                  {
+                    id: res.restoredDecisionId,
+                    status: statusLabel,
+                    count: res.clearedStaleResults.length,
+                  },
+                )
+              : tr(
+                  "已撤销修改意见，{id} 已恢复为{status}",
+                  "Revoked change request; restored {id} to {status}",
+                  { id: res.restoredDecisionId, status: statusLabel },
+                ),
+          );
+        } else {
+          toast.success(tr("已撤销该条待同步意见", "Pending feedback revoked"));
+        }
+        return { ok: true };
+      } catch (err) {
+        const msg = getErrorMessage(err);
+        toast.error(msg, tr("撤销修改意见失败", "Failed to revoke feedback"));
+        return { ok: false, error: msg };
+      } finally {
+        setDeletingFeedbackIds((prev) => {
+          const next = new Set(prev);
+          next.delete(feedbackId);
+          return next;
+        });
+      }
+    },
+    [session, deletingFeedbackIds, onProjectsChanged, toast, tr],
+  );
 
   const handleCommitTitle = async () => {
     if (!session) return;
@@ -312,43 +489,6 @@ export function OmicWorkPage({
     }
   };
 
-  const handleSubmitDecision = async (
-    decisionId: string,
-    selectedOption: string,
-    humanNote?: string,
-  ) => {
-    if (!session) return { ok: false, newlyStaleResults: [], newlyStaleAssets: [] };
-    try {
-      const res = await omicworkSubmitDecision({
-        sessionId: session.id,
-        decisionId,
-        selectedOption,
-        humanNote,
-      });
-      const updated = extractSessionDetail(res);
-      setSession(updated);
-      onProjectsChanged();
-      const newlyStaleResults =
-        "newlyStaleResults" in res && Array.isArray(res.newlyStaleResults)
-          ? res.newlyStaleResults
-          : [];
-      const newlyStaleAssets =
-        "newlyStaleAssets" in res && Array.isArray(res.newlyStaleAssets)
-          ? res.newlyStaleAssets
-          : [];
-      toast.success(
-        tr("已确认决策 {id} → 方案 {opt}", "Confirmed {id} → Option {opt}", {
-          id: decisionId,
-          opt: selectedOption,
-        }),
-      );
-      return { ok: true, newlyStaleResults, newlyStaleAssets };
-    } catch (err) {
-      toast.error(getErrorMessage(err), tr("提交决策失败", "Failed to submit decision"));
-      return { ok: false, newlyStaleResults: [], newlyStaleAssets: [] };
-    }
-  };
-
   const handleRequestDecisionChange = async (
     decisionId: string,
     feedback: string,
@@ -376,11 +516,11 @@ export function OmicWorkPage({
       toast.warning(
         newlyStaleResults.length > 0
           ? tr(
-              "已标记 {id} 需修改，并级联标红 {count} 个下游结果",
+              "已标记 {id} 需修改，并标记 {count} 个下游结果过期",
               "Flagged {id} needs changes ({count} downstream results marked stale)",
               { id: decisionId, count: newlyStaleResults.length },
             )
-          : tr("已记录 {id} 修改意见，可一键复制回发给 AI", "Saved change request for {id}", {
+          : tr("已记录 {id} 修改意见，可随时撤销或回发给 AI", "Saved change request for {id}", {
               id: decisionId,
             }),
       );
@@ -392,24 +532,27 @@ export function OmicWorkPage({
     }
   };
 
-  const handleSaveNote = async (payload: SaveNotePayload): Promise<boolean> => {
-    if (!session) return false;
-    try {
-      const res = await omicworkSaveNote({
-        sessionId: session.id,
-        ...payload,
-      });
-      setSession(extractSessionDetail(res));
-      onProjectsChanged();
-      toast.success(
-        payload.delete ? tr("已删除笔记", "Note deleted") : tr("笔记已保存", "Note saved"),
-      );
-      return true;
-    } catch (err) {
-      toast.error(getErrorMessage(err), tr("保存笔记失败", "Failed to save note"));
-      return false;
-    }
-  };
+  const handleSaveNote = useCallback(
+    async (payload: SaveNotePayload): Promise<boolean> => {
+      if (!session) return false;
+      try {
+        const res = await omicworkSaveNote({
+          sessionId: session.id,
+          ...payload,
+        });
+        setSession(extractSessionDetail(res));
+        onProjectsChanged();
+        toast.success(
+          payload.delete ? tr("已删除笔记", "Note deleted") : tr("笔记已保存", "Note saved"),
+        );
+        return true;
+      } catch (err) {
+        toast.error(getErrorMessage(err), tr("保存笔记失败", "Failed to save note"));
+        return false;
+      }
+    },
+    [session, onProjectsChanged, toast, tr],
+  );
 
   const handleScanWorkspace = async (subDir?: string): Promise<{ ok: boolean }> => {
     if (!session || busyScan) return { ok: false };
@@ -476,10 +619,27 @@ export function OmicWorkPage({
     setFocusId(decisionId);
   };
 
-  const handleJumpToResult = (resultId: string) => {
+  const handleJumpToResult = useCallback((resultId?: string) => {
     setActiveTab("results");
-    setFocusId(resultId);
-  };
+    setFocusId(resultId ?? null);
+    if (resultId) {
+      localJumpNonceRef.current = Math.max(Date.now(), localJumpNonceRef.current + 1);
+      setLocalJumpRequest({
+        targetType: "milestone",
+        milestoneId: resultId,
+        nonce: localJumpNonceRef.current,
+      });
+      setActiveResultSectionId(resultId);
+    }
+  }, []);
+
+  const handleMilestoneApplied = useCallback(
+    (updatedSession: OmicWorkSessionDetail) => {
+      setSession(updatedSession);
+      onProjectsChanged();
+    },
+    [onProjectsChanged],
+  );
 
   const handleCreateLocalProjectFromEmpty = async () => {
     if (!isTauriRuntime() || creatingProject) return;
@@ -512,25 +672,25 @@ export function OmicWorkPage({
 
     return (
       <div className="flex h-full w-full items-center justify-center overflow-y-auto p-6">
-        <div className="w-full max-w-xl space-y-5">
+        <div className="w-full max-w-xl space-y-4">
           <div className="flex flex-col items-center text-center">
             <div
-              className="mb-3.5 flex h-16 w-16 items-center justify-center rounded-2xl border shadow-sm"
+              className="mb-3.5 flex h-14 w-14 items-center justify-center rounded-2xl border"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
               }}
             >
-              <OmicWorkLogo size={42} />
+              <OmicWorkLogo size={36} />
             </div>
             <h1
-              className="text-[20px] font-semibold tracking-tight"
+              className="text-[19px] font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
             >
               {tr("OmicWork 生信决策工作台", "OmicWork Bioinformatics Workbench")}
             </h1>
             <p
-              className="mt-1.5 max-w-md text-[13px] leading-relaxed"
+              className="mt-1.5 max-w-md text-[12.5px] leading-relaxed"
               style={{ color: "var(--text-secondary)" }}
             >
               {tr(
@@ -544,11 +704,11 @@ export function OmicWorkPage({
           <div className="orion-card flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
                 style={{
-                  backgroundColor: mcpRunning ? "var(--emerald-soft)" : "var(--amber-soft)",
-                  borderColor: mcpRunning ? "var(--emerald-border)" : "var(--amber-border)",
-                  color: mcpRunning ? "var(--emerald)" : "var(--amber)",
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-secondary)",
                 }}
               >
                 <Plug className="h-4 w-4" />
@@ -566,10 +726,16 @@ export function OmicWorkPage({
                       : tr("MCP HTTP 服务未开启（Stdio 仍可用）", "HTTP MCP Off (Stdio Available)")}
                   </span>
                 </div>
-                <p className="mt-0.5 truncate font-mono text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                <p
+                  className="mt-0.5 truncate font-mono text-[11.5px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
                   {mcpRunning
                     ? `http://127.0.0.1:${mcpPort}/mcp · orion-mcp stdio`
-                    : tr("一键配置 Antigravity / Codex / Claude Code", "One-click setup for Antigravity / Codex / Claude Code")}
+                    : tr(
+                        "支持配置 Antigravity / Codex / Claude Code",
+                        "Setup for Antigravity / Codex / Claude Code",
+                      )}
                 </p>
               </div>
             </div>
@@ -591,11 +757,11 @@ export function OmicWorkPage({
           >
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
                 style={{
-                  backgroundColor: "var(--accent-soft)",
-                  borderColor: "var(--accent-border)",
-                  color: "var(--accent)",
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
                 }}
               >
                 {creatingProject ? (
@@ -644,7 +810,7 @@ export function OmicWorkPage({
   if (loading && !session) {
     return (
       <div className="flex h-full w-full items-center justify-center gap-2.5">
-        <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--accent)" }} />
+        <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--text-secondary)" }} />
         <span className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
           {tr("正在加载生信会话...", "Loading OmicWork session...")}
         </span>
@@ -655,7 +821,7 @@ export function OmicWorkPage({
   if (!session) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <AlertTriangle className="h-8 w-8" style={{ color: "var(--amber)" }} />
+        <AlertTriangle className="h-7 w-7" style={{ color: "var(--amber)" }} />
         <div className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
           {tr("无法加载该会话", "Could not load session")}
         </div>
@@ -681,19 +847,15 @@ export function OmicWorkPage({
     label: string;
     count: number;
     icon: React.ComponentType<{ className?: string }>;
-    dotColor?: string;
+    hasAttention?: boolean;
   }> = [
     {
       id: "overview",
       label: tr("概览与决策", "Overview"),
       count: session.counts.totalDecisions,
       icon: LayoutDashboard,
-      dotColor:
-        session.counts.needsChangesDecisions > 0
-          ? "var(--danger)"
-          : session.counts.pendingDecisions > 0
-            ? "var(--amber)"
-            : undefined,
+      hasAttention:
+        session.counts.needsChangesDecisions > 0 || session.counts.pendingDecisions > 0,
     },
     {
       id: "data",
@@ -712,7 +874,7 @@ export function OmicWorkPage({
       label: tr("结果与图表", "Results & figures"),
       count: session.counts.totalResults,
       icon: BarChart3,
-      dotColor: session.counts.staleResults > 0 ? "var(--danger)" : undefined,
+      hasAttention: session.counts.staleResults > 0,
     },
     {
       id: "notes",
@@ -731,375 +893,543 @@ export function OmicWorkPage({
   const displaySessionTitle = session.title.trim() || session.goal.title.trim() || session.id;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden">
-      {/* Top Session Header */}
-      <header
-        className="shrink-0 border-b px-6 pt-3.5 pb-2.5"
-        style={{
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
-        <div className="mx-auto max-w-6xl space-y-2">
-          {/* Breadcrumb & Workspace Row */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Badge variant="accent" size="xs">
-                <Folder className="h-3 w-3" />
-                {session.projectName}
-              </Badge>
-
-              {session.workspace && (
-                <button
-                  type="button"
-                  onClick={() => void handleOpenPath(session.workspace!, false)}
-                  title={tr("点击打开本地工作区目录", "Click to open workspace folder")}
-                  className="inline-flex max-w-[340px] cursor-pointer items-center gap-1 truncate font-mono text-[11px] transition-colors hover:text-[var(--accent)]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  <FolderOpen className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{session.workspace}</span>
-                  <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" />
-                </button>
-              )}
-
-              {session.taskDir && (
-                <Badge variant="purple" size="xs" className="font-mono">
-                  {session.taskDir}/
-                </Badge>
-              )}
-
-              {session.sourceHarness && (
-                <Badge variant="muted" size="xs" className="font-mono">
-                  {session.sourceHarness}
-                </Badge>
-              )}
-
-              <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {tr("更新于 {time}", "Updated {time}", {
-                  time: fmtRelative(session.updatedAt),
-                })}
-              </span>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
-                disabled={exportingMd}
-                onClick={() => void handleExportMarkdown()}
+    <div className="flex h-full w-full overflow-hidden">
+      {/* Main Workbench Column */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Restrained Neutral Session Header */}
+        <header
+          className="shrink-0 border-b px-6 pt-3.5"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="mx-auto max-w-6xl">
+            {/* Row 1: Subtle Metadata Breadcrumb + Utility Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]"
+                style={{ color: "var(--text-muted)" }}
               >
-                {exportingMd ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Download className="h-3.5 w-3.5" />
+                <span
+                  className="inline-flex min-w-0 items-center gap-1.5 font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <Folder className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                  <span className="truncate">{session.projectName}</span>
+                </span>
+
+                {session.workspace && (
+                  <>
+                    <span aria-hidden="true" className="opacity-45">
+                      /
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenPath(session.workspace!, false)}
+                      title={tr("点击打开本地工作区目录", "Click to open workspace folder")}
+                      className="inline-flex max-w-[300px] cursor-pointer items-center gap-1 truncate font-mono text-[11px] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      <FolderOpen className="h-3 w-3 shrink-0 opacity-75" />
+                      <span className="truncate">{session.workspace}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-50" />
+                    </button>
+                  </>
                 )}
-                <span>{tr("导出 Markdown", "Export Markdown")}</span>
-              </button>
-              <button
-                type="button"
-                className="orion-btn-ghost h-7 w-7 p-0"
-                title={tr("刷新当前会话", "Refresh session")}
-                disabled={loading}
-                onClick={() => void loadSession(session.id)}
-              >
-                <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-              </button>
-              <button
-                type="button"
-                className="orion-btn-ghost h-7 w-7 p-0 hover:text-[var(--danger)]"
-                title={tr("删除会话", "Delete session")}
-                onClick={() => setDeleteDialogOpen(true)}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
 
-          {/* Inline-Editable Session Title */}
-          <div className="flex items-center gap-2">
-            {editingTitle ? (
-              <form
-                className="flex min-w-0 flex-1 items-center gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleCommitTitle();
-                }}
-              >
-                <input
-                  type="text"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={() => void handleCommitTitle()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setEditingTitle(false);
-                  }}
-                  className="orion-input h-8 max-w-lg flex-1 px-2.5 text-[15px] font-semibold"
-                  autoFocus
-                />
-              </form>
-            ) : (
-              <div className="group flex min-w-0 items-center gap-2">
-                <h1
-                  onDoubleClick={() => {
-                    setTitleDraft(displaySessionTitle);
-                    setEditingTitle(true);
-                  }}
-                  className="truncate text-[16.5px] font-semibold tracking-tight"
-                  style={{ color: "var(--text-primary)" }}
-                  title={tr("双击可重命名会话", "Double-click to rename session")}
-                >
-                  {displaySessionTitle}
-                </h1>
-                <button
-                  type="button"
-                  className="orion-btn-ghost h-6 w-6 p-0 opacity-0 transition-opacity group-hover:opacity-100"
-                  title={tr("重命名会话", "Rename session")}
-                  onClick={() => {
-                    setTitleDraft(displaySessionTitle);
-                    setEditingTitle(true);
-                  }}
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-          </div>
+                {session.taskDir && (
+                  <>
+                    <span aria-hidden="true" className="opacity-45">
+                      ·
+                    </span>
+                    <span className="font-mono text-[11px]">{session.taskDir}/</span>
+                  </>
+                )}
 
-          {/* Pending Human Feedback Banner */}
-          {showFeedbackBanner && (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2"
-              style={{
-                backgroundColor: "var(--amber-soft)",
-                borderColor: "var(--amber-border)",
-              }}
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
-                <AlertTriangle
-                  className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--amber)" }}
-                />
-                <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
-                  {unconsumedFeedback.length > 0
-                    ? tr(
-                        "有 {count} 条人工决策 / 修改反馈等待外部 AI（Antigravity / Codex）同步处理",
-                        "{count} human decision / feedback update(s) waiting for external AI harness",
-                        { count: unconsumedFeedback.length },
-                      )
-                    : tr(
-                        "存在 {changes} 项需修改决策 · {stale} 项下游过期结果，等待 AI 重算更新",
-                        "{changes} decision(s) need changes · {stale} stale result(s) awaiting AI recompute",
-                        {
-                          changes: session.needsChangesDecisionIds.length,
-                          stale: session.staleResultIds.length,
-                        },
-                      )}
+                {session.sourceHarness && (
+                  <>
+                    <span aria-hidden="true" className="opacity-45">
+                      ·
+                    </span>
+                    <span className="font-mono text-[11px]">{session.sourceHarness}</span>
+                  </>
+                )}
+
+                <span aria-hidden="true" className="opacity-45">
+                  ·
+                </span>
+                <span className="text-[11px] tabular-nums">
+                  {tr("更新于 {time}", "Updated {time}", {
+                    time: fmtRelative(session.updatedAt),
+                  })}
                 </span>
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  className="orion-btn-primary h-7 px-2.5 text-[11.5px]"
-                  disabled={copyingFeedbackPrompt}
-                  onClick={() => void handleCopyFeedbackBannerPrompt()}
-                >
-                  {copyingFeedbackPrompt ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
+                  onClick={() => setAiDrawerOpen((v) => !v)}
+                  className={cn(
+                    "orion-btn-secondary h-7 px-2.5 text-[11.5px]",
+                    aiDrawerOpen && "font-semibold",
                   )}
-                  <span>{tr("复制回发指令", "Copy Prompt for AI")}</span>
+                  style={
+                    aiDrawerOpen
+                      ? {
+                          backgroundColor: "var(--accent-soft)",
+                          borderColor: "var(--accent-border)",
+                          color: "var(--accent)",
+                        }
+                      : undefined
+                  }
+                  title={
+                    aiDrawerOpen
+                      ? tr("收起右侧 AI 面板", "Hide AI assistant panel")
+                      : tr("打开右侧 AI 面板", "Open AI assistant panel")
+                  }
+                >
+                  <PanelRight className="h-3.5 w-3.5" />
+                  <span>{tr("AI 面板", "AI Panel")}</span>
                 </button>
-                {unconsumedFeedback.length > 0 && (
-                  <button
-                    type="button"
-                    className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
-                    disabled={dismissingFeedback}
-                    onClick={() => void handleDismissFeedback()}
-                  >
-                    {dismissingFeedback ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Check className="h-3 w-3" />
-                    )}
-                    <span>{tr("标记已同步", "Dismiss")}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
+                  disabled={exportingMd}
+                  onClick={() => void handleExportMarkdown()}
+                >
+                  {exportingMd ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>{tr("导出 Markdown", "Export")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="orion-btn-ghost h-7 w-7 p-0"
+                  title={tr("刷新当前会话", "Refresh session")}
+                  disabled={loading}
+                  onClick={() => void loadSession(session.id)}
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+                </button>
+                <button
+                  type="button"
+                  className="orion-btn-ghost h-7 w-7 p-0 hover:text-[var(--danger)]"
+                  title={tr("删除会话", "Delete session")}
+                  onClick={() => setDeleteDialogOpen(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
-          )}
 
-          {/* 6-Tab Bar */}
-          <nav
-            className="flex items-center gap-1 overflow-x-auto pt-1"
-            aria-label={tr("工作台标签", "Workbench tabs")}
-          >
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                    setFocusId(null);
-                  }}
-                  className={cn(
-                    "relative inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition-colors",
-                    !isActive && "hover:bg-[var(--bg-hover)]",
-                  )}
-                  style={{
-                    color: isActive ? "var(--accent)" : "var(--text-secondary)",
+            {/* Row 2: Inline-Editable Session Title */}
+            <div className="mt-2 flex items-center gap-2">
+              {editingTitle ? (
+                <form
+                  className="flex min-w-0 flex-1 items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCommitTitle();
                   }}
                 >
-                  {isActive && (
-                    <ActivePill
-                      layoutId="omicwork-workbench-tab"
-                      className="pointer-events-none absolute inset-0 rounded-lg"
-                      style={{
-                        backgroundColor: "var(--accent-soft)",
-                        border: "1px solid var(--accent-border)",
-                      }}
-                    />
-                  )}
-                  <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
-                  <span className="relative z-10 whitespace-nowrap">{tab.label}</span>
-                  <span
-                    className="relative z-10 rounded px-1 py-0.2 font-mono text-[10.5px] tabular-nums"
-                    style={{
-                      backgroundColor: isActive ? "transparent" : "var(--bg-elevated)",
-                      color: isActive ? "var(--accent)" : "var(--text-muted)",
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={() => void handleCommitTitle()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setEditingTitle(false);
+                    }}
+                    className="orion-input h-8 max-w-lg flex-1 px-2.5 text-[15px] font-semibold"
+                    autoFocus
+                  />
+                </form>
+              ) : (
+                <div className="group flex min-w-0 items-center gap-1.5">
+                  <h1
+                    onDoubleClick={() => {
+                      setTitleDraft(displaySessionTitle);
+                      setEditingTitle(true);
+                    }}
+                    className="truncate text-[17px] font-semibold tracking-tight"
+                    style={{ color: "var(--text-primary)" }}
+                    title={tr("双击可重命名会话", "Double-click to rename session")}
+                  >
+                    {displaySessionTitle}
+                  </h1>
+                  <button
+                    type="button"
+                    className="orion-btn-ghost h-6 w-6 p-0 opacity-0 transition-opacity group-hover:opacity-100"
+                    title={tr("重命名会话", "Rename session")}
+                    onClick={() => {
+                      setTitleDraft(displaySessionTitle);
+                      setEditingTitle(true);
                     }}
                   >
-                    {tab.count}
-                  </span>
-                  {tab.dotColor && (
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Row 3: Restrained Neutral Pending Feedback Strip (Expandable + Revocable) */}
+            {showFeedbackBanner && (
+              <div
+                className="mt-2.5 overflow-hidden rounded-lg border border-l-2"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                  borderLeftColor: "var(--amber)",
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
                     <span
-                      className="relative z-10 h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: tab.dotColor }}
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: "var(--amber)" }}
                     />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </header>
+                    <span
+                      className="truncate font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {unconsumedFeedback.length > 0
+                        ? tr(
+                            "有 {count} 条待同步修改意见，尚未回发给外部 AI Harness",
+                            "{count} pending feedback item(s) awaiting external AI harness",
+                            { count: unconsumedFeedback.length },
+                          )
+                        : tr(
+                            "存在 {changes} 项需修改决策 · {stale} 项下游过期结果",
+                            "{changes} decision(s) need changes · {stale} stale result(s)",
+                            {
+                              changes: session.needsChangesDecisionIds.length,
+                              stale: session.staleResultIds.length,
+                            },
+                          )}
+                    </span>
 
-      {/* Main Scrollable Tab Canvas */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
-        <div className="mx-auto max-w-6xl pb-8">
-          <DocumentStage docKey={`${session.id}-${activeTab}`} direction="fade">
-            {activeTab === "overview" && (
-              <OverviewTab
-                session={session}
-                focusId={focusId}
-                onUpdateGoal={handleUpdateGoal}
-                onSubmitDecision={handleSubmitDecision}
-                onRequestDecisionChange={handleRequestDecisionChange}
-                onCopyPrompt={handleCopyPrompt}
-                onJumpToResults={() => setActiveTab("results")}
-              />
+                    {unconsumedFeedback.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFeedbackExpanded((v) => !v)}
+                        className="orion-btn-ghost h-6 shrink-0 px-1.5 text-[11px]"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <span>
+                          {feedbackExpanded
+                            ? tr("收起明细", "Hide list")
+                            : tr("查看明细", "View list")}
+                        </span>
+                        {feedbackExpanded ? (
+                          <ChevronUp className="h-3 w-3" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
+                      disabled={copyingFeedbackPrompt}
+                      onClick={() => void handleCopyFeedbackBannerPrompt()}
+                    >
+                      {copyingFeedbackPrompt ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      <span>{tr("复制回发指令", "Copy Prompt")}</span>
+                    </button>
+                    {unconsumedFeedback.length > 0 && (
+                      <button
+                        type="button"
+                        className="orion-btn-ghost h-7 px-2 text-[11.5px]"
+                        disabled={dismissingFeedback}
+                        onClick={() => void handleDismissFeedback()}
+                      >
+                        {dismissingFeedback ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Check className="h-3 w-3" />
+                        )}
+                        <span>{tr("标记已处理", "Mark handled")}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Expandable list with per-item undo / delete */}
+                {feedbackExpanded && unconsumedFeedback.length > 0 && (
+                  <div
+                    className="border-t"
+                    style={{
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--bg-surface)",
+                    }}
+                  >
+                    {unconsumedFeedback.map((item, idx) => {
+                      const isDeleting = deletingFeedbackIds.has(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className={cn(
+                            "flex items-start justify-between gap-3 px-3 py-2 text-[12px]",
+                            idx > 0 && "border-t",
+                          )}
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] leading-none"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                  backgroundColor: "var(--bg-elevated)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                {item.targetId}
+                              </span>
+                              <span
+                                className="font-medium"
+                                style={{ color: "var(--text-primary)" }}
+                              >
+                                {item.summary}
+                              </span>
+                              <span
+                                className="text-[11px] tabular-nums"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {fmtRelative(item.createdAt)}
+                              </span>
+                            </div>
+                            {item.detail && item.detail !== item.summary && (
+                              <p
+                                className="line-clamp-2 text-[11.5px] leading-relaxed"
+                                style={{ color: "var(--text-secondary)" }}
+                              >
+                                {item.detail}
+                              </p>
+                            )}
+                            {item.staleResultIds.length > 0 && (
+                              <p
+                                className="font-mono text-[10.5px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {tr("影响结果：{ids}", "Affected results: {ids}", {
+                                  ids: item.staleResultIds.join(", "),
+                                })}
+                              </p>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeletePendingFeedback(item.id)}
+                            className="orion-btn-ghost h-7 shrink-0 px-2 text-[11.5px] hover:text-[var(--danger)]"
+                            title={tr("撤销并删除该条修改意见", "Revoke and delete this feedback item")}
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Undo2 className="h-3 w-3" />
+                            )}
+                            <span>{tr("撤销", "Undo")}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
 
-            {activeTab === "data" && (
-              <DataTab
-                assets={session.assets}
-                hasWorkspace={Boolean(session.workspace)}
-                taskDir={session.taskDir}
-                scanScopeLabel={session.scanScopeLabel}
-                scannedScopeDirs={session.scannedScopeDirs}
-                availableSubDirs={session.availableSubDirs}
-                hasScannedAssets={hasScannedAssets}
-                busyScan={busyScan}
-                busyClearScanned={busyClearScanned}
-                lastScanSummary={lastScanSummary}
-                onScanWorkspace={handleScanWorkspace}
-                onClearScannedAssets={handleClearScanned}
-                onPreviewFile={setPreviewTarget}
-                onOpenPath={handleOpenPath}
-              />
-            )}
+            {/* Row 4: Clean Underline 6-Tab Navigation */}
+            <nav
+              className="mt-2.5 flex items-center gap-5 overflow-x-auto"
+              aria-label={tr("工作台标签", "Workbench tabs")}
+            >
+              {tabs.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      setFocusId(null);
+                    }}
+                    className={cn(
+                      "relative inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 text-[12.5px] transition-colors",
+                      isActive ? "font-semibold" : "font-medium",
+                    )}
+                    style={{
+                      color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
+                    }}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span className="whitespace-nowrap">{tab.label}</span>
+                    <span
+                      className="font-mono text-[11px] tabular-nums"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {tab.count}
+                    </span>
+                    {tab.hasAttention && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: "var(--amber)" }}
+                      />
+                    )}
+                    {isActive && (
+                      <ActivePill
+                        layoutId="omicwork-workbench-tab-underline"
+                        className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] rounded-full"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </header>
 
-            {activeTab === "code" && (
-              <CodeTab
-                assets={session.assets}
-                hasWorkspace={Boolean(session.workspace)}
-                taskDir={session.taskDir}
-                scanScopeLabel={session.scanScopeLabel}
-                scannedScopeDirs={session.scannedScopeDirs}
-                availableSubDirs={session.availableSubDirs}
-                hasScannedAssets={hasScannedAssets}
-                busyScan={busyScan}
-                busyClearScanned={busyClearScanned}
-                lastScanSummary={lastScanSummary}
-                onScanWorkspace={handleScanWorkspace}
-                onClearScannedAssets={handleClearScanned}
-                onPreviewFile={setPreviewTarget}
-                onOpenPath={handleOpenPath}
-                onJumpToDecision={handleJumpToDecision}
-              />
-            )}
+        {/* Main Scrollable Tab Canvas */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+          <div className="mx-auto max-w-6xl pb-8">
+            <DocumentStage docKey={`${session.id}-${activeTab}`} direction="fade">
+              {activeTab === "overview" && (
+                <OverviewTab
+                  session={session}
+                  focusId={focusId}
+                  onUpdateGoal={handleUpdateGoal}
+                  onRequestDecisionChange={handleRequestDecisionChange}
+                  onDeletePendingFeedback={handleDeletePendingFeedback}
+                  onInvokeAiTask={handleInvokeAiTask}
+                  onCopyPrompt={handleCopyPrompt}
+                  onJumpToResults={() => handleJumpToResult()}
+                />
+              )}
 
-            {activeTab === "results" && (
-              <ResultsTab
-                sessionId={session.id}
-                results={session.results}
-                assets={session.assets}
-                decisions={session.decisions}
-                workspace={session.workspace}
-                taskDir={session.taskDir}
-                scanScopeLabel={session.scanScopeLabel}
-                scannedScopeDirs={session.scannedScopeDirs}
-                availableSubDirs={session.availableSubDirs}
-                hasScannedAssets={hasScannedAssets}
-                focusId={focusId}
-                busyScan={busyScan}
-                busyClearScanned={busyClearScanned}
-                lastScanSummary={lastScanSummary}
-                onScanWorkspace={handleScanWorkspace}
-                onClearScannedAssets={handleClearScanned}
-                onJumpToDecision={handleJumpToDecision}
-                onJumpToResult={handleJumpToResult}
-                onPreviewFile={setPreviewTarget}
-                onOpenPath={handleOpenPath}
-                onCopyPrompt={handleCopyPrompt}
-              />
-            )}
+              {activeTab === "data" && (
+                <DataTab
+                  assets={session.assets}
+                  hasWorkspace={Boolean(session.workspace)}
+                  taskDir={session.taskDir}
+                  scanScopeLabel={session.scanScopeLabel}
+                  scannedScopeDirs={session.scannedScopeDirs}
+                  availableSubDirs={session.availableSubDirs}
+                  hasScannedAssets={hasScannedAssets}
+                  busyScan={busyScan}
+                  busyClearScanned={busyClearScanned}
+                  lastScanSummary={lastScanSummary}
+                  onScanWorkspace={handleScanWorkspace}
+                  onClearScannedAssets={handleClearScanned}
+                  onPreviewFile={setPreviewTarget}
+                  onOpenPath={handleOpenPath}
+                />
+              )}
 
-            {activeTab === "notes" && (
-              <NotesTab
-                sessionId={session.id}
-                notes={session.notes}
-                onSaveNote={handleSaveNote}
-                onCopyPrompt={handleCopyPrompt}
-              />
-            )}
+              {activeTab === "code" && (
+                <CodeTab
+                  assets={session.assets}
+                  hasWorkspace={Boolean(session.workspace)}
+                  taskDir={session.taskDir}
+                  scanScopeLabel={session.scanScopeLabel}
+                  scannedScopeDirs={session.scannedScopeDirs}
+                  availableSubDirs={session.availableSubDirs}
+                  hasScannedAssets={hasScannedAssets}
+                  busyScan={busyScan}
+                  busyClearScanned={busyClearScanned}
+                  lastScanSummary={lastScanSummary}
+                  onScanWorkspace={handleScanWorkspace}
+                  onClearScannedAssets={handleClearScanned}
+                  onPreviewFile={setPreviewTarget}
+                  onOpenPath={handleOpenPath}
+                  onJumpToDecision={handleJumpToDecision}
+                />
+              )}
 
-            {activeTab === "files" && (
-              <FilesTab
-                assets={session.assets}
-                hasWorkspace={Boolean(session.workspace)}
-                taskDir={session.taskDir}
-                scanScopeLabel={session.scanScopeLabel}
-                scannedScopeDirs={session.scannedScopeDirs}
-                availableSubDirs={session.availableSubDirs}
-                hasScannedAssets={hasScannedAssets}
-                busyScan={busyScan}
-                busyClearScanned={busyClearScanned}
-                lastScanSummary={lastScanSummary}
-                onScanWorkspace={handleScanWorkspace}
-                onClearScannedAssets={handleClearScanned}
-                onPreviewFile={setPreviewTarget}
-                onOpenPath={handleOpenPath}
-              />
-            )}
-          </DocumentStage>
+              {activeTab === "results" && (
+                <ResultsTab
+                  sessionId={session.id}
+                  results={session.results}
+                  assets={session.assets}
+                  decisions={session.decisions}
+                  workspace={session.workspace}
+                  taskDir={session.taskDir}
+                  scanScopeLabel={session.scanScopeLabel}
+                  scannedScopeDirs={session.scannedScopeDirs}
+                  availableSubDirs={session.availableSubDirs}
+                  hasScannedAssets={hasScannedAssets}
+                  focusId={focusId}
+                  busyScan={busyScan}
+                  busyClearScanned={busyClearScanned}
+                  lastScanSummary={lastScanSummary}
+                  onScanWorkspace={handleScanWorkspace}
+                  onClearScannedAssets={handleClearScanned}
+                  onJumpToDecision={handleJumpToDecision}
+                  onJumpToResult={handleJumpToResult}
+                  onPreviewFile={setPreviewTarget}
+                  onOpenPath={handleOpenPath}
+                  onCopyPrompt={handleCopyPrompt}
+                  onInvokeAiTask={handleInvokeAiTask}
+                  jumpRequest={effectiveJumpRequest}
+                  onActiveSectionChange={setActiveResultSectionId}
+                />
+              )}
+
+              {activeTab === "notes" && (
+                <NotesTab
+                  sessionId={session.id}
+                  notes={session.notes}
+                  onSaveNote={handleSaveNote}
+                  onCopyPrompt={handleCopyPrompt}
+                />
+              )}
+
+              {activeTab === "files" && (
+                <FilesTab
+                  assets={session.assets}
+                  hasWorkspace={Boolean(session.workspace)}
+                  taskDir={session.taskDir}
+                  scanScopeLabel={session.scanScopeLabel}
+                  scannedScopeDirs={session.scannedScopeDirs}
+                  availableSubDirs={session.availableSubDirs}
+                  hasScannedAssets={hasScannedAssets}
+                  busyScan={busyScan}
+                  busyClearScanned={busyClearScanned}
+                  lastScanSummary={lastScanSummary}
+                  onScanWorkspace={handleScanWorkspace}
+                  onClearScannedAssets={handleClearScanned}
+                  onPreviewFile={setPreviewTarget}
+                  onOpenPath={handleOpenPath}
+                />
+              )}
+            </DocumentStage>
+          </div>
         </div>
       </div>
+
+      {/* Right Built-in AI Drawer (kept mounted so streaming & tab history persist when toggled) */}
+      <OmicWorkAiDrawer
+        open={aiDrawerOpen}
+        session={session}
+        pendingTrigger={aiTrigger}
+        onTriggerHandled={handleAiTriggerHandled}
+        onClose={() => setAiDrawerOpen(false)}
+        onSaveNote={handleSaveNote}
+        onMilestoneApplied={handleMilestoneApplied}
+        onJumpToResults={(milestoneId) => handleJumpToResult(milestoneId)}
+      />
 
       {/* Desktop File / Table / Image Preview Modal */}
       <FilePreviewModal

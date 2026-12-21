@@ -1091,7 +1091,10 @@ mod tests {
         assert!(health.starts_with("HTTP/1.1 200 OK\r\n"), "{health}");
         assert!(health.contains("\"ok\":true"), "{health}");
         assert!(health.contains("\"app\":\"Orion Studio\""), "{health}");
-        assert!(health.contains("\"version\":\"1.8.1\""), "{health}");
+        assert!(
+            health.contains(&format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"))),
+            "{health}"
+        );
 
         // 2. DNS-rebinding Host rejection -> 403
         let bad_host = send_raw_http(

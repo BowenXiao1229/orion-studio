@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
+  AlertCircle,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -11,31 +10,32 @@ import {
   Pencil,
   Send,
   Sparkles,
-  Target,
+  Trash2,
 } from "lucide-react";
 import type {
   DecisionNode,
   DecisionStatus,
   OmicWorkSessionDetail,
+  PendingFeedbackItem,
   ResultItem,
 } from "../../types/omicwork";
 import { useI18n } from "../I18nContext";
-import { Badge, EmptyState, cn } from "../SharedUi";
+import { EmptyState, cn } from "../SharedUi";
 import { AnimatedProgressBar, MotionCollapse } from "../Motion";
+
+export type OmicWorkAiTaskKind = "summarize_step" | "organize_milestone" | "ask";
+
+export interface OmicWorkAiTriggerParams {
+  taskKind: OmicWorkAiTaskKind;
+  userPrompt?: string;
+  focusDecisionId?: string;
+  focusMilestoneId?: string;
+}
 
 export interface OverviewTabProps {
   session: OmicWorkSessionDetail;
   focusId: string | null;
   onUpdateGoal: (title: string, summary: string) => Promise<boolean>;
-  onSubmitDecision: (
-    decisionId: string,
-    selectedOption: string,
-    humanNote?: string,
-  ) => Promise<{
-    ok: boolean;
-    newlyStaleResults: string[];
-    newlyStaleAssets: string[];
-  }>;
   onRequestDecisionChange: (
     decisionId: string,
     feedback: string,
@@ -46,34 +46,23 @@ export interface OverviewTabProps {
     newlyStaleAssets: string[];
     error?: string;
   }>;
+  onDeletePendingFeedback: (
+    feedbackId: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onInvokeAiTask: (params: OmicWorkAiTriggerParams) => void;
   onCopyPrompt: (prompt: string, label?: string) => Promise<void>;
   onJumpToResults: () => void;
 }
 
-function buildOrganizeForksPrompt(
-  sessionId: string,
-  workspace: string | null,
-  isEn: boolean,
-): string {
-  if (isEn) {
-    const ws = workspace ? ` (workspace: "${workspace}")` : "";
-    return `Please inspect the current OmicWork session (conversationId: "${sessionId}"${ws}), log any high-impact unresolved forks via omicwork_propose_decision, and interview me one decision at a time (recommended option first with concise pros, cons, and impact).`;
-  }
-  const ws = workspace ? `，工作区：${workspace}` : "";
-  return `请检查当前 OmicWork 会话的分析进展与关键分岔（conversationId: "${sessionId}"${ws}），把高影响待拍板分岔用 omicwork_propose_decision 登记下来，并逐项向我确认（推荐选项置顶，简明说明优缺点与影响范围）。`;
-}
+// Single restrained slate-blue anchor for the entire view (adapts to light/dark/contrast).
+const MUTED_ACCENT = "color-mix(in srgb, var(--accent) 72%, var(--text-secondary))";
+const MUTED_ACCENT_RULE = "color-mix(in srgb, var(--accent) 42%, var(--border-strong))";
 
-function buildSummarizeStepPrompt(
-  sessionId: string,
-  workspace: string | null,
-  isEn: boolean,
-): string {
-  if (isEn) {
-    const ws = workspace ? ` (workspace: "${workspace}")` : "";
-    return `Please summarize the just-completed bioinformatics step (conversationId: "${sessionId}"${ws}) into a 4-section plain-language result card via omicwork_publish_milestone with path-referenced figures/tables (no file copying, no terminal logs).`;
-  }
-  const ws = workspace ? `，工作区：${workspace}` : "";
-  return `请将刚完成的生信分析整理为一份 4 段白话阶段解读（conversationId: "${sessionId}"${ws}），通过 omicwork_publish_milestone 发布到 Results & figures 并仅用路径引用挂载关键图表与汇总表（不复制大文件、不附带终端日志）。`;
+function isDecisionChangeFeedback(item: PendingFeedbackItem): boolean {
+  return (
+    !item.consumedAt &&
+    (item.kind === "needs_changes" || item.kind === "decision_change_requested")
+  );
 }
 
 function buildUpdateStalePrompt(
@@ -90,7 +79,8 @@ function buildUpdateStalePrompt(
     .map((d) => `${d.id}: ${d.changeRequest || d.title}`);
 
   if (isEn) {
-    const extra = changedNotes.length > 0 ? ` Pending changes: ${changedNotes.join("; ")}.` : "";
+    const extra =
+      changedNotes.length > 0 ? ` Pending changes: ${changedNotes.join("; ")}.` : "";
     return `Please update ONLY the stale result(s) [${resultList}] in DAG dependency order for conversationId "${sessionId}".${extra} Keep unrelated valid results untouched, and republish updated results via omicwork_publish_milestone.`;
   }
   const extra = changedNotes.length > 0 ? `（待修改决策：${changedNotes.join("；")}）` : "";
@@ -108,35 +98,91 @@ function buildDecisionFeedbackPrompt(
   const optObj = newOption ? decision.options.find((o) => o.id === newOption) : undefined;
   if (isEn) {
     const optPart = newOption
-      ? ` Switched option to ${newOption}${optObj ? ` (${optObj.label})` : ""}.`
+      ? ` Suggested option: ${newOption}${optObj ? ` (${optObj.label})` : ""}.`
       : "";
     const stalePart =
       staleResults.length > 0 ? ` Affected stale results: ${staleResults.join(", ")}.` : "";
-    return `[Needs changes] Decision ${decision.id} (${decision.title}) in conversationId "${sessionId}": ${feedback}.${optPart}${stalePart} Please review this change request, clarify if needed, update ONLY the affected stale results in DAG order, and mark ${decision.id} decided again via omicwork_submit_decision.`;
+    return `[Needs changes] Decision ${decision.id} (${decision.title}) in conversationId "${sessionId}": ${feedback}.${optPart}${stalePart} Please review this change request, clarify if needed, update ONLY the affected stale results in DAG order, and finalize ${decision.id} via omicwork_submit_decision.`;
   }
   const optPart = newOption
-    ? ` 同时改选为方案 ${newOption}${optObj ? `（${optObj.label}）` : ""}。`
+    ? ` 建议方案 ${newOption}${optObj ? `（${optObj.label}）` : ""}。`
     : "";
   const stalePart =
     staleResults.length > 0 ? ` 受影响的下游过期结果：${staleResults.join("、")}。` : "";
-  return `【Needs changes】决策 ${decision.id}（${decision.title}，conversationId: "${sessionId}"）需要修改：${feedback}。${optPart}${stalePart}请先调用 omicwork_status 读取待处理反馈，若方案有歧义先向我确认，确认后仅按依赖顺序重做受影响的过期结果，完成后调用 omicwork_submit_decision 与 omicwork_publish_milestone 恢复绿色有效状态。`;
+  return `【Needs changes】决策 ${decision.id}（${decision.title}，conversationId: "${sessionId}"）需要修改：${feedback}。${optPart}${stalePart}请先调用 omicwork_status 读取待处理反馈，若方案有歧义先向我确认，确认后仅按依赖顺序重做受影响的过期结果，完成后调用 omicwork_submit_decision 与 omicwork_publish_milestone 更新状态。`;
+}
+
+interface DecisionStatusIndicatorProps {
+  status: DecisionStatus;
+}
+
+function DecisionStatusIndicator({ status }: DecisionStatusIndicatorProps) {
+  const { tr } = useI18n();
+
+  if (status === "decided") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 whitespace-nowrap text-[11.5px]"
+        style={{ color: "var(--text-secondary)" }}
+      >
+        <Check
+          className="h-3 w-3 shrink-0"
+          style={{ color: "var(--text-muted)" }}
+          aria-hidden="true"
+        />
+        <span>{tr("已拍板", "Decided")}</span>
+      </span>
+    );
+  }
+
+  if (status === "pending_human") {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11.5px] font-medium"
+        style={{ color: "var(--text-primary)" }}
+      >
+        <span
+          className="h-2 w-2 shrink-0 rounded-full border"
+          style={{ borderColor: MUTED_ACCENT, borderWidth: "1.5px" }}
+          aria-hidden="true"
+        />
+        <span>{tr("待拍板", "Pending")}</span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-none"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        borderColor: "var(--border-strong)",
+        color: "var(--text-primary)",
+      }}
+    >
+      <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span>{tr("需修改", "Needs changes")}</span>
+    </span>
+  );
 }
 
 interface DecisionCardProps {
   decision: DecisionNode;
   sessionId: string;
+  pendingFeedback: PendingFeedbackItem[];
   isFocused: boolean;
-  onSubmitDecision: OverviewTabProps["onSubmitDecision"];
   onRequestDecisionChange: OverviewTabProps["onRequestDecisionChange"];
+  onDeletePendingFeedback: OverviewTabProps["onDeletePendingFeedback"];
   onCopyPrompt: OverviewTabProps["onCopyPrompt"];
 }
 
 function DecisionCard({
   decision,
   sessionId,
+  pendingFeedback,
   isFocused,
-  onSubmitDecision,
   onRequestDecisionChange,
+  onDeletePendingFeedback,
   onCopyPrompt,
 }: DecisionCardProps) {
   const { tr, isEn, fmtRelative } = useI18n();
@@ -147,24 +193,23 @@ function DecisionCard({
   const isNeedsChanges = decision.status === "needs_changes";
 
   const [expanded, setExpanded] = useState(isFocused || isPending || isNeedsChanges);
-  const [selectedDraft, setSelectedDraft] = useState<string | null>(
-    decision.selectedOption ?? decision.recommendedOption,
-  );
-  const [noteDraft, setNoteDraft] = useState<string>(decision.humanNote ?? "");
-  const [submitting, setSubmitting] = useState(false);
-  const [validationMsg, setValidationMsg] = useState<string | null>(null);
-
   const [changeText, setChangeText] = useState("");
   const [changeOption, setChangeOption] = useState("");
   const [submittingChange, setSubmittingChange] = useState(false);
+  const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const [lastChangePrompt, setLastChangePrompt] = useState<string | null>(null);
   const [lastNewlyStale, setLastNewlyStale] = useState<string[]>([]);
+  const [deletingFeedbackId, setDeletingFeedbackId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [showRevisions, setShowRevisions] = useState(false);
 
-  useEffect(() => {
-    setSelectedDraft(decision.selectedOption ?? decision.recommendedOption);
-    setNoteDraft(decision.humanNote ?? "");
-  }, [decision.selectedOption, decision.recommendedOption, decision.humanNote]);
+  const linkedFeedback = useMemo(
+    () =>
+      pendingFeedback.filter(
+        (item) => item.targetId === decision.id && isDecisionChangeFeedback(item),
+      ),
+    [pendingFeedback, decision.id],
+  );
 
   useEffect(() => {
     if (isFocused) {
@@ -173,64 +218,54 @@ function DecisionCard({
     }
   }, [isFocused]);
 
+  useEffect(() => {
+    if (linkedFeedback.length === 0 && !isNeedsChanges) {
+      setLastChangePrompt(null);
+      setLastNewlyStale([]);
+    }
+  }, [linkedFeedback.length, isNeedsChanges]);
+
   const chosenOpt = decision.options.find((o) => o.id === decision.selectedOption);
-
-  const dotColor = isDecided
-    ? "var(--emerald)"
-    : isPending
-      ? "var(--amber)"
-      : "var(--danger)";
-
-  const statusBadgeVariant = isDecided ? "emerald" : isPending ? "amber" : "danger";
-  const statusLabel = isDecided
-    ? tr("已拍板", "Decided")
-    : isPending
-      ? tr("待拍板", "Pending")
-      : tr("需修改", "Needs changes");
+  const recommendedOpt = decision.options.find(
+    (o) => o.id === decision.recommendedOption,
+  );
+  const revisions = decision.revisions ?? [];
 
   const summaryLine = isNeedsChanges
-    ? decision.changeRequest || decision.background
+    ? decision.changeRequest || linkedFeedback[0]?.detail || decision.background
     : isDecided && chosenOpt
       ? `${chosenOpt.id} · ${chosenOpt.label}${decision.humanNote ? ` — ${decision.humanNote}` : ""}`
       : decision.background;
 
-  const handleSubmitPending = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedDraft) {
-      setValidationMsg(tr("请先选择一个方案", "Please select an option first"));
-      return;
-    }
-    setValidationMsg(null);
-    setSubmitting(true);
-    try {
-      await onSubmitDecision(decision.id, selectedDraft, noteDraft.trim());
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const hasRecordedFeedback =
+    linkedFeedback.length > 0 || Boolean(isNeedsChanges && decision.changeRequest);
 
-  const handleSubmitNeedsChanges = async (e: React.FormEvent) => {
+  const handleSubmitChange = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = changeText.trim();
     if (!trimmed) {
-      setValidationMsg(tr("请填写具体的修改原因或要求", "Please enter change feedback"));
+      setValidationMsg(
+        tr("请填写具体的修改意见或说明", "Please enter your change feedback"),
+      );
       return;
     }
     setValidationMsg(null);
+    setDeleteError(null);
     setSubmittingChange(true);
     try {
       const optToPass = changeOption || undefined;
       const res = await onRequestDecisionChange(decision.id, trimmed, optToPass);
       if (res.ok) {
-        const prompt = buildDecisionFeedbackPrompt(
-          sessionId,
-          decision,
-          trimmed,
-          optToPass,
-          res.newlyStaleResults,
-          isEn,
+        setLastChangePrompt(
+          buildDecisionFeedbackPrompt(
+            sessionId,
+            decision,
+            trimmed,
+            optToPass,
+            res.newlyStaleResults,
+            isEn,
+          ),
         );
-        setLastChangePrompt(prompt);
         setLastNewlyStale(res.newlyStaleResults);
         setChangeText("");
         setChangeOption("");
@@ -242,7 +277,32 @@ function DecisionCard({
     }
   };
 
-  const revisions = decision.revisions ?? [];
+  const handleDeleteFeedback = async (feedbackId: string) => {
+    if (deletingFeedbackId) return;
+    setDeleteError(null);
+    setDeletingFeedbackId(feedbackId);
+    try {
+      const res = await onDeletePendingFeedback(feedbackId);
+      if (!res.ok) {
+        setDeleteError(
+          res.error || tr("撤销失败，请稍后重试", "Failed to revoke feedback"),
+        );
+      }
+    } finally {
+      setDeletingFeedbackId(null);
+    }
+  };
+
+  const uniqueLinkedStaleIds = useMemo(
+    () => Array.from(new Set(linkedFeedback.flatMap((f) => f.staleResultIds))),
+    [linkedFeedback],
+  );
+
+  const activeFeedbackTextForCopy =
+    decision.changeRequest ||
+    linkedFeedback[linkedFeedback.length - 1]?.detail ||
+    linkedFeedback[linkedFeedback.length - 1]?.summary ||
+    "";
 
   return (
     <article
@@ -252,13 +312,13 @@ function DecisionCard({
         isFocused && "orion-highlight-flash",
       )}
       style={{
-        borderColor: isNeedsChanges
-          ? "var(--danger-border)"
-          : isFocused
+        borderColor: isFocused ? "var(--accent)" : "var(--border-subtle)",
+        borderLeftWidth: isNeedsChanges ? "2px" : undefined,
+        borderLeftColor: isNeedsChanges
+          ? isFocused
             ? "var(--accent)"
-            : isPending
-              ? "var(--amber-border)"
-              : "var(--border-subtle)",
+            : "var(--border-strong)"
+          : undefined,
       }}
     >
       {/* Header Toggle */}
@@ -266,36 +326,27 @@ function DecisionCard({
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex w-full cursor-pointer items-start justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
+        className="flex w-full cursor-pointer items-start justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
       >
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-baseline gap-2">
             <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: dotColor }}
-              aria-hidden="true"
-            />
-            <span
-              className="rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
+              className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums"
+              style={{ color: "var(--text-muted)" }}
             >
               {decision.id}
             </span>
             <h4
-              className="truncate text-[13.5px] font-semibold"
+              className="min-w-0 truncate text-[13.5px] font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
               title={decision.title}
             >
               {decision.title}
             </h4>
           </div>
-          {summaryLine && (
+          {!expanded && summaryLine && (
             <p
-              className="mt-1 line-clamp-2 text-[12px] leading-relaxed"
+              className="mt-1 line-clamp-1 text-[12px] leading-relaxed"
               style={{ color: "var(--text-secondary)" }}
             >
               {summaryLine}
@@ -303,14 +354,28 @@ function DecisionCard({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 pt-0.5">
-          <Badge variant={statusBadgeVariant} size="xs" dot>
-            {statusLabel}
-          </Badge>
+        <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
+          {linkedFeedback.length > 0 && !expanded && (
+            <span
+              className="text-[11px] tabular-nums"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {tr("{count} 条意见", "{count} note(s)", {
+                count: linkedFeedback.length,
+              })}
+            </span>
+          )}
+          <DecisionStatusIndicator status={decision.status} />
           {expanded ? (
-            <ChevronDown className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
+            <ChevronDown
+              className="h-3.5 w-3.5"
+              style={{ color: "var(--text-muted)" }}
+            />
           ) : (
-            <ChevronRight className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
+            <ChevronRight
+              className="h-3.5 w-3.5"
+              style={{ color: "var(--text-muted)" }}
+            />
           )}
         </div>
       </button>
@@ -318,438 +383,616 @@ function DecisionCard({
       {/* Expanded Details */}
       <MotionCollapse open={expanded}>
         <div
-          className="space-y-3.5 border-t px-4 py-3.5"
+          className="space-y-4 border-t px-4 py-4"
           style={{ borderColor: "var(--border-subtle)" }}
         >
-          {/* Meta row */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {decision.recommendedOption && (
-                <Badge variant="accent" size="xs">
-                  <Sparkles className="h-3 w-3" />
-                  {tr("AI 推荐方案 {opt}", "AI Recommended: {opt}", {
-                    opt: decision.recommendedOption,
-                  })}
-                </Badge>
+          {/* Background & AI Recommendation (single quiet block, no nested box clutter) */}
+          {(decision.background ||
+            decision.recommendedOption ||
+            decision.recommendationRationale ||
+            decision.decidedAt) && (
+            <div className="space-y-2.5">
+              {decision.background && (
+                <div>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className="text-[10.5px] font-medium tracking-wider uppercase"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {tr("分岔背景", "Background")}
+                    </span>
+                    {decision.decidedAt && (
+                      <span
+                        className="text-[11px] tabular-nums"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {tr("拍板于 {time}", "Decided {time}", {
+                          time: fmtRelative(decision.decidedAt),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    className="text-[12.5px] leading-relaxed"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {decision.background}
+                  </p>
+                </div>
               )}
-              {decision.decidedAt && (
-                <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+
+              {(decision.recommendedOption || decision.recommendationRationale) && (
+                <div
+                  className="border-l-2 py-0.5 pl-3 text-[12px] leading-relaxed"
+                  style={{ borderColor: MUTED_ACCENT_RULE }}
+                >
+                  {decision.recommendedOption && (
+                    <span className="font-medium" style={{ color: MUTED_ACCENT }}>
+                      {tr("AI 推荐 · 方案 {opt}", "AI Recommended · {opt}", {
+                        opt: decision.recommendedOption,
+                      })}
+                      {recommendedOpt && (
+                        <span
+                          className="font-normal"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {`（${recommendedOpt.label}）`}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  {decision.recommendationRationale && (
+                    <span style={{ color: "var(--text-secondary)" }}>
+                      {decision.recommendedOption ? " — " : ""}
+                      {decision.recommendationRationale}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {!decision.background && decision.decidedAt && (
+                <div
+                  className="text-[11px] tabular-nums"
+                  style={{ color: "var(--text-muted)" }}
+                >
                   {tr("拍板于 {time}", "Decided {time}", {
                     time: fmtRelative(decision.decidedAt),
                   })}
-                </span>
+                </div>
               )}
             </div>
-            {revisions.length > 0 && (
-              <button
-                type="button"
-                className="orion-btn-ghost h-6 px-2 text-[11px]"
-                onClick={() => setShowRevisions((v) => !v)}
-              >
-                <History className="h-3 w-3" />
-                <span>
-                  {tr("修订记录 ({count})", "Revisions ({count})", {
-                    count: revisions.length,
-                  })}
-                </span>
-              </button>
-            )}
-          </div>
+          )}
 
-          {decision.background && (
-            <div
-              className="rounded-lg border px-3 py-2.5 text-[12.5px] leading-relaxed"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              <div
-                className="mb-1 text-[10.5px] font-semibold tracking-wider uppercase"
+          {/* Candidate Options (strictly read-only) */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span
+                className="text-[10.5px] font-medium tracking-wider uppercase"
                 style={{ color: "var(--text-muted)" }}
               >
-                {tr("分岔背景", "Background")}
-              </div>
-              {decision.background}
-            </div>
-          )}
-
-          {decision.recommendationRationale && (
-            <div
-              className="rounded-lg border px-3 py-2 text-[12px] leading-relaxed"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                borderColor: "var(--accent-border)",
-                color: "var(--text-primary)",
-              }}
-            >
-              <strong style={{ color: "var(--accent)" }}>
-                {tr("AI 推荐理由：", "AI Rationale: ")}
-              </strong>
-              {decision.recommendationRationale}
-            </div>
-          )}
-
-          {isNeedsChanges && decision.changeRequest && (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px]"
-              style={{
-                backgroundColor: "var(--danger-soft)",
-                borderColor: "var(--danger-border)",
-                color: "var(--danger)",
-              }}
-            >
-              <div className="min-w-0 flex-1">
-                <strong>{tr("当前修改反馈：", "Active change request: ")}</strong>
-                <span style={{ color: "var(--text-primary)" }}>{decision.changeRequest}</span>
-              </div>
-              <button
-                type="button"
-                className="orion-btn-secondary h-7 px-2.5 text-[11px]"
-                onClick={() =>
-                  void onCopyPrompt(
-                    buildDecisionFeedbackPrompt(
-                      sessionId,
-                      decision,
-                      decision.changeRequest || "",
-                      decision.selectedOption || undefined,
-                      [],
-                      isEn,
-                    ),
-                    tr("已复制修改指令", "Change prompt copied"),
-                  )
-                }
+                {tr("候选方案", "Candidate Options")}
+              </span>
+              <span
+                className="text-[11px] leading-snug"
+                style={{ color: "var(--text-muted)" }}
               >
-                <Copy className="h-3 w-3" />
-                {tr("复制给 AI", "Copy for AI")}
-              </button>
+                {tr(
+                  "拍板选择请在 AI Harness（Antigravity / Codex / Claude）中完成；此处仅查看与提交修改意见。",
+                  "Finalize selection in your AI Harness (Antigravity / Codex / Claude); this view is read-only with change feedback.",
+                )}
+              </span>
             </div>
-          )}
 
-          {/* Options Grid */}
-          <div className="space-y-2">
-            <div
-              className="text-[11px] font-semibold tracking-wider uppercase"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {tr("候选方案", "Candidate Options")}
-            </div>
             <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
               {decision.options.map((opt) => {
-                const isSelected = isPending
-                  ? selectedDraft === opt.id
-                  : decision.selectedOption === opt.id;
+                const isSelected = decision.selectedOption === opt.id;
                 const isRecommended = decision.recommendedOption === opt.id;
 
-                const cardStyle: React.CSSProperties = {
-                  backgroundColor: isSelected ? "var(--accent-soft)" : "var(--bg-elevated)",
-                  borderColor: isSelected ? "var(--accent)" : "var(--border-subtle)",
-                };
-
-                const content = (
-                  <>
-                    <div className="flex items-start justify-between gap-2">
+                return (
+                  <div
+                    key={opt.id}
+                    className="flex flex-col rounded-lg border p-3.5"
+                    style={{
+                      backgroundColor: isSelected
+                        ? "var(--bg-elevated)"
+                        : "var(--bg-surface)",
+                      borderColor: isSelected
+                        ? "var(--border-strong)"
+                        : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
                       <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-bold"
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[11px] font-semibold"
                           style={{
-                            backgroundColor: isSelected ? "var(--accent)" : "var(--bg-surface)",
-                            color: isSelected ? "#ffffff" : "var(--text-primary)",
-                            border: isSelected ? "none" : "1px solid var(--border-strong)",
+                            backgroundColor: isSelected
+                              ? "var(--text-primary)"
+                              : "var(--bg-elevated)",
+                            color: isSelected
+                              ? "var(--bg-surface)"
+                              : "var(--text-secondary)",
+                            border: isSelected
+                              ? "1px solid transparent"
+                              : "1px solid var(--border-subtle)",
                           }}
                         >
                           {opt.id}
                         </span>
                         <span
-                          className="text-[13px] font-semibold"
+                          className={cn(
+                            "text-[13px] leading-snug",
+                            isSelected || isRecommended
+                              ? "font-semibold"
+                              : "font-medium",
+                          )}
                           style={{ color: "var(--text-primary)" }}
                         >
                           {opt.label}
                         </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {isRecommended && (
-                          <Badge variant="accent" size="xs">
-                            {tr("推荐", "Rec")}
-                          </Badge>
-                        )}
-                        {isSelected && (
-                          <Badge variant="emerald" size="xs">
-                            <Check className="h-2.5 w-2.5" />
-                            {isPending ? tr("待确认", "Picked") : tr("已选", "Selected")}
-                          </Badge>
-                        )}
-                      </div>
+
+                      {(isRecommended || isSelected) && (
+                        <div className="flex shrink-0 items-center gap-2 pt-0.5 text-[11px]">
+                          {isRecommended && (
+                            <span
+                              className="whitespace-nowrap font-medium"
+                              style={{ color: MUTED_ACCENT }}
+                            >
+                              {tr("推荐", "Rec")}
+                            </span>
+                          )}
+                          {isSelected && (
+                            <span
+                              className="inline-flex items-center gap-1 whitespace-nowrap font-medium"
+                              style={{ color: "var(--text-primary)" }}
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              {tr("已选", "Selected")}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {opt.summary && (
                       <p
-                        className="mt-1.5 text-[12px] leading-relaxed"
+                        className="mt-2 text-[12px] leading-relaxed"
                         style={{ color: "var(--text-secondary)" }}
                       >
                         {opt.summary}
                       </p>
                     )}
 
-                    {opt.pros.length > 0 && (
-                      <ul className="mt-2 space-y-0.5 text-[11.5px]">
-                        {opt.pros.map((p, idx) => (
-                          <li key={idx} style={{ color: "var(--emerald)" }}>
-                            + {p}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-
-                    {opt.cons.length > 0 && (
-                      <ul className="mt-1 space-y-0.5 text-[11.5px]">
-                        {opt.cons.map((c, idx) => (
-                          <li key={idx} style={{ color: "var(--amber)" }}>
-                            − {c}
-                          </li>
-                        ))}
-                      </ul>
+                    {(opt.pros.length > 0 || opt.cons.length > 0) && (
+                      <div className="mt-2.5 space-y-1.5">
+                        {opt.pros.length > 0 && (
+                          <ul className="space-y-1 text-[11.5px] leading-relaxed">
+                            {opt.pros.map((p, idx) => (
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <span
+                                  className="mt-px w-3 shrink-0 text-center font-mono text-[12px]"
+                                  style={{ color: "var(--text-muted)" }}
+                                  aria-hidden="true"
+                                >
+                                  +
+                                </span>
+                                <span style={{ color: "var(--text-secondary)" }}>
+                                  {p}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {opt.cons.length > 0 && (
+                          <ul className="space-y-1 text-[11.5px] leading-relaxed">
+                            {opt.cons.map((c, idx) => (
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <span
+                                  className="mt-px w-3 shrink-0 text-center font-mono text-[12px]"
+                                  style={{ color: "var(--text-muted)" }}
+                                  aria-hidden="true"
+                                >
+                                  −
+                                </span>
+                                <span style={{ color: "var(--text-secondary)" }}>
+                                  {c}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                     )}
 
                     {opt.impact && (
-                      <div
-                        className="mt-2 border-t pt-1.5 text-[11px]"
-                        style={{
-                          borderColor: "var(--border-subtle)",
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        {tr("影响范围：", "Impact: ")}
-                        {opt.impact}
+                      <div className="mt-auto pt-2.5">
+                        <div
+                          className="border-t pt-2 text-[11.5px] leading-relaxed"
+                          style={{
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          <span>{tr("影响范围：", "Impact: ")}</span>
+                          <span style={{ color: "var(--text-secondary)" }}>
+                            {opt.impact}
+                          </span>
+                        </div>
                       </div>
                     )}
-                  </>
-                );
-
-                if (isPending) {
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => {
-                        setSelectedDraft(opt.id);
-                        setValidationMsg(null);
-                      }}
-                      className="flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-all hover:border-[var(--accent-border)]"
-                      style={cardStyle}
-                    >
-                      {content}
-                    </button>
-                  );
-                }
-
-                return (
-                  <div
-                    key={opt.id}
-                    className="flex flex-col rounded-xl border p-3"
-                    style={cardStyle}
-                  >
-                    {content}
                   </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Pending Human Decision Submission Form */}
-          {isPending ? (
-            <form
-              onSubmit={(e) => void handleSubmitPending(e)}
-              className="space-y-2.5 rounded-xl border p-3"
+          {/* Human Note (from harness finalization) */}
+          {decision.humanNote && (
+            <div
+              className="border-t pt-3 text-[12px] leading-relaxed"
               style={{
-                backgroundColor: "var(--bg-elevated)",
                 borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
               }}
             >
-              <label
-                htmlFor={`ow-note-${decision.id}`}
-                className="block text-[11.5px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+              <span
+                className="mr-1.5 font-medium"
+                style={{ color: "var(--text-primary)" }}
               >
-                {tr("补充说明（可选，会随拍板记录回传给 AI）", "Human note (optional)")}
-              </label>
-              <textarea
-                id={`ow-note-${decision.id}`}
-                rows={2}
-                className="orion-input w-full px-3 py-2 text-[12.5px]"
-                value={noteDraft}
-                onChange={(e) => setNoteDraft(e.target.value)}
-                placeholder={tr(
-                  "例如：保留高线粒体细胞单独建亚群观察，不要直接过滤",
-                  "e.g., Keep high-MT cluster for separate inspection instead of dropping",
-                )}
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11.5px]" style={{ color: "var(--danger)" }}>
-                  {validationMsg || ""}
-                </span>
-                <button
-                  type="submit"
-                  className="orion-btn-primary h-8 px-3.5 text-[12px]"
-                  disabled={submitting || !selectedDraft}
-                >
-                  {submitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
+                {tr("人工备注：", "Human note:")}
+              </span>
+              <span>{decision.humanNote}</span>
+            </div>
+          )}
+
+          {/* Recorded Change Requests / Pending Feedback (with revoke/delete) */}
+          {hasRecordedFeedback && (
+            <div
+              className="overflow-hidden rounded-lg border"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-strong)",
+              }}
+            >
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center gap-2 text-[11.5px] font-medium">
+                  <span style={{ color: "var(--text-primary)" }}>
+                    {tr("已记录修改意见", "Recorded change requests")}
+                  </span>
+                  {linkedFeedback.length > 0 && (
+                    <span
+                      className="tabular-nums"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {linkedFeedback.length}
+                    </span>
                   )}
-                  <span>
-                    {selectedDraft
-                      ? tr("确认拍板方案 {opt}", "Confirm Option {opt}", { opt: selectedDraft })
-                      : tr("确认拍板", "Confirm Decision")}
-                  </span>
-                </button>
+                </div>
+                {activeFeedbackTextForCopy && (
+                  <button
+                    type="button"
+                    className="orion-btn-ghost h-6 px-2 text-[11px]"
+                    onClick={() =>
+                      void onCopyPrompt(
+                        buildDecisionFeedbackPrompt(
+                          sessionId,
+                          decision,
+                          activeFeedbackTextForCopy,
+                          undefined,
+                          uniqueLinkedStaleIds,
+                          isEn,
+                        ),
+                        tr("已复制修改指令", "Change prompt copied"),
+                      )
+                    }
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>{tr("复制给 AI", "Copy for AI")}</span>
+                  </button>
+                )}
               </div>
-            </form>
-          ) : (
-            <>
-              {decision.humanNote && (
-                <div
-                  className="rounded-lg border px-3 py-2 text-[12px]"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  <span className="font-medium" style={{ color: "var(--text-primary)" }}>
-                    {tr("人工备注：", "Human note: ")}
-                  </span>
-                  {decision.humanNote}
+
+              {linkedFeedback.length > 0 ? (
+                <ul>
+                  {linkedFeedback.map((item, idx) => {
+                    const isDeleting = deletingFeedbackId === item.id;
+                    const displayText = item.detail || item.summary;
+                    return (
+                      <li
+                        key={item.id}
+                        className={cn(
+                          "flex items-start justify-between gap-3 px-3.5 py-2.5",
+                          idx > 0 && "border-t",
+                        )}
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className="break-words text-[12.5px] leading-relaxed"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {displayText}
+                          </p>
+                          <div
+                            className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            <span>{fmtRelative(item.createdAt)}</span>
+                            {item.staleResultIds.length > 0 && (
+                              <span className="font-mono">
+                                {tr("影响：{ids}", "Affects: {ids}", {
+                                  ids: item.staleResultIds.join(", "),
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(deletingFeedbackId)}
+                          onClick={() => void handleDeleteFeedback(item.id)}
+                          title={tr(
+                            "撤销此条修改意见",
+                            "Revoke this change request",
+                          )}
+                          className="orion-btn-ghost h-7 shrink-0 px-2 text-[11.5px]"
+                          style={{
+                            color: isDeleting
+                              ? "var(--text-muted)"
+                              : "var(--text-secondary)",
+                          }}
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3 w-3" />
+                          )}
+                          <span>{isDeleting ? tr("撤销中", "Revoking") : tr("撤销", "Revoke")}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="px-3.5 py-2.5">
+                  <p
+                    className="break-words text-[12.5px] leading-relaxed"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {decision.changeRequest}
+                  </p>
                 </div>
               )}
 
-              {/* Needs changes box */}
-              <form
-                onSubmit={(e) => void handleSubmitNeedsChanges(e)}
-                className="space-y-2.5 rounded-xl border p-3"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  borderColor: "var(--amber-border)",
-                }}
-              >
+              {deleteError && (
                 <div
-                  className="flex items-center gap-1.5 text-[12px] font-semibold"
-                  style={{ color: "var(--amber)" }}
+                  className="border-t px-3.5 py-2 text-[11.5px]"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--danger)",
+                  }}
                 >
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  <span>{tr("需要修改此决策 (Needs changes)", "Request changes on this decision")}</span>
+                  {deleteError}
                 </div>
-                <textarea
-                  rows={2}
-                  className="orion-input w-full px-3 py-2 text-[12.5px]"
-                  value={changeText}
-                  onChange={(e) => setChangeText(e.target.value)}
-                  placeholder={tr(
-                    "写下修改要求（提交后将自动标红所有下游依赖结果，并生成一键回发 AI 指令）",
-                    "Describe requested changes (automatically flags downstream dependent results stale and prepares a 1-click AI prompt)",
-                  )}
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    className="orion-select h-8 flex-1 text-[12px]"
-                    value={changeOption}
-                    onChange={(e) => setChangeOption(e.target.value)}
-                    aria-label={tr("可选改选方案", "Optional new option")}
-                  >
-                    <option value="">
-                      {tr("保持当前方案（仅提修改意见）", "Keep current option (feedback only)")}
-                    </option>
-                    {decision.options.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.id} · {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={submittingChange || !changeText.trim()}
-                    className="orion-btn-danger h-8 px-3 text-[12px]"
-                  >
-                    {submittingChange ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                    <span>{tr("提交修改意见", "Submit Needs Changes")}</span>
-                  </button>
-                </div>
-
-                {validationMsg && (
-                  <p className="text-[11.5px]" style={{ color: "var(--danger)" }}>
-                    {validationMsg}
-                  </p>
-                )}
-
-                {lastChangePrompt && (
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px]"
-                    style={{
-                      backgroundColor: "var(--amber-soft)",
-                      borderColor: "var(--amber-border)",
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    <span>
-                      {tr("已记录修改意见", "Change request saved")}
-                      {lastNewlyStale.length > 0
-                        ? tr(" · 受影响过期结果: {ids}", " · Newly stale results: {ids}", {
-                            ids: lastNewlyStale.join(", "),
-                          })
-                        : ""}
-                    </span>
-                    <button
-                      type="button"
-                      className="orion-btn-primary h-7 px-2.5 text-[11.5px]"
-                      onClick={() =>
-                        void onCopyPrompt(
-                          lastChangePrompt,
-                          tr("已复制修改指令，可直接粘贴给 AI", "Prompt copied for AI"),
-                        )
-                      }
-                    >
-                      <Copy className="h-3 w-3" />
-                      {tr("复制回发指令", "Copy Prompt for AI")}
-                    </button>
-                  </div>
-                )}
-              </form>
-            </>
+              )}
+            </div>
           )}
 
-          {/* Revision history */}
-          {showRevisions && revisions.length > 0 && (
-            <div
-              className="space-y-1.5 rounded-lg border p-2.5 text-[11.5px]"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                borderColor: "var(--border-subtle)",
+          {/* Change Request Form (available for both pending and decided decisions) */}
+          <form
+            onSubmit={(e) => void handleSubmitChange(e)}
+            className="space-y-2.5 rounded-lg border p-3.5"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <label
+                htmlFor={`ow-feedback-${decision.id}`}
+                className="text-[12px] font-medium"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {tr("提交修改意见", "Submit change feedback")}
+              </label>
+              <span
+                className="text-[11px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {isPending
+                  ? tr(
+                      "对候选方案的补充或异议可在此记录，同步给 AI Harness 处理",
+                      "Record objections or adjustments for your AI Harness",
+                    )
+                  : tr(
+                      "提交后将标记下游依赖结果需复核，发回前可随时撤销",
+                      "Flags downstream results for review; revocable before syncing",
+                    )}
+              </span>
+            </div>
+
+            <textarea
+              id={`ow-feedback-${decision.id}`}
+              rows={2}
+              className="orion-input w-full px-3 py-2 text-[12.5px]"
+              value={changeText}
+              onChange={(e) => {
+                setChangeText(e.target.value);
+                if (validationMsg) setValidationMsg(null);
               }}
-            >
-              {revisions.map((rev, idx) => (
-                <div
-                  key={idx}
-                  className="flex flex-wrap items-baseline justify-between gap-2"
-                  style={{ color: "var(--text-secondary)" }}
+              placeholder={
+                isPending
+                  ? tr(
+                      "例如：补充评估线粒体阈值 15% 对肿瘤亚群的影响后再决定",
+                      "e.g., Check how a 15% MT threshold affects tumor subclusters first",
+                    )
+                  : tr(
+                      "例如：改为先保留高线粒体细胞单独建亚群，再决定是否过滤",
+                      "e.g., Keep high-MT cells as a separate cluster before deciding to filter",
+                    )
+              }
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className="orion-select h-8 min-w-[200px] flex-1 px-2.5 text-[12px]"
+                value={changeOption}
+                onChange={(e) => setChangeOption(e.target.value)}
+                aria-label={tr("可选建议方案", "Optional suggested option")}
+              >
+                <option value="">
+                  {isPending
+                    ? tr(
+                        "不指定倾向方案（仅提修改意见）",
+                        "No option preference (feedback only)",
+                      )
+                    : tr(
+                        "保持当前方案（仅提修改意见）",
+                        "Keep current option (feedback only)",
+                      )}
+                </option>
+                {decision.options.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.id} · {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="submit"
+                disabled={submittingChange || !changeText.trim()}
+                className="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                style={{
+                  backgroundColor: "var(--text-primary)",
+                  color: "var(--bg-surface)",
+                }}
+              >
+                {submittingChange ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                <span>{tr("提交修改意见", "Submit feedback")}</span>
+              </button>
+            </div>
+
+            {validationMsg && (
+              <p className="text-[11.5px]" style={{ color: "var(--danger)" }}>
+                {validationMsg}
+              </p>
+            )}
+
+            {lastChangePrompt && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <span>
+                  <span style={{ color: "var(--text-primary)" }}>
+                    {tr("已记录修改意见", "Change feedback saved")}
+                  </span>
+                  {lastNewlyStale.length > 0
+                    ? tr(" · 待复核结果：{ids}", " · Stale results: {ids}", {
+                        ids: lastNewlyStale.join(", "),
+                      })
+                    : ""}
+                </span>
+                <button
+                  type="button"
+                  className="orion-btn-secondary h-7 px-2.5 text-[11px]"
+                  onClick={() =>
+                    void onCopyPrompt(
+                      lastChangePrompt,
+                      tr(
+                        "已复制修改指令，可直接粘贴给 AI",
+                        "Prompt copied for AI",
+                      ),
+                    )
+                  }
                 >
-                  <span>
-                    <span className="font-mono">
-                      {rev.previousOption ?? "—"} → {rev.newOption ?? "—"}
-                    </span>
-                    {rev.feedback ? ` · ${rev.feedback}` : rev.note ? ` · ${rev.note}` : ""}
-                  </span>
-                  <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                    {rev.source} · {fmtRelative(rev.changedAt)}
-                  </span>
-                </div>
-              ))}
+                  <Copy className="h-3 w-3" />
+                  <span>{tr("复制回发指令", "Copy prompt")}</span>
+                </button>
+              </div>
+            )}
+          </form>
+
+          {/* Revision History */}
+          {revisions.length > 0 && (
+            <div
+              className="border-t pt-2.5"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                className="orion-btn-ghost -ml-2 h-7 px-2 text-[11.5px]"
+                onClick={() => setShowRevisions((v) => !v)}
+                aria-expanded={showRevisions}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>
+                  {tr("修订记录 ({count})", "Revisions ({count})", {
+                    count: revisions.length,
+                  })}
+                </span>
+                {showRevisions ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+              </button>
+
+              {showRevisions && (
+                <ul
+                  className="mt-2 border-t text-[11.5px]"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {revisions.map((rev, idx) => (
+                    <li
+                      key={idx}
+                      className={cn(
+                        "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2",
+                        idx > 0 && "border-t",
+                      )}
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span
+                          className="font-mono text-[11px] font-medium"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          {rev.previousOption ?? "—"} → {rev.newOption ?? "—"}
+                        </span>
+                        {(rev.feedback || rev.note) && (
+                          <span
+                            className="ml-2"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            {rev.feedback || rev.note}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className="shrink-0 text-[11px] tabular-nums"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {rev.source} · {fmtRelative(rev.changedAt)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </div>
@@ -762,8 +1005,9 @@ export function OverviewTab({
   session,
   focusId,
   onUpdateGoal,
-  onSubmitDecision,
   onRequestDecisionChange,
+  onDeletePendingFeedback,
+  onInvokeAiTask,
   onCopyPrompt,
   onJumpToResults,
 }: OverviewTabProps) {
@@ -816,19 +1060,16 @@ export function OverviewTab({
       {/* GOAL Card */}
       <section className="orion-card p-4">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <Target className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <span
-              className="text-[11px] font-semibold tracking-wider uppercase"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {tr("分析目标 (GOAL)", "ANALYSIS GOAL")}
-            </span>
-          </div>
+          <span
+            className="text-[10.5px] font-medium tracking-wider uppercase"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {tr("分析目标", "ANALYSIS GOAL")}
+          </span>
           {!editingGoal && (
             <button
               type="button"
-              className="orion-btn-ghost h-7 px-2 text-[11.5px]"
+              className="orion-btn-ghost -mr-1.5 h-7 px-2 text-[11.5px]"
               onClick={() => {
                 setTitleDraft(session.goal.title);
                 setSummaryDraft(session.goal.summary);
@@ -848,7 +1089,10 @@ export function OverviewTab({
               className="orion-input h-9 w-full px-3 text-[13.5px] font-medium"
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
-              placeholder={tr("输入本次生信分析的核心研究问题...", "Core research question...")}
+              placeholder={tr(
+                "输入本次生信分析的核心研究问题...",
+                "Core research question...",
+              )}
               autoFocus
             />
             <textarea
@@ -872,7 +1116,11 @@ export function OverviewTab({
               </button>
               <button
                 type="submit"
-                className="orion-btn-primary h-7 px-3 text-[12px]"
+                className="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                style={{
+                  backgroundColor: "var(--text-primary)",
+                  color: "var(--bg-surface)",
+                }}
                 disabled={savingGoal}
               >
                 {savingGoal && <Loader2 className="h-3 w-3 animate-spin" />}
@@ -889,7 +1137,7 @@ export function OverviewTab({
               {session.goal.title || tr("暂未设定分析目标", "No analysis goal set yet")}
             </h2>
             <p
-              className="mt-1 text-[12.5px] leading-relaxed"
+              className="mt-1.5 max-w-[82ch] text-[12.5px] leading-relaxed"
               style={{ color: "var(--text-secondary)" }}
             >
               {session.goal.summary ||
@@ -902,102 +1150,97 @@ export function OverviewTab({
         )}
       </section>
 
-      {/* Decision Progress & AI Prompt Quick Bar */}
-      <section className="orion-card p-3.5">
+      {/* Progress & Built-in AI Quick Bar */}
+      <section className="orion-card px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            {hasIssues ? (
+          <div className="min-w-[220px] flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
               <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ backgroundColor: "var(--danger)" }}
-              />
-            ) : hasPending ? (
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ backgroundColor: "var(--amber)" }}
-              />
-            ) : (
-              <CheckCircle2
-                className="h-4 w-4 shrink-0"
-                style={{ color: "var(--emerald)" }}
-              />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-medium">
-                <span style={{ color: "var(--text-primary)" }}>
-                  {counts.totalDecisions === 0
-                    ? tr("尚无登记决策", "No decisions logged yet")
-                    : !hasPending && !hasIssues
-                      ? tr(
-                          "全部 {total} 项关键决策均已确认生效",
-                          "All {total} key decisions finalized & valid",
-                          { total: counts.totalDecisions },
-                        )
-                      : tr(
-                          "已拍板 {decided}/{total} · 待拍板 {pending} · 需修改 {changes}",
-                          "{decided}/{total} decided · {pending} pending · {changes} needs changes",
-                          {
-                            decided: counts.decidedDecisions,
-                            total: counts.totalDecisions,
-                            pending: counts.pendingDecisions,
-                            changes: counts.needsChangesDecisions,
-                          },
-                        )}
-                </span>
-                {counts.staleResults > 0 && (
-                  <Badge variant="danger" size="xs" dot onClick={onJumpToResults}>
-                    {tr("{count} 个结果过期", "{count} stale results", {
+                className="font-medium tabular-nums"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {counts.totalDecisions === 0
+                  ? tr("尚无登记决策", "No decisions logged yet")
+                  : !hasPending && !hasIssues
+                    ? tr(
+                        "全部 {total} 项决策均已拍板生效",
+                        "All {total} decisions finalized",
+                        { total: counts.totalDecisions },
+                      )
+                    : tr(
+                        "已拍板 {decided}/{total} · 待拍板 {pending} · 需修改 {changes}",
+                        "{decided}/{total} decided · {pending} pending · {changes} needs changes",
+                        {
+                          decided: counts.decidedDecisions,
+                          total: counts.totalDecisions,
+                          pending: counts.pendingDecisions,
+                          changes: counts.needsChangesDecisions,
+                        },
+                      )}
+              </span>
+
+              {counts.staleResults > 0 && (
+                <button
+                  type="button"
+                  onClick={onJumpToResults}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <AlertCircle className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    {tr("{count} 个结果过期", "{count} stale", {
                       count: counts.staleResults,
                     })}
-                  </Badge>
-                )}
-              </div>
-              {counts.totalDecisions > 0 && (
-                <AnimatedProgressBar
-                  value={progressPct}
-                  height={4}
-                  color={hasIssues ? "var(--danger)" : hasPending ? "var(--amber)" : "var(--emerald)"}
-                  className="mt-1.5 max-w-xs"
-                />
+                  </span>
+                </button>
               )}
             </div>
+
+            {counts.totalDecisions > 0 && (
+              <AnimatedProgressBar
+                value={progressPct}
+                height={3}
+                color={hasIssues ? "var(--text-primary)" : MUTED_ACCENT}
+                trackColor="var(--bg-hover)"
+                className="mt-2 max-w-xs"
+              />
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
-              onClick={() =>
-                void onCopyPrompt(
-                  buildOrganizeForksPrompt(session.id, session.workspace, isEn),
-                  tr("已复制「整理分岔」指令", "Organize-forks prompt copied"),
-                )
-              }
+              className="orion-btn-secondary h-7 px-2.5 text-[12px]"
+              onClick={() => onInvokeAiTask({ taskKind: "summarize_step" })}
+              title={tr(
+                "调用右侧内置 AI 生成当前阶段总结",
+                "Run built-in AI assistant to summarize the current step",
+              )}
             >
-              <Copy className="h-3 w-3" />
-              <span>{tr("整理分岔指令", "Organize forks")}</span>
+              <Sparkles className="h-3.5 w-3.5" style={{ color: MUTED_ACCENT }} />
+              <span>{tr("阶段总结", "Summarize step")}</span>
             </button>
-            <button
-              type="button"
-              className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
-              onClick={() =>
-                void onCopyPrompt(
-                  buildSummarizeStepPrompt(session.id, session.workspace, isEn),
-                  tr("已复制「阶段总结」指令", "Summarize-step prompt copied"),
-                )
-              }
-            >
-              <Copy className="h-3 w-3" />
-              <span>{tr("阶段总结指令", "Summarize step")}</span>
-            </button>
+
             {staleResults.length > 0 && (
               <button
                 type="button"
-                className="orion-btn-danger h-7 px-2.5 text-[11.5px]"
+                className="orion-btn-secondary h-7 px-2.5 text-[12px]"
                 onClick={() =>
                   void onCopyPrompt(
-                    buildUpdateStalePrompt(session.id, staleResults, session.decisions, isEn),
-                    tr("已复制「重算过期结果」指令", "Recompute-stale prompt copied"),
+                    buildUpdateStalePrompt(
+                      session.id,
+                      staleResults,
+                      session.decisions,
+                      isEn,
+                    ),
+                    tr(
+                      "已复制「重算过期结果」指令",
+                      "Recompute-stale prompt copied",
+                    ),
                   )
                 }
               >
@@ -1011,16 +1254,19 @@ export function OverviewTab({
 
       {/* Decisions Section Header & Filter */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-2">
+        <div className="flex items-baseline gap-2">
           <h3
             className="text-[13.5px] font-semibold tracking-tight"
             style={{ color: "var(--text-primary)" }}
           >
             {tr("关键分析决策", "Key Analysis Decisions")}
           </h3>
-          <Badge variant="default" size="xs" className="tabular-nums">
+          <span
+            className="text-[12px] tabular-nums"
+            style={{ color: "var(--text-muted)" }}
+          >
             {session.decisions.length}
-          </Badge>
+          </span>
         </div>
 
         {session.decisions.length > 0 && (
@@ -1068,15 +1314,16 @@ export function OverviewTab({
           />
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {filteredDecisions.map((decision) => (
             <DecisionCard
               key={decision.id}
               decision={decision}
               sessionId={session.id}
+              pendingFeedback={session.pendingFeedback}
               isFocused={focusId === decision.id}
-              onSubmitDecision={onSubmitDecision}
               onRequestDecisionChange={onRequestDecisionChange}
+              onDeletePendingFeedback={onDeletePendingFeedback}
               onCopyPrompt={onCopyPrompt}
             />
           ))}

@@ -1,5 +1,9 @@
+import type { CodexUsage } from "./orion";
+
+export type { CodexUsage };
+
 // ============================================================
-// Orion Studio v1.8.1 — OmicWork TypeScript Contract
+// Orion Studio v1.8.2 — OmicWork TypeScript Contract
 // Strictly aligned with Rust serde(rename_all = "camelCase") DTOs
 // ============================================================
 
@@ -396,4 +400,88 @@ export interface OmicWorkUpdatedEvent {
   sessionId?: string | null;
   reason?: string | null;
   source?: string | null;
+}
+
+export interface OmicWorkDeletePendingFeedbackResult {
+  session: OmicWorkSessionDetail;
+  deletedFeedbackId: string;
+  restoredDecisionId: string | null;
+  restoredDecisionStatus: DecisionStatus | string | null;
+  clearedStaleResults: string[];
+  clearedStaleAssets: string[];
+}
+
+export type OmicWorkAiTaskKind =
+  | "summarize_step"
+  | "organize_milestone"
+  | "ask";
+
+export interface OmicWorkAiTaskInput {
+  requestId: string;
+  sessionId: string;
+  taskKind: OmicWorkAiTaskKind;
+  userPrompt?: string;
+  providerOverride?: string;
+  modelOverride?: string;
+  focusDecisionId?: string;
+  focusMilestoneId?: string;
+}
+
+export interface OmicWorkMilestoneDraft {
+  milestoneId?: string | null;
+  title: string;
+  summary: string;
+  dependsOn: string[];
+  questionAnswered: string;
+  decisionsFollowed?: string | null;
+  findingsAndEvidence: string;
+  nextAttention: string;
+  evidencePaths: string[];
+}
+
+export type OmicWorkAiStreamKind =
+  | "delta"
+  | "replace"
+  | "status"
+  | "tool"
+  | "usage"
+  | "done"
+  | "error";
+
+export interface OmicWorkAiStreamEvent {
+  requestId: string;
+  sessionId: string;
+  kind: OmicWorkAiStreamKind;
+  text?: string;
+  toolName?: string;
+  status?: string;
+  usage?: CodexUsage;
+  milestoneDraft?: OmicWorkMilestoneDraft;
+  error?: string;
+  cancelled?: boolean;
+  provider?: string;
+  model?: string;
+  durationMs?: number;
+}
+
+export interface OmicWorkAiTaskResult {
+  requestId: string;
+  sessionId: string;
+  taskKind: OmicWorkAiTaskKind;
+  provider: string;
+  model: string;
+  text: string;
+  milestoneDraft?: OmicWorkMilestoneDraft | null;
+  usage?: CodexUsage | null;
+  durationMs: number;
+}
+
+export interface OmicWorkApplyMilestoneDraftInput {
+  sessionId: string;
+  draft: OmicWorkMilestoneDraft;
+}
+
+export interface OmicWorkApplyMilestoneResult {
+  session: OmicWorkSessionDetail;
+  result: ResultItem;
 }

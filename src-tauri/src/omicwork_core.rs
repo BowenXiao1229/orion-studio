@@ -2905,6 +2905,312 @@ pub fn save_note(
     Ok((detail, Some(note)))
 }
 
+pub struct DeletePendingFeedbackOutcome {
+    pub session: OmicWorkSessionDetail,
+    pub deleted_feedback_id: String,
+    pub restored_decision_id: Option<String>,
+    pub restored_decision_status: Option<String>,
+    pub cleared_stale_results: Vec<String>,
+    pub cleared_stale_assets: Vec<String>,
+}
+
+fn is_change_request_feedback_kind(kind: &str) -> bool {
+    matches!(kind, "needs_changes" | "decision_change_requested")
+}
+
+fn strip_suggested_option_suffix(detail: &str) -> String {
+    let trimmed = detail.trim();
+    if let Some(pos) = trimmed.rfind("（建议切换至方案 ") {
+        if trimmed.ends_with('）') {
+            return trimmed[..pos].trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn rewrite_stale_reason_with_feedback(
+    language: &str,
+    decision_id: &str,
+    decision_title: Option<&str>,
+    feedback: &str,
+    via_path: &[String],
+) -> String {
+    let chain_text = via_path.join(" -> ");
+    if language.eq_ignore_ascii_case("en-US") {
+        let title_suffix = decision_title
+            .map(|t| format!(" ({t})"))
+            .unwrap_or_default();
+        format!(
+            "Decision {decision_id}{title_suffix} needs changes: \"{feedback}\" (chain: {chain_text})."
+        )
+    } else {
+        let title_suffix = decision_title
+            .map(|t| format!("（{t}）"))
+            .unwrap_or_default();
+        format!(
+            "上游决策 {decision_id}{title_suffix} 已标记待修改：「{feedback}」（影响链路：{chain_text}）。"
+        )
+    }
+}
+
+pub fn delete_pending_feedback(
+    conn: &Connection,
+    session_id: &str,
+    feedback_id: &str,
+) -> Result<DeletePendingFeedbackOutcome> {
+    let safe_id = validate_session_id(session_id)?;
+    let clean_feedback_id = feedback_id.trim();
+    if clean_feedback_id.is_empty() {
+        return Err(anyhow!("feedbackId 不能为空。"));
+    }
+
+    let mut rec = load_session_record(conn, &safe_id)?
+        .ok_or_else(|| anyhow!("OmicWork session '{}' not found.", safe_id))?;
+
+    let fb_idx = rec
+        .pending_feedback
+        .iter()
+        .position(|f| f.id == clean_feedback_id)
+        .ok_or_else(|| anyhow!("未找到待同步意见「{clean_feedback_id}」（可能已被撤销或删除）。"))?;
+
+    if rec.pending_feedback[fb_idx].consumed_at.is_some() {
+        return Err(anyhow!("该意见已被确认同步，无法撤销。"));
+    }
+
+    let removed = rec.pending_feedback.remove(fb_idx);
+    let now = now_iso_ms();
+    let mut restored_decision_id: Option<String> = None;
+    let mut restored_decision_status: Option<String> = None;
+    let mut cleared_stale_results: Vec<String> = Vec::new();
+    let mut cleared_stale_assets: Vec<String> = Vec::new();
+
+    if is_change_request_feedback_kind(&removed.kind) {
+        let target_decision_id = normalize_node_id(&removed.target_id);
+        let removed_feedback_fallback = strip_suggested_option_suffix(&removed.detail);
+
+        let remaining_latest: Option<(String, String)> = rec
+            .pending_feedback
+            .iter()
+            .filter(|item| {
+                item.consumed_at.is_none()
+                    && normalize_node_id(&item.target_id) == target_decision_id
+                    && is_change_request_feedback_kind(&item.kind)
+            })
+            .max_by(|a, b| a.created_at.cmp(&b.created_at))
+            .map(|item| (item.created_at.clone(), strip_suggested_option_suffix(&item.detail)));
+
+        if let Some(d_idx) = rec.decisions.iter().position(|d| d.id == target_decision_id) {
+            if rec.decisions[d_idx].status == "needs_changes" {
+                let decision_title = rec.decisions[d_idx].title.clone();
+
+                // Remove the matching `needs_changes` revision entry only while still `needs_changes`
+                // so a decision already restored to `decided` via MCP keeps its historical revisions intact.
+                let removed_rev_idx = rec.decisions[d_idx]
+                    .revisions
+                    .iter()
+                    .rposition(|rev| {
+                        rev.status_after.as_deref() == Some("needs_changes")
+                            && rev.changed_at == removed.created_at
+                    })
+                    .or_else(|| {
+                        if removed_feedback_fallback.is_empty() {
+                            return None;
+                        }
+                        rec.decisions[d_idx].revisions.iter().rposition(|rev| {
+                            rev.status_after.as_deref() == Some("needs_changes")
+                                && rev.feedback.as_deref().map(str::trim)
+                                    == Some(removed_feedback_fallback.as_str())
+                        })
+                    });
+                if let Some(r_idx) = removed_rev_idx {
+                    rec.decisions[d_idx].revisions.remove(r_idx);
+                }
+
+                // Check both remaining unconsumed change requests AND any residual `needs_changes`
+                // revision after the last `decided` revision (e.g. an already-consumed earlier CR).
+                let last_decided_pos = rec.decisions[d_idx].revisions.iter().rposition(|rev| {
+                    rev.status_after.as_deref() == Some("decided")
+                        || (rev.status_after.is_none() && rev.new_option.is_some())
+                });
+                let residual_rev_after_decided = {
+                    let start = last_decided_pos.map(|i| i + 1).unwrap_or(0);
+                    rec.decisions[d_idx].revisions[start..]
+                        .iter()
+                        .rev()
+                        .find(|rev| rev.status_after.as_deref() == Some("needs_changes"))
+                        .cloned()
+                };
+
+                let rollback_target: Option<(String, String, Option<Option<String>>)> =
+                    if let Some((latest_created_at, latest_detail_fallback)) = remaining_latest {
+                        let latest_rev_match = rec.decisions[d_idx]
+                            .revisions
+                            .iter()
+                            .rev()
+                            .find(|rev| {
+                                rev.status_after.as_deref() == Some("needs_changes")
+                                    && rev.changed_at == latest_created_at
+                            })
+                            .or(residual_rev_after_decided.as_ref())
+                            .cloned();
+
+                        let latest_feedback = latest_rev_match
+                            .as_ref()
+                            .and_then(|rev| rev.feedback.clone())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(latest_detail_fallback);
+
+                        Some((
+                            latest_created_at,
+                            latest_feedback,
+                            latest_rev_match.map(|rev| rev.new_option),
+                        ))
+                    } else {
+                        residual_rev_after_decided.map(|rev| {
+                            let fb_text = rev
+                                .feedback
+                                .as_deref()
+                                .map(str::trim)
+                                .unwrap_or("")
+                                .to_string();
+                            (rev.changed_at, fb_text, Some(rev.new_option))
+                        })
+                    };
+
+                if let Some((latest_created_at, latest_feedback, next_selected_opt)) =
+                    rollback_target
+                {
+                    // Another pending OR already-consumed change request remains after the last `decided` revision:
+                    // keep `needs_changes` and roll back prompt/timestamp/stale attribution to that entry.
+                    {
+                        let decision = &mut rec.decisions[d_idx];
+                        if let Some(opt) = next_selected_opt {
+                            decision.selected_option = opt;
+                        }
+                        decision.change_request = (!latest_feedback.is_empty())
+                            .then(|| latest_feedback.clone());
+                        decision.change_requested_at = Some(latest_created_at.clone());
+                        decision.updated_at = now.clone();
+                        restored_decision_id = Some(decision.id.clone());
+                        restored_decision_status = Some(decision.status.clone());
+                    }
+
+                    for r in &mut rec.results {
+                        for sr in &mut r.stale_reasons {
+                            if sr.decision_id == target_decision_id
+                                && sr.feedback.is_some()
+                                && sr.marked_at == removed.created_at
+                            {
+                                sr.feedback = (!latest_feedback.is_empty())
+                                    .then(|| latest_feedback.clone());
+                                sr.marked_at = latest_created_at.clone();
+                                sr.reason = rewrite_stale_reason_with_feedback(
+                                    &rec.language,
+                                    &target_decision_id,
+                                    Some(decision_title.as_str()),
+                                    &latest_feedback,
+                                    &sr.via_path,
+                                );
+                                r.updated_at = now.clone();
+                            }
+                        }
+                    }
+                    for a in &mut rec.assets {
+                        for sr in &mut a.stale_reasons {
+                            if sr.decision_id == target_decision_id
+                                && sr.feedback.is_some()
+                                && sr.marked_at == removed.created_at
+                            {
+                                sr.feedback = (!latest_feedback.is_empty())
+                                    .then(|| latest_feedback.clone());
+                                sr.marked_at = latest_created_at.clone();
+                                sr.reason = rewrite_stale_reason_with_feedback(
+                                    &rec.language,
+                                    &target_decision_id,
+                                    Some(decision_title.as_str()),
+                                    &latest_feedback,
+                                    &sr.via_path,
+                                );
+                                a.updated_at = now.clone();
+                            }
+                        }
+                    }
+                } else {
+                    // No other change request remains after the last `decided` revision: restore prior state
+                    let prior_decided = last_decided_pos
+                        .and_then(|pos| rec.decisions[d_idx].revisions.get(pos))
+                        .cloned();
+
+                    {
+                        let decision = &mut rec.decisions[d_idx];
+                        if let Some(prev) = prior_decided {
+                            decision.status = "decided".to_string();
+                            decision.selected_option = prev.new_option;
+                            decision.human_note = prev.note.unwrap_or_default();
+                            decision.decided_at = Some(prev.changed_at);
+                        } else {
+                            decision.status = "pending_human".to_string();
+                            decision.selected_option = None;
+                            decision.human_note = String::new();
+                            decision.decided_at = None;
+                        }
+                        decision.change_request = None;
+                        decision.change_requested_at = None;
+                        decision.updated_at = now.clone();
+                        restored_decision_id = Some(decision.id.clone());
+                        restored_decision_status = Some(decision.status.clone());
+                    }
+
+                    // Remove stale reasons caused solely by the undone change request
+                    for r in &mut rec.results {
+                        let before = r.stale_reasons.len();
+                        r.stale_reasons.retain(|sr| {
+                            !(sr.decision_id == target_decision_id
+                                && sr.feedback.is_some()
+                                && sr.marked_at == removed.created_at)
+                        });
+                        if r.stale_reasons.len() != before {
+                            if r.stale_reasons.is_empty() && r.status == "stale" {
+                                r.status = "valid".to_string();
+                                cleared_stale_results.push(r.id.clone());
+                            }
+                            r.updated_at = now.clone();
+                        }
+                    }
+                    for a in &mut rec.assets {
+                        let before = a.stale_reasons.len();
+                        a.stale_reasons.retain(|sr| {
+                            !(sr.decision_id == target_decision_id
+                                && sr.feedback.is_some()
+                                && sr.marked_at == removed.created_at)
+                        });
+                        if a.stale_reasons.len() != before {
+                            if a.stale_reasons.is_empty() && a.status == "stale" {
+                                a.status = "valid".to_string();
+                                cleared_stale_assets.push(a.id.clone());
+                            }
+                            a.updated_at = now.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    rec.updated_at = now;
+    save_session_record(conn, &rec)?;
+    let session = build_session_detail(conn, &rec)?;
+    Ok(DeletePendingFeedbackOutcome {
+        session,
+        deleted_feedback_id: removed.id,
+        restored_decision_id,
+        restored_decision_status,
+        cleared_stale_results,
+        cleared_stale_assets,
+    })
+}
+
 pub fn acknowledge_feedback(
     conn: &Connection,
     session_id: &str,
@@ -3898,5 +4204,298 @@ mod tests {
         // Cascade delete project removes sessions
         delete_project(&conn, &proj.id).unwrap();
         assert!(get_session_detail_opt(&conn, &sess.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_delete_pending_feedback_restores_decided_and_pending_and_handles_multiple() {
+        let conn = test_conn();
+        let proj = create_project(&conn, r"D:\科研\UndoFeedbackTest", None).unwrap();
+        let sess = create_local_session(&conn, &proj.id, Some("Undo Test"), None).unwrap();
+
+        let make_opts = || {
+            vec![
+                ProposeDecisionOptionInput {
+                    id: Some("A".into()),
+                    label: "Option A".into(),
+                    summary: "Use A".into(),
+                    pros: vec![],
+                    cons: vec![],
+                    impact: "R01".into(),
+                },
+                ProposeDecisionOptionInput {
+                    id: Some("B".into()),
+                    label: "Option B".into(),
+                    summary: "Use B".into(),
+                    pros: vec![],
+                    cons: vec![],
+                    impact: "R01".into(),
+                },
+            ]
+        };
+
+        // D01: decided (A, note "keep A") -> CR1 -> CR2 -> undo CR2 -> undo CR1
+        propose_decision(
+            &conn,
+            ProposeDecisionInput {
+                conversation_id: sess.id.clone(),
+                workspace: None,
+                task_dir: None,
+                decision_id: None,
+                title: "Cutoff".into(),
+                background: "Choose cutoff".into(),
+                options: make_opts(),
+                recommended_option: Some("A".into()),
+                recommendation_rationale: None,
+                goal_title: Some("Goal".into()),
+                goal_summary: Some("Summary".into()),
+                language: Some("zh-CN".into()),
+                harness: Some("antigravity".into()),
+            },
+        )
+        .unwrap();
+
+        submit_decision(
+            &conn,
+            SubmitDecisionInput {
+                conversation_id: sess.id.clone(),
+                workspace: None,
+                decision_id: "D01".into(),
+                selected_option: "A".into(),
+                human_note: Some("keep A".into()),
+            },
+            "tool",
+        )
+        .unwrap();
+
+        publish_milestone(
+            &conn,
+            PublishMilestoneInput {
+                conversation_id: sess.id.clone(),
+                workspace: None,
+                task_dir: None,
+                milestone_id: None,
+                title: "Step 1".into(),
+                summary: "ok".into(),
+                depends_on: Some(vec!["D01".into()]),
+                question_answered: "Q".into(),
+                decisions_followed: None,
+                findings_and_evidence: "F".into(),
+                next_attention: "N".into(),
+                evidences: None,
+                goal_title: None,
+                goal_summary: None,
+                language: None,
+                harness: None,
+            },
+        )
+        .unwrap();
+
+        let (after_cr1, _, _, _) =
+            request_decision_change(&conn, &sess.id, "D01", "First change", Some("B"), "ui")
+                .unwrap();
+        let fb1 = after_cr1.pending_feedback[0].id.clone();
+
+        // Ensure distinct timestamp for CR2
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let (after_cr2, _, _, _) =
+            request_decision_change(&conn, &sess.id, "D01", "Second change", None, "ui").unwrap();
+        let fb2 = after_cr2
+            .pending_feedback
+            .iter()
+            .find(|f| f.id != fb1)
+            .unwrap()
+            .id
+            .clone();
+
+        // Undo CR2 -> still needs_changes, shows CR1 feedback
+        let undo2 = delete_pending_feedback(&conn, &sess.id, &fb2).unwrap();
+        let d01_mid = undo2
+            .session
+            .decisions
+            .iter()
+            .find(|d| d.id == "D01")
+            .unwrap();
+        assert_eq!(d01_mid.status, "needs_changes");
+        assert_eq!(d01_mid.change_request.as_deref(), Some("First change"));
+        assert_eq!(d01_mid.selected_option.as_deref(), Some("B"));
+        assert_eq!(
+            undo2.session.results.iter().find(|r| r.id == "R01").unwrap().status,
+            "stale"
+        );
+        assert!(!build_feedback_prompt(&undo2.session).contains("Second change"));
+        assert!(build_feedback_prompt(&undo2.session).contains("First change"));
+
+        // Undo CR1 -> restores decided (A, "keep A") and clears stale on R01
+        let undo1 = delete_pending_feedback(&conn, &sess.id, &fb1).unwrap();
+        assert_eq!(undo1.restored_decision_id.as_deref(), Some("D01"));
+        assert_eq!(undo1.restored_decision_status.as_deref(), Some("decided"));
+        assert_eq!(undo1.cleared_stale_results, vec!["R01".to_string()]);
+        let d01_done = undo1
+            .session
+            .decisions
+            .iter()
+            .find(|d| d.id == "D01")
+            .unwrap();
+        assert_eq!(d01_done.status, "decided");
+        assert_eq!(d01_done.selected_option.as_deref(), Some("A"));
+        assert_eq!(d01_done.human_note, "keep A");
+        assert!(d01_done.change_request.is_none());
+        assert_eq!(
+            undo1.session.results.iter().find(|r| r.id == "R01").unwrap().status,
+            "valid"
+        );
+        assert!(!build_feedback_prompt(&undo1.session).contains("First change"));
+
+        // Missing ID returns error
+        assert!(delete_pending_feedback(&conn, &sess.id, &fb1).is_err());
+
+        // D02: originally pending_human -> CR -> undo -> restores pending_human with no selected_option
+        propose_decision(
+            &conn,
+            ProposeDecisionInput {
+                conversation_id: sess.id.clone(),
+                workspace: None,
+                task_dir: None,
+                decision_id: None,
+                title: "Pending fork".into(),
+                background: "Not yet decided".into(),
+                options: make_opts(),
+                recommended_option: Some("A".into()),
+                recommendation_rationale: None,
+                goal_title: None,
+                goal_summary: None,
+                language: None,
+                harness: None,
+            },
+        )
+        .unwrap();
+        let (after_pcr, _, _, _) =
+            request_decision_change(&conn, &sess.id, "D02", "Clarify options", Some("B"), "ui")
+                .unwrap();
+        let fb_p = after_pcr.pending_feedback.last().unwrap().id.clone();
+        let undo_p = delete_pending_feedback(&conn, &sess.id, &fb_p).unwrap();
+        let d02 = undo_p
+            .session
+            .decisions
+            .iter()
+            .find(|d| d.id == "D02")
+            .unwrap();
+        assert_eq!(d02.status, "pending_human");
+        assert!(d02.selected_option.is_none());
+        assert!(d02.decided_at.is_none());
+        assert!(d02.change_request.is_none());
+
+        // Already consumed feedback cannot be deleted
+        let (after_note, _) = save_note(
+            &conn,
+            SaveNoteInput {
+                conversation_id: sess.id.clone(),
+                title: Some("Note".into()),
+                content: Some("Body".into()),
+                author: Some("human".into()),
+                record_feedback: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let fb_note = after_note.pending_feedback.last().unwrap().id.clone();
+        acknowledge_feedback(&conn, &sess.id, Some(vec![fb_note.clone()])).unwrap();
+        assert!(delete_pending_feedback(&conn, &sess.id, &fb_note).is_err());
+
+        // Consumed CR1 + new CR2 -> undoing CR2 MUST keep `needs_changes` attributed to CR1 (and R01 stale)
+        let (after_c1, _, _, _) =
+            request_decision_change(&conn, &sess.id, "D01", "Consumed CR1", Some("B"), "ui")
+                .unwrap();
+        let fb_c1 = after_c1.pending_feedback.last().unwrap().id.clone();
+        acknowledge_feedback(&conn, &sess.id, Some(vec![fb_c1])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let (after_c2, _, _, _) =
+            request_decision_change(&conn, &sess.id, "D01", "Unconsumed CR2", None, "ui").unwrap();
+        let fb_c2 = after_c2.pending_feedback.last().unwrap().id.clone();
+
+        let undo_c2 = delete_pending_feedback(&conn, &sess.id, &fb_c2).unwrap();
+        let d01_c1 = undo_c2
+            .session
+            .decisions
+            .iter()
+            .find(|d| d.id == "D01")
+            .unwrap();
+        assert_eq!(d01_c1.status, "needs_changes");
+        assert_eq!(d01_c1.change_request.as_deref(), Some("Consumed CR1"));
+        assert_eq!(d01_c1.selected_option.as_deref(), Some("B"));
+        assert!(undo_c2.cleared_stale_results.is_empty());
+        assert_eq!(
+            undo_c2.session.results.iter().find(|r| r.id == "R01").unwrap().status,
+            "stale"
+        );
+        assert_eq!(
+            undo_c2.session.results.iter().find(|r| r.id == "R01").unwrap().stale_reasons[0]
+                .feedback
+                .as_deref(),
+            Some("Consumed CR1")
+        );
+
+        // If MCP submit_decision already restored D01 to `decided`, deleting a stale unconsumed CR
+        // must NOT erase historical revisions on D01.
+        let (after_c3, _, _, _) =
+            request_decision_change(&conn, &sess.id, "D01", "Lingering CR3", Some("A"), "ui")
+                .unwrap();
+        let fb_c3 = after_c3.pending_feedback.last().unwrap().id.clone();
+        let rev_count_before_mcp_submit = after_c3
+            .decisions
+            .iter()
+            .find(|d| d.id == "D01")
+            .unwrap()
+            .revisions
+            .len();
+        // Inject a synthetic unconsumed CR targeting D01 after MCP decided it (simulate stale pending feedback)
+        submit_decision(
+            &conn,
+            SubmitDecisionInput {
+                conversation_id: sess.id.clone(),
+                workspace: None,
+                decision_id: "D01".into(),
+                selected_option: "A".into(),
+                human_note: Some("Resolved via MCP".into()),
+            },
+            "tool",
+        )
+        .unwrap();
+        let mut rec = load_session_record(&conn, &sess.id).unwrap().unwrap();
+        let created_at = rec
+            .decisions
+            .iter()
+            .find(|d| d.id == "D01")
+            .unwrap()
+            .revisions
+            .iter()
+            .rev()
+            .find(|r| r.status_after.as_deref() == Some("needs_changes"))
+            .unwrap()
+            .changed_at
+            .clone();
+        rec.pending_feedback.push(PendingFeedbackItem {
+            id: format!("{fb_c3}_dup"),
+            kind: "needs_changes".into(),
+            target_id: "D01".into(),
+            summary: "Dup".into(),
+            detail: "Lingering CR3".into(),
+            stale_result_ids: vec![],
+            stale_asset_ids: vec![],
+            created_at,
+            consumed_at: None,
+        });
+        save_session_record(&conn, &rec).unwrap();
+        let expected_rev_len = rev_count_before_mcp_submit + 1;
+        let undo_lingering =
+            delete_pending_feedback(&conn, &sess.id, &format!("{fb_c3}_dup")).unwrap();
+        let d01_after_lingering = undo_lingering
+            .session
+            .decisions
+            .iter()
+            .find(|d| d.id == "D01")
+            .unwrap();
+        assert_eq!(d01_after_lingering.status, "decided");
+        assert_eq!(d01_after_lingering.revisions.len(), expected_rev_len);
     }
 }

@@ -20,6 +20,7 @@ pub mod lab_seed_sops;
 pub mod local_maintenance;
 pub mod macos_window;
 pub mod oa_pdf;
+pub mod omicwork_ai;
 pub mod omicwork_commands;
 pub mod omicwork_core;
 pub mod omicwork_http;
@@ -215,7 +216,7 @@ pub fn run() {
             codex_commands::scholar_run_codex_patrol,
             codex_commands::scholar_translate_abstract,
             codex_commands::idea_ai_organize,
-            // OmicWork Desktop Workbench & Dual-Mode MCP Server (24)
+            // OmicWork Desktop Workbench & Dual-Mode MCP Server (28)
             omicwork_commands::omicwork_list_projects,
             omicwork_commands::omicwork_create_project,
             omicwork_commands::omicwork_update_project,
@@ -233,6 +234,7 @@ pub fn run() {
             omicwork_commands::omicwork_preview_file,
             omicwork_commands::omicwork_preview_table,
             omicwork_commands::omicwork_open_path,
+            omicwork_commands::omicwork_delete_pending_feedback,
             omicwork_commands::omicwork_acknowledge_feedback,
             omicwork_commands::omicwork_build_feedback_prompt,
             omicwork_commands::omicwork_export_markdown,
@@ -240,6 +242,9 @@ pub fn run() {
             omicwork_commands::omicwork_mcp_update_config,
             omicwork_commands::omicwork_mcp_install_harness,
             omicwork_commands::omicwork_get_db_revision,
+            omicwork_ai::omicwork_run_ai_task,
+            omicwork_ai::omicwork_cancel_ai_task,
+            omicwork_ai::omicwork_apply_milestone_draft,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Orion Studio");

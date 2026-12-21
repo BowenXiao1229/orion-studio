@@ -36,7 +36,10 @@ import ZoteroReaderPage from "./pages/ZoteroReaderPage";
 import LabCenterPage from "./pages/LabCenterPage";
 import AccountingPage from "./pages/AccountingPage";
 import SettingsPage from "./pages/SettingsPage";
-import OmicWorkPage from "./pages/OmicWorkPage";
+import OmicWorkPage, {
+  type OmicWorkOutlineJumpRequest,
+  type OmicWorkResultsOutline,
+} from "./pages/OmicWorkPage";
 
 const APP_MODE_STORAGE_KEY = "orion.app.mode.v1";
 const OMICWORK_SESSION_STORAGE_KEY = "orion.omicwork.session.v1";
@@ -94,6 +97,11 @@ function OrionAppShell() {
   );
   const [mcpRunning, setMcpRunning] = useState(false);
   const [mcpPort, setMcpPort] = useState(47891);
+  const [omicworkResultsOutline, setOmicworkResultsOutline] =
+    useState<OmicWorkResultsOutline | null>(null);
+  const [omicworkOutlineJump, setOmicworkOutlineJump] =
+    useState<OmicWorkOutlineJumpRequest | null>(null);
+  const omicworkOutlineJumpNonceRef = useRef(0);
 
   // Global User Profile, Dual AI Status & First-Run Onboarding
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -121,6 +129,10 @@ function OrionAppShell() {
 
   const handleSelectOmicSession = useCallback((sessionId: string | null) => {
     setSelectedOmicSessionId(sessionId);
+    setOmicworkOutlineJump(null);
+    if (!sessionId) {
+      setOmicworkResultsOutline(null);
+    }
     try {
       if (sessionId) {
         window.localStorage.setItem(OMICWORK_SESSION_STORAGE_KEY, sessionId);
@@ -195,6 +207,9 @@ function OrionAppShell() {
       if (mode === "omicwork") {
         refreshOmicWorkProjects({ silent: true });
         refreshOmicWorkMcpStatus();
+      } else {
+        setOmicworkResultsOutline(null);
+        setOmicworkOutlineJump(null);
       }
     },
     [persistAppMode, refreshOmicWorkProjects, refreshOmicWorkMcpStatus],
@@ -221,6 +236,16 @@ function OrionAppShell() {
       })
       .catch(() => {});
   }, []);
+
+  const handleResultsOutlineChange = useCallback(
+    (outline: OmicWorkResultsOutline | null) => {
+      setOmicworkResultsOutline(outline);
+      if (!outline) {
+        setOmicworkOutlineJump(null);
+      }
+    },
+    [],
+  );
 
   const handleOpenSettingsMcp = useCallback(() => {
     persistAppMode("orionwork");
@@ -522,6 +547,28 @@ function OrionAppShell() {
           }}
           onOpenSettingsMcp={handleOpenSettingsMcp}
           onProjectsChanged={() => refreshOmicWorkProjects({ silent: true })}
+          resultsOutline={appMode === "omicwork" ? omicworkResultsOutline : null}
+          onJumpToMilestone={(milestoneId) => {
+            omicworkOutlineJumpNonceRef.current = Math.max(
+              Date.now(),
+              omicworkOutlineJumpNonceRef.current + 1,
+            );
+            setOmicworkOutlineJump({
+              targetType: "milestone",
+              milestoneId,
+              nonce: omicworkOutlineJumpNonceRef.current,
+            });
+          }}
+          onJumpToFiles={() => {
+            omicworkOutlineJumpNonceRef.current = Math.max(
+              Date.now(),
+              omicworkOutlineJumpNonceRef.current + 1,
+            );
+            setOmicworkOutlineJump({
+              targetType: "files",
+              nonce: omicworkOutlineJumpNonceRef.current,
+            });
+          }}
         />
       )}
       activeTab={activeTab}
@@ -561,6 +608,8 @@ function OrionAppShell() {
             onSelectSession={handleSelectOmicSession}
             onProjectsChanged={() => refreshOmicWorkProjects({ silent: true })}
             onOpenSettingsMcp={handleOpenSettingsMcp}
+            outlineJumpRequest={omicworkOutlineJump}
+            onResultsOutlineChange={handleResultsOutlineChange}
           />
         </PageTransition>
       ) : (

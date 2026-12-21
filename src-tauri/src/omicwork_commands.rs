@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_shell::ShellExt;
 
 use crate::db;
@@ -44,6 +44,17 @@ pub struct OmicWorkDecisionMutationResult {
 pub struct OmicWorkSaveNoteResult {
     pub session: OmicWorkSessionDetail,
     pub note: Option<NoteItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OmicWorkDeletePendingFeedbackResult {
+    pub session: OmicWorkSessionDetail,
+    pub deleted_feedback_id: String,
+    pub restored_decision_id: Option<String>,
+    pub restored_decision_status: Option<String>,
+    pub cleared_stale_results: Vec<String>,
+    pub cleared_stale_assets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +350,8 @@ pub fn omicwork_update_goal(
     Ok(detail)
 }
 
+/// Retained for external harness / backward compatibility only.
+/// Orion Studio desktop UI is read-only for decision confirmation and submits change requests instead.
 #[tauri::command]
 pub fn omicwork_submit_decision(
     state: State<'_, AppState>,
@@ -536,6 +549,40 @@ pub fn omicwork_open_path(
     app.shell()
         .open(target.to_string_lossy().into_owned(), None)
         .map_err(|e| format!("无法打开文件: {e}"))
+}
+
+#[tauri::command]
+pub fn omicwork_delete_pending_feedback(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    feedback_id: String,
+) -> Result<OmicWorkDeletePendingFeedbackResult, String> {
+    let outcome = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        omicwork_core::delete_pending_feedback(&conn, &session_id, &feedback_id)
+            .map_err(|e| e.to_string())?
+    };
+
+    let _ = app.emit(
+        omicwork_http::OMICWORK_UPDATED_EVENT,
+        &omicwork_http::OmicWorkUpdatedEvent {
+            project_id: Some(outcome.session.project_id.clone()),
+            session_id: Some(outcome.session.id.clone()),
+            reason: "delete_pending_feedback".to_string(),
+            source: "ui".to_string(),
+        },
+    );
+    omicwork_http::notify_sse_resources_changed();
+
+    Ok(OmicWorkDeletePendingFeedbackResult {
+        session: outcome.session,
+        deleted_feedback_id: outcome.deleted_feedback_id,
+        restored_decision_id: outcome.restored_decision_id,
+        restored_decision_status: outcome.restored_decision_status,
+        cleared_stale_results: outcome.cleared_stale_results,
+        cleared_stale_assets: outcome.cleared_stale_assets,
+    })
 }
 
 #[tauri::command]

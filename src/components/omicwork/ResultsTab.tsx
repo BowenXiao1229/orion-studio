@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   ExternalLink,
   FileSpreadsheet,
@@ -9,6 +13,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Maximize2,
+  Paperclip,
   Sparkles,
 } from "lucide-react";
 import {
@@ -24,6 +29,21 @@ import { useI18n } from "../I18nContext";
 import { Badge, EmptyState, MarkdownView, cn } from "../SharedUi";
 import { ScanControlsBar } from "./ScanControlsBar";
 import type { PreviewTarget } from "./FilePreviewModal";
+
+export type OmicWorkAiTaskKind = "summarize_step" | "organize_milestone" | "ask";
+
+export interface OmicWorkAiTriggerParams {
+  taskKind: OmicWorkAiTaskKind;
+  userPrompt?: string;
+  focusDecisionId?: string;
+  focusMilestoneId?: string;
+}
+
+export interface ResultsOutlineJumpRequest {
+  targetType: "milestone" | "files";
+  milestoneId?: string;
+  nonce: number;
+}
 
 export interface ResultsTabProps {
   sessionId: string;
@@ -47,19 +67,29 @@ export interface ResultsTabProps {
   onPreviewFile: (target: PreviewTarget) => void;
   onOpenPath: (path: string, revealInFolder?: boolean) => Promise<void>;
   onCopyPrompt: (prompt: string, label?: string) => Promise<void>;
+  onInvokeAiTask: (params: OmicWorkAiTriggerParams) => void;
+  jumpRequest?: ResultsOutlineJumpRequest | null;
+  onActiveSectionChange?: (sectionId: string | null) => void;
 }
 
-function buildOrganizeResultPrompt(
-  sessionId: string,
-  workspace: string | null,
-  isEn: boolean,
-): string {
-  if (isEn) {
-    const ws = workspace ? ` (workspace: "${workspace}")` : "";
-    return `Please summarize the just-completed bioinformatics step (conversationId: "${sessionId}"${ws}) into a 4-section plain-language result card via omicwork_publish_milestone and reference key figure/table paths without copying files or attaching terminal logs.`;
+const FILES_SECTION_ID = "__files__";
+const FILES_DOM_ID = "omicwork-results-files";
+
+function getMilestoneDomId(milestoneId: string): string {
+  return `omicwork-milestone-${milestoneId}`;
+}
+
+function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const style = window.getComputedStyle(node);
+    const overflowY = style.overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return node;
+    }
+    node = node.parentElement;
   }
-  const ws = workspace ? `，工作区：${workspace}` : "";
-  return `请将刚完成的分析整理为一份 4 段白话结果解读（conversationId: "${sessionId}"${ws}），通过 omicwork_publish_milestone 发布并仅用路径引用挂载核心图表与汇总表（不复制大文件、不附带终端日志或堆栈）。`;
+  return null;
 }
 
 function buildUpdateAllStalePrompt(
@@ -157,51 +187,17 @@ function EvidenceItemCard({
 
   return (
     <div
-      className="flex flex-col gap-2 rounded-xl border p-2.5 transition-colors hover:border-[var(--border-strong)]"
+      className="flex flex-col overflow-hidden rounded-lg border transition-colors hover:border-[var(--border-strong)]"
       style={{
         backgroundColor: "var(--bg-elevated)",
         borderColor: "var(--border-subtle)",
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <button
-          type="button"
-          onClick={openModal}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-[12.5px] font-medium transition-colors hover:text-[var(--accent)]"
-          style={{ color: "var(--text-primary)" }}
-          title={evidence.path}
-        >
-          <KindIcon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
-          <span className="truncate">{evidence.label}</span>
-        </button>
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="font-mono text-[10.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            {formatOmicBytes(evidence.sizeBytes)}
-          </span>
-          <button
-            type="button"
-            className="orion-btn-ghost h-6 w-6 p-0"
-            title={tr("定位文件", "Reveal in folder")}
-            onClick={() => void onOpenPath(evidence.path, true)}
-          >
-            <FolderOpen className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            className="orion-btn-ghost h-6 w-6 p-0"
-            title={tr("系统打开", "Open with system app")}
-            onClick={() => void onOpenPath(evidence.path, false)}
-          >
-            <ExternalLink className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
-
       {thumbUri && (
         <button
           type="button"
           onClick={openModal}
-          className="group relative flex h-36 w-full cursor-pointer items-center justify-center overflow-hidden rounded-lg border"
+          className="group relative flex h-36 w-full cursor-pointer items-center justify-center overflow-hidden border-b"
           style={{
             backgroundColor: "var(--bg-canvas)",
             borderColor: "var(--border-subtle)",
@@ -210,7 +206,7 @@ function EvidenceItemCard({
           <img
             src={thumbUri}
             alt={evidence.label}
-            className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+            className="h-full w-full object-contain p-2 transition-transform duration-200 group-hover:scale-[1.02]"
           />
           <span
             className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium opacity-0 transition-opacity group-hover:opacity-100"
@@ -226,26 +222,66 @@ function EvidenceItemCard({
         </button>
       )}
 
-      {evidence.description && (
-        <p className="text-[11.5px] leading-snug" style={{ color: "var(--text-secondary)" }}>
-          {evidence.description}
-        </p>
-      )}
+      <div className="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <button
+            type="button"
+            onClick={openModal}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-[12.5px] font-medium transition-colors hover:underline"
+            style={{ color: "var(--text-primary)" }}
+            title={evidence.path}
+          >
+            <KindIcon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+            <span className="truncate">{evidence.label}</span>
+          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <span className="mr-1 font-mono text-[10.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+              {formatOmicBytes(evidence.sizeBytes)}
+            </span>
+            <button
+              type="button"
+              className="orion-btn-ghost h-6 w-6 p-0"
+              title={tr("定位文件", "Reveal in folder")}
+              onClick={() => void onOpenPath(evidence.path, true)}
+            >
+              <FolderOpen className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              className="orion-btn-ghost h-6 w-6 p-0"
+              title={tr("系统打开", "Open with system app")}
+              onClick={() => void onOpenPath(evidence.path, false)}
+            >
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="truncate font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-          {evidence.path}
-        </span>
-        {evidence.external && (
-          <Badge variant="accent" size="xs">
-            {tr("外部只读", "External")}
-          </Badge>
+        {evidence.description && (
+          <p className="line-clamp-2 text-[11.5px] leading-snug" style={{ color: "var(--text-secondary)" }}>
+            {evidence.description}
+          </p>
         )}
-        {!evidence.exists && (
-          <Badge variant="danger" size="xs">
-            {tr("路径缺失", "Missing")}
-          </Badge>
-        )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-[10.5px]"
+            style={{ color: "var(--text-muted)" }}
+            title={evidence.path}
+          >
+            {evidence.path}
+          </span>
+          {evidence.external && (
+            <Badge variant="muted" size="xs">
+              {tr("外部只读", "External")}
+            </Badge>
+          )}
+          {!evidence.exists && (
+            <Badge variant="amber" size="xs">
+              {tr("路径缺失", "Missing")}
+            </Badge>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -286,7 +322,13 @@ function FigureGalleryTile({
   const extLabel = asset.extension ? asset.extension.replace(/^\./, "").toUpperCase() : "OUT";
 
   return (
-    <div className="orion-card orion-card-hover flex flex-col overflow-hidden">
+    <div
+      className="flex flex-col overflow-hidden rounded-xl border transition-colors hover:border-[var(--border-strong)]"
+      style={{
+        backgroundColor: "var(--bg-surface)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
       <button
         type="button"
         onClick={openModal}
@@ -301,26 +343,32 @@ function FigureGalleryTile({
           <img
             src={thumbUri}
             alt={asset.name}
-            className="h-full w-full object-contain p-1.5 transition-transform duration-200 group-hover:scale-[1.03]"
+            className="h-full w-full object-contain p-2 transition-transform duration-200 group-hover:scale-[1.02]"
           />
         ) : (
           <div className="flex flex-col items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
             {asset.previewKind === "image" ? (
-              <ImageIcon className="h-6 w-6" />
+              <ImageIcon className="h-5 w-5" />
             ) : asset.previewKind === "table" ? (
-              <FileSpreadsheet className="h-6 w-6" />
+              <FileSpreadsheet className="h-5 w-5" />
             ) : (
-              <FileText className="h-6 w-6" />
+              <FileText className="h-5 w-5" />
             )}
-            <Badge variant="default" size="xs" className="font-mono">
+            <span
+              className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+              style={{
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
               {extLabel}
-            </Badge>
+            </span>
           </div>
         )}
         {asset.status === "stale" && (
           <span
-            className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full"
-            style={{ backgroundColor: "var(--danger)" }}
+            className="absolute top-2 right-2 h-2 w-2 rounded-full"
+            style={{ backgroundColor: "var(--amber)" }}
             title={tr("上游决策变更，结果待更新", "Stale")}
           />
         )}
@@ -331,7 +379,7 @@ function FigureGalleryTile({
           <button
             type="button"
             onClick={openModal}
-            className="block w-full cursor-pointer truncate text-left text-[12px] font-semibold transition-colors hover:text-[var(--accent)]"
+            className="block w-full cursor-pointer truncate text-left text-[12px] font-medium transition-colors hover:underline"
             style={{ color: "var(--text-primary)" }}
             title={asset.name}
           >
@@ -344,15 +392,21 @@ function FigureGalleryTile({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-1 pt-1">
+        <div className="flex items-center justify-between gap-1 pt-0.5">
           <span className="font-mono text-[10.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
             {formatOmicBytes(asset.sizeBytes)}
           </span>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             {asset.external && (
-              <Badge variant="accent" size="xs">
+              <span
+                className="rounded border px-1 py-px text-[10px]"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
                 {tr("外部", "Ext")}
-              </Badge>
+              </span>
             )}
             <button
               type="button"
@@ -374,7 +428,9 @@ function MilestoneCard({
   result,
   decisions,
   results,
-  isFocused,
+  collapsed,
+  isHighlighted,
+  onToggleCollapse,
   onJumpToDecision,
   onJumpToResult,
   onPreviewFile,
@@ -385,7 +441,9 @@ function MilestoneCard({
   result: ResultItem;
   decisions: DecisionNode[];
   results: ResultItem[];
-  isFocused: boolean;
+  collapsed: boolean;
+  isHighlighted: boolean;
+  onToggleCollapse: (milestoneId: string) => void;
   onJumpToDecision: (decisionId: string) => void;
   onJumpToResult: (resultId: string) => void;
   onPreviewFile: (target: PreviewTarget) => void;
@@ -393,59 +451,80 @@ function MilestoneCard({
   onCopyPrompt: (prompt: string, label?: string) => Promise<void>;
 }) {
   const { tr, isEn, fmtRelative } = useI18n();
-  const cardRef = useRef<HTMLElement | null>(null);
   const isStale = result.status === "stale";
-
-  useEffect(() => {
-    if (isFocused) {
-      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [isFocused]);
+  const assetCount = result.evidences.length || result.assetIds.length;
 
   const sections = [
     {
-      num: "1",
+      num: "01",
       title: tr("本步回答了什么问题", "Question Answered"),
       content: result.sections.questionAnswered,
     },
     {
-      num: "2",
+      num: "02",
       title: tr("遵循了哪几个前置决策", "Decisions Followed"),
       content: result.sections.decisionsFollowed,
     },
     {
-      num: "3",
+      num: "03",
       title: tr("核心发现与证据解读", "Core Findings & Evidence"),
       content: result.sections.findingsAndEvidence,
     },
     {
-      num: "4",
-      title: tr("下一步需要人关注什么", "What Needs Human Attention Next"),
+      num: "04",
+      title: tr("下一步需要人关注什么", "What Needs Attention Next"),
       content: result.sections.nextAttention,
     },
   ];
 
   return (
     <article
-      ref={cardRef}
-      className={cn("orion-card space-y-3.5 p-4", isFocused && "orion-highlight-flash")}
+      id={getMilestoneDomId(result.id)}
+      data-milestone-id={result.id}
+      className={cn(
+        "scroll-mt-4 overflow-hidden rounded-xl border transition-colors",
+        isHighlighted && "orion-highlight-flash",
+      )}
       style={{
-        borderColor: isStale
-          ? "var(--danger-border)"
-          : isFocused
-            ? "var(--accent)"
+        backgroundColor: "var(--bg-surface)",
+        borderColor: isHighlighted
+          ? "var(--accent-border)"
+          : isStale
+            ? "var(--amber-border)"
             : "var(--border-subtle)",
+        boxShadow: "var(--shadow-card)",
       }}
     >
-      {/* Card Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      {/* Collapsible Header */}
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-[var(--bg-hover)]/45",
+          !collapsed && "border-b",
+        )}
+        style={{
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={() => onToggleCollapse(result.id)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+        >
+          {collapsed ? (
+            <ChevronRight
+              className="h-4 w-4 shrink-0"
+              style={{ color: "var(--text-muted)" }}
+            />
+          ) : (
+            <ChevronDown
+              className="h-4 w-4 shrink-0"
+              style={{ color: "var(--text-muted)" }}
+            />
+          )}
+
           <span
-            className="h-2.5 w-2.5 shrink-0 rounded-full"
-            style={{ backgroundColor: isStale ? "var(--danger)" : "var(--emerald)" }}
-          />
-          <span
-            className="rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold"
+            className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums"
             style={{
               backgroundColor: "var(--bg-elevated)",
               borderColor: "var(--border-subtle)",
@@ -454,25 +533,79 @@ function MilestoneCard({
           >
             {result.id}
           </span>
+
           <h3
-            className="text-[14.5px] font-semibold tracking-tight"
+            className={cn(
+              "text-[14px] font-semibold tracking-tight",
+              collapsed && result.summary
+                ? "max-w-[52%] shrink-0 truncate"
+                : "min-w-0 truncate",
+            )}
             style={{ color: "var(--text-primary)" }}
+            title={result.title}
           >
             {result.title}
           </h3>
-          <Badge variant={isStale ? "danger" : "emerald"} size="xs" dot>
-            {isStale ? tr("需重算 (Stale)", "Stale") : tr("有效 (Valid)", "Valid")}
-          </Badge>
-        </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+          {isStale ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none"
+              style={{
+                backgroundColor: "var(--amber-soft)",
+                borderColor: "var(--amber-border)",
+                color: "var(--amber)",
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: "var(--amber)" }}
+              />
+              {tr("待重算", "Stale")}
+            </span>
+          ) : (
+            <span
+              className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none"
+              style={{
+                backgroundColor: "transparent",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {tr("有效", "Valid")}
+            </span>
+          )}
+
+          {collapsed && result.summary && (
+            <span
+              className="hidden min-w-0 flex-1 truncate text-[12px] md:inline"
+              style={{ color: "var(--text-muted)" }}
+              title={result.summary}
+            >
+              · {result.summary}
+            </span>
+          )}
+        </button>
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          {assetCount > 0 && (
+            <span
+              className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--text-muted)" }}
+              title={tr("挂载资产数", "Linked assets")}
+            >
+              <Paperclip className="h-3 w-3" />
+              {assetCount}
+            </span>
+          )}
+
+          <span className="hidden text-[11px] tabular-nums sm:inline" style={{ color: "var(--text-muted)" }}>
             {fmtRelative(result.updatedAt)}
           </span>
+
           {isStale && (
             <button
               type="button"
-              className="orion-btn-danger h-7 px-2.5 text-[11.5px]"
+              className="orion-btn-secondary h-7 px-2 text-[11px]"
               onClick={() =>
                 void onCopyPrompt(
                   buildUpdateSingleResultPrompt(sessionId, result, isEn),
@@ -482,160 +615,223 @@ function MilestoneCard({
                 )
               }
             >
-              <Copy className="h-3 w-3" />
-              <span>{tr("复制重算指令", "Copy Recompute Prompt")}</span>
+              <Copy className="h-3 w-3" style={{ color: "var(--amber)" }} />
+              <span className="hidden sm:inline">{tr("复制重算指令", "Copy Recompute")}</span>
             </button>
           )}
         </div>
       </div>
 
-      {result.summary && (
-        <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          {result.summary}
-        </p>
-      )}
-
-      {/* Upstream DAG Dependencies */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-          {tr("上游依赖：", "Depends on:")}
-        </span>
-        {result.dependsOn.length === 0 ? (
-          <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-            {tr("无显式前置依赖", "None")}
-          </span>
-        ) : (
-          result.dependsOn.map((depId) => {
-            const d = decisions.find((item) => item.id === depId);
-            if (d) {
-              const variant =
-                d.status === "decided"
-                  ? "emerald"
-                  : d.status === "pending_human"
-                    ? "amber"
-                    : "danger";
-              return (
-                <Badge
-                  key={depId}
-                  variant={variant}
-                  size="xs"
-                  dot
-                  onClick={() => onJumpToDecision(d.id)}
-                  title={d.title}
-                >
-                  <span className="font-mono">{d.id}</span>
-                  <span className="max-w-[160px] truncate">{d.title}</span>
-                </Badge>
-              );
-            }
-            const r = results.find((item) => item.id === depId);
-            if (r) {
-              return (
-                <Badge
-                  key={depId}
-                  variant={r.status === "stale" ? "danger" : "default"}
-                  size="xs"
-                  onClick={() => onJumpToResult(r.id)}
-                  title={r.title}
-                >
-                  <span className="font-mono">{r.id}</span>
-                  <span className="max-w-[160px] truncate">{r.title}</span>
-                </Badge>
-              );
-            }
-            return (
-              <Badge key={depId} variant="default" size="xs" className="font-mono">
-                {depId}
-              </Badge>
-            );
-          })
-        )}
-      </div>
-
-      {/* Stale Reasons Alert */}
-      {isStale && result.staleReasons.length > 0 && (
-        <div
-          className="space-y-1 rounded-xl border px-3.5 py-2.5 text-[12px]"
-          style={{
-            backgroundColor: "var(--danger-soft)",
-            borderColor: "var(--danger-border)",
-          }}
-        >
-          <div className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--danger)" }}>
-            <AlertTriangle className="h-3.5 w-3.5" />
-            <span>{tr("过期原因（受上游决策变更影响）", "Stale reasons (upstream decision changed)")}</span>
-          </div>
-          {result.staleReasons.map((sr, idx) => (
-            <div key={idx} className="leading-snug" style={{ color: "var(--text-primary)" }}>
-              <button
-                type="button"
-                className="mr-1.5 cursor-pointer font-mono font-semibold underline"
-                style={{ color: "var(--danger)" }}
-                onClick={() => onJumpToDecision(sr.decisionId)}
-              >
-                {sr.decisionId}
-              </button>
-              <span>{sr.feedback || sr.reason}</span>
-              {sr.viaPath.length > 1 && (
-                <span className="ml-1.5 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  [{sr.viaPath.join(" → ")}]
-                </span>
+      {/* Expanded Body — Single clean surface, hairline dividers, zero nested box soup */}
+      {!collapsed && (
+        <div className="px-4 py-3.5 space-y-3.5">
+          {/* Summary & Upstream Dependencies */}
+          {(result.summary || result.dependsOn.length > 0) && (
+            <div className="space-y-2">
+              {result.summary && (
+                <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                  {result.summary}
+                </p>
               )}
-            </div>
-          ))}
-        </div>
-      )}
 
-      {/* 4 Plain-Language Sections */}
-      <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
-        {sections.map((sec) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {tr("上游依赖", "Depends on")}
+                </span>
+                {result.dependsOn.length === 0 ? (
+                  <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    · {tr("无显式前置依赖", "None")}
+                  </span>
+                ) : (
+                  result.dependsOn.map((depId) => {
+                    const d = decisions.find((item) => item.id === depId);
+                    if (d) {
+                      const needsAttention = d.status === "needs_changes";
+                      const isPending = d.status === "pending_human";
+                      return (
+                        <button
+                          key={depId}
+                          type="button"
+                          onClick={() => onJumpToDecision(d.id)}
+                          title={`${d.id}: ${d.title}`}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            borderColor: needsAttention ? "var(--amber-border)" : "var(--border-subtle)",
+                            color: needsAttention ? "var(--amber)" : "var(--text-secondary)",
+                          }}
+                        >
+                          {(needsAttention || isPending) && (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: needsAttention
+                                  ? "var(--amber)"
+                                  : "var(--text-muted)",
+                              }}
+                            />
+                          )}
+                          <span className="font-mono font-medium">{d.id}</span>
+                          <span className="max-w-[160px] truncate">{d.title}</span>
+                        </button>
+                      );
+                    }
+                    const r = results.find((item) => item.id === depId);
+                    if (r) {
+                      const depStale = r.status === "stale";
+                      return (
+                        <button
+                          key={depId}
+                          type="button"
+                          onClick={() => onJumpToResult(r.id)}
+                          title={`${r.id}: ${r.title}`}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            borderColor: depStale ? "var(--amber-border)" : "var(--border-subtle)",
+                            color: depStale ? "var(--amber)" : "var(--text-secondary)",
+                          }}
+                        >
+                          {depStale && (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: "var(--amber)" }}
+                            />
+                          )}
+                          <span className="font-mono font-medium">{r.id}</span>
+                          <span className="max-w-[160px] truncate">{r.title}</span>
+                        </button>
+                      );
+                    }
+                    return (
+                      <span
+                        key={depId}
+                        className="inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px]"
+                        style={{
+                          backgroundColor: "var(--bg-elevated)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {depId}
+                      </span>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Stale Notice — calm amber bar */}
+          {isStale && result.staleReasons.length > 0 && (
+            <div
+              className="space-y-1 rounded-lg border px-3 py-2 text-[12px]"
+              style={{
+                backgroundColor: "var(--amber-soft)",
+                borderColor: "var(--amber-border)",
+              }}
+            >
+              <div className="flex items-center gap-1.5 font-medium" style={{ color: "var(--amber)" }}>
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{tr("受上游决策变更影响，需重算更新", "Marked stale after upstream decision change")}</span>
+              </div>
+              {result.staleReasons.map((sr, idx) => (
+                <div key={idx} className="leading-snug" style={{ color: "var(--text-secondary)" }}>
+                  <button
+                    type="button"
+                    className="mr-1.5 cursor-pointer font-mono font-medium underline underline-offset-2"
+                    style={{ color: "var(--amber)" }}
+                    onClick={() => onJumpToDecision(sr.decisionId)}
+                  >
+                    {sr.decisionId}
+                  </button>
+                  <span>{sr.feedback || sr.reason}</span>
+                  {sr.viaPath.length > 1 && (
+                    <span className="ml-1.5 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      [{sr.viaPath.join(" → ")}]
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 4 Plain-Language Sections — Editorial Hairline Rows */}
           <div
-            key={sec.num}
-            className="rounded-xl border px-3.5 py-3"
+            className="border-t"
             style={{
-              backgroundColor: "var(--bg-elevated)",
               borderColor: "var(--border-subtle)",
             }}
           >
-            <h4
-              className="mb-1.5 text-[11.5px] font-semibold tracking-tight"
-              style={{ color: "var(--accent)" }}
-            >
-              {sec.num}. {sec.title}
-            </h4>
-            {sec.content?.trim() ? (
-              <MarkdownView content={sec.content} className="text-[12.5px]" />
-            ) : (
-              <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                —
-              </span>
-            )}
-          </div>
-        ))}
-      </div>
-
-      {/* Attached Evidences */}
-      {result.evidences.length > 0 && (
-        <div className="space-y-2 pt-1">
-          <div
-            className="text-[11px] font-semibold tracking-wider uppercase"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {tr("挂载图表与证据 ({count})", "Linked Figures & Evidence ({count})", {
-              count: result.evidences.length,
-            })}
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {result.evidences.map((ev) => (
-              <EvidenceItemCard
-                key={ev.assetId || ev.path}
-                sessionId={sessionId}
-                evidence={ev}
-                onPreviewFile={onPreviewFile}
-                onOpenPath={onOpenPath}
-              />
+            {sections.map((sec, idx) => (
+              <div
+                key={sec.num}
+                className={cn(
+                  "grid grid-cols-1 gap-1.5 py-3 sm:grid-cols-[172px_minmax(0,1fr)] sm:gap-5",
+                  idx < sections.length - 1 && "border-b",
+                )}
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-baseline gap-2 pt-0.5">
+                  <span
+                    className="font-mono text-[11px] font-medium tabular-nums"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {sec.num}
+                  </span>
+                  <h4
+                    className="text-[12px] font-semibold leading-snug"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {sec.title}
+                  </h4>
+                </div>
+                <div className="min-w-0">
+                  {sec.content?.trim() ? (
+                    <MarkdownView content={sec.content} className="text-[13px]" />
+                  ) : (
+                    <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                      —
+                    </span>
+                  )}
+                </div>
+              </div>
             ))}
           </div>
+
+          {/* Attached Evidences */}
+          {result.evidences.length > 0 && (
+            <div
+              className="space-y-2.5 border-t pt-3.5"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className="text-[11.5px] font-semibold"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  {tr("挂载图表与证据", "Linked Figures & Evidence")}
+                </span>
+                <span
+                  className="font-mono text-[11px] tabular-nums"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {result.evidences.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                {result.evidences.map((ev) => (
+                  <EvidenceItemCard
+                    key={ev.assetId || ev.path}
+                    sessionId={sessionId}
+                    evidence={ev}
+                    onPreviewFile={onPreviewFile}
+                    onOpenPath={onOpenPath}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </article>
@@ -664,8 +860,21 @@ export function ResultsTab({
   onPreviewFile,
   onOpenPath,
   onCopyPrompt,
+  onInvokeAiTask,
+  jumpRequest,
+  onActiveSectionChange,
 }: ResultsTabProps) {
   const { tr, isEn } = useI18n();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const lastJumpNonceRef = useRef<number | null>(null);
+  const lastFocusIdRef = useRef<string | null>(null);
+  const suppressTrackUntilRef = useRef<number>(0);
+  const lastActiveRef = useRef<string | null>(null);
+  const onActiveChangeRef = useRef(onActiveSectionChange);
+  onActiveChangeRef.current = onActiveSectionChange;
+
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  const [flashMilestoneId, setFlashMilestoneId] = useState<string | null>(null);
 
   const staleResults = useMemo(
     () => results.filter((r) => r.status === "stale"),
@@ -677,32 +886,217 @@ export function ResultsTab({
     [assets],
   );
 
+  // Reset collapse state when switching sessions
+  useEffect(() => {
+    setCollapsedMap({});
+    setFlashMilestoneId(null);
+    lastActiveRef.current = null;
+    lastFocusIdRef.current = null;
+  }, [sessionId]);
+
+  // Clear highlight flash timer cleanly
+  useEffect(() => {
+    if (!flashMilestoneId) return;
+    const timer = window.setTimeout(() => setFlashMilestoneId(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [flashMilestoneId]);
+
+  const allCollapsed = useMemo(
+    () => results.length > 0 && results.every((r) => Boolean(collapsedMap[r.id])),
+    [results, collapsedMap],
+  );
+
+  const handleToggleCollapse = useCallback((milestoneId: string) => {
+    setCollapsedMap((prev) => ({ ...prev, [milestoneId]: !prev[milestoneId] }));
+  }, []);
+
+  const handleToggleAll = useCallback(() => {
+    if (allCollapsed) {
+      setCollapsedMap({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const r of results) {
+        next[r.id] = true;
+      }
+      setCollapsedMap(next);
+    }
+  }, [allCollapsed, results]);
+
+  const reportActiveSection = useCallback((nextId: string | null) => {
+    if (lastActiveRef.current === nextId) return;
+    lastActiveRef.current = nextId;
+    onActiveChangeRef.current?.(nextId);
+  }, []);
+
+  // Scroll to element after expansion frame commits
+  const scrollToDomId = useCallback((domId: string, highlightId?: string) => {
+    suppressTrackUntilRef.current = Date.now() + 650;
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById(domId);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+          if (highlightId) {
+            setFlashMilestoneId(highlightId);
+          }
+        }
+      });
+    });
+  }, []);
+
+  // Support focusId from cross-tab navigation (auto-expand + smooth scroll)
+  useEffect(() => {
+    if (!focusId) {
+      lastFocusIdRef.current = null;
+      return;
+    }
+    if (lastFocusIdRef.current === focusId) return;
+    if (!results.some((r) => r.id === focusId)) return;
+    lastFocusIdRef.current = focusId;
+    setCollapsedMap((prev) => (prev[focusId] ? { ...prev, [focusId]: false } : prev));
+    reportActiveSection(focusId);
+    scrollToDomId(getMilestoneDomId(focusId), focusId);
+  }, [focusId, results, reportActiveSection, scrollToDomId]);
+
+  // Support sidebar outline jump requests
+  useEffect(() => {
+    if (!jumpRequest) return;
+    if (lastJumpNonceRef.current === jumpRequest.nonce) return;
+    lastJumpNonceRef.current = jumpRequest.nonce;
+
+    if (jumpRequest.targetType === "files") {
+      reportActiveSection(FILES_SECTION_ID);
+      scrollToDomId(FILES_DOM_ID);
+      return;
+    }
+
+    const milestoneId = jumpRequest.milestoneId;
+    if (milestoneId && results.some((r) => r.id === milestoneId)) {
+      setCollapsedMap((prev) => (prev[milestoneId] ? { ...prev, [milestoneId]: false } : prev));
+      reportActiveSection(milestoneId);
+      scrollToDomId(getMilestoneDomId(milestoneId), milestoneId);
+    }
+  }, [jumpRequest, results, reportActiveSection, scrollToDomId]);
+
+  // Track active section in scroll viewport for left sidebar outline highlight
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const scroller = findScrollContainer(root);
+
+    const computeActive = () => {
+      if (Date.now() < suppressTrackUntilRef.current) return;
+
+      const targets: Array<{ id: string; el: HTMLElement }> = [];
+      for (const r of results) {
+        const el = document.getElementById(getMilestoneDomId(r.id));
+        if (el) targets.push({ id: r.id, el });
+      }
+      const filesEl = document.getElementById(FILES_DOM_ID);
+      if (filesEl) targets.push({ id: FILES_SECTION_ID, el: filesEl });
+
+      if (targets.length === 0) {
+        reportActiveSection(null);
+        return;
+      }
+
+      if (scroller) {
+        const atBottom =
+          scroller.scrollHeight > scroller.clientHeight + 20 &&
+          scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 28;
+        if (atBottom && filesEl) {
+          reportActiveSection(FILES_SECTION_ID);
+          return;
+        }
+      }
+
+      const viewportTop = scroller ? scroller.getBoundingClientRect().top : 0;
+      const anchorOffset = viewportTop + 120;
+
+      let activeId = targets[0].id;
+      for (const item of targets) {
+        const rect = item.el.getBoundingClientRect();
+        if (rect.top <= anchorOffset) {
+          activeId = item.id;
+        } else {
+          break;
+        }
+      }
+      reportActiveSection(activeId);
+    };
+
+    computeActive();
+
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        computeActive();
+      });
+    };
+
+    const scrollTarget: EventTarget = scroller ?? window;
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+
+    return () => {
+      scrollTarget.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [results, figureAssets.length, collapsedMap, reportActiveSection]);
+
   return (
-    <div className="space-y-4">
+    <div ref={rootRef} className="space-y-4">
       {/* Top Action Row */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h3 className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
             {tr("阶段解读里程碑", "Milestone Interpretations")}
           </h3>
-          <Badge variant="default" size="xs" className="tabular-nums">
+          <span
+            className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
             {results.length}
-          </Badge>
+          </span>
         </div>
 
-        <button
-          type="button"
-          className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
-          onClick={() =>
-            void onCopyPrompt(
-              buildOrganizeResultPrompt(sessionId, workspace, isEn),
-              tr("已复制「整理阶段结果」指令", "Milestone summary prompt copied"),
-            )
-          }
-        >
-          <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-          <span>{tr("复制整理阶段解读指令", "Copy Summarize Milestone Prompt")}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {results.length > 0 && (
+            <button
+              type="button"
+              className="orion-btn-ghost h-7 px-2 text-[11.5px]"
+              onClick={handleToggleAll}
+            >
+              {allCollapsed ? (
+                <>
+                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                  <span>{tr("全部展开", "Expand All")}</span>
+                </>
+              ) : (
+                <>
+                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                  <span>{tr("全部折叠", "Collapse All")}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
+            onClick={() => onInvokeAiTask({ taskKind: "organize_milestone" })}
+          >
+            <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
+            <span>{tr("整理阶段解读", "Organize Milestone")}</span>
+          </button>
+        </div>
       </div>
 
       <ScanControlsBar
@@ -719,34 +1113,34 @@ export function ResultsTab({
         onClearScannedAssets={onClearScannedAssets}
       />
 
-      {/* Global Stale Banner */}
+      {/* Global Stale Banner — restrained amber */}
       {staleResults.length > 0 && (
         <section
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5"
           style={{
-            backgroundColor: "var(--danger-soft)",
-            borderColor: "var(--danger-border)",
+            backgroundColor: "var(--amber-soft)",
+            borderColor: "var(--amber-border)",
           }}
         >
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: "var(--danger)" }}>
-              <AlertTriangle className="h-4 w-4 shrink-0" />
+            <div className="flex items-center gap-1.5 text-[12.5px] font-medium" style={{ color: "var(--amber)" }}>
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {tr(
-                  "有 {count} 项下游结果因上游决策调整已过期",
+                  "有 {count} 项下游结果因上游决策调整待重算",
                   "{count} downstream result(s) marked stale after upstream decision changes",
                   { count: staleResults.length },
                 )}
               </span>
             </div>
-            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            <p className="mt-0.5 truncate text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
               {staleResults.map((r) => `${r.id} (${r.title})`).join(" · ")}
             </p>
           </div>
           <button
             type="button"
-            className="orion-btn-danger h-8 px-3 text-[12px]"
+            className="orion-btn-secondary h-7 shrink-0 px-2.5 text-[11.5px]"
             onClick={() =>
               void onCopyPrompt(
                 buildUpdateAllStalePrompt(sessionId, staleResults, isEn),
@@ -754,7 +1148,7 @@ export function ResultsTab({
               )
             }
           >
-            <Copy className="h-3.5 w-3.5" />
+            <Copy className="h-3 w-3" style={{ color: "var(--amber)" }} />
             <span>{tr("复制按 DAG 重算指令", "Copy Recompute All Stale")}</span>
           </button>
         </section>
@@ -768,13 +1162,13 @@ export function ResultsTab({
             icon={<CheckCircle2 className="h-5 w-5" />}
             title={tr("暂无阶段解读里程碑", "No milestone cards published yet")}
             description={tr(
-              "完成一阶段生信分析后，让 AI 调用 omicwork_publish_milestone 生成 4 段白话总结并挂载图表与汇总表。",
-              "Ask your AI harness to call omicwork_publish_milestone after completing an analysis step.",
+              "完成一阶段分析后，可点击右上角「整理阶段解读」生成草稿，或由外部 AI 调用 omicwork_publish_milestone 发布。",
+              "Click \"Organize Milestone\" above to draft a milestone interpretation, or publish via omicwork_publish_milestone from your AI harness.",
             )}
           />
         </div>
       ) : (
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           {results.map((r) => (
             <MilestoneCard
               key={r.id}
@@ -782,7 +1176,9 @@ export function ResultsTab({
               result={r}
               decisions={decisions}
               results={results}
-              isFocused={focusId === r.id}
+              collapsed={Boolean(collapsedMap[r.id])}
+              isHighlighted={focusId === r.id || flashMilestoneId === r.id}
+              onToggleCollapse={handleToggleCollapse}
               onJumpToDecision={onJumpToDecision}
               onJumpToResult={onJumpToResult}
               onPreviewFile={onPreviewFile}
@@ -794,14 +1190,26 @@ export function ResultsTab({
       )}
 
       {/* Figures & Output Files Gallery */}
-      <div className="space-y-2.5 pt-2">
+      <section
+        id={FILES_DOM_ID}
+        data-section-id={FILES_SECTION_ID}
+        className="scroll-mt-4 space-y-2.5 border-t pt-4"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
         <div className="flex items-center gap-2">
           <h3 className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
             {tr("图表与结果文件", "Figures & Output Files")}
           </h3>
-          <Badge variant="default" size="xs" className="tabular-nums">
+          <span
+            className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
             {figureAssets.length}
-          </Badge>
+          </span>
         </div>
 
         {figureAssets.length === 0 ? (
@@ -830,7 +1238,7 @@ export function ResultsTab({
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

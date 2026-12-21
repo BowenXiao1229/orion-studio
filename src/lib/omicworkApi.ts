@@ -7,8 +7,14 @@ import type {
   McpInstallHarnessResult,
   McpServerStatus,
   McpTransportMode,
+  OmicWorkAiStreamEvent,
+  OmicWorkAiTaskInput,
+  OmicWorkAiTaskResult,
+  OmicWorkApplyMilestoneDraftInput,
+  OmicWorkApplyMilestoneResult,
   OmicWorkClearScannedResult,
   OmicWorkDecisionMutationResult,
+  OmicWorkDeletePendingFeedbackResult,
   OmicWorkExportMarkdownResult,
   OmicWorkProject,
   OmicWorkSaveNoteResult,
@@ -39,6 +45,17 @@ export async function listenOmicWorkUpdated(
   if (!isTauriRuntime()) return noopUnlisten;
   return listen<OmicWorkUpdatedEvent>("omicwork:updated", (event) => {
     handler(event.payload ?? {});
+  });
+}
+
+export async function listenOmicWorkAiStream(
+  handler: (payload: OmicWorkAiStreamEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return noopUnlisten;
+  return listen<OmicWorkAiStreamEvent>("omicwork://ai-stream", (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
   });
 }
 
@@ -130,23 +147,6 @@ export function omicworkUpdateGoal(params: {
   });
 }
 
-export function omicworkSubmitDecision(params: {
-  sessionId: string;
-  decisionId: string;
-  selectedOption: string;
-  humanNote?: string;
-}): Promise<OmicWorkDecisionMutationResult | OmicWorkSessionDetail> {
-  return invokeOmicWork<OmicWorkDecisionMutationResult | OmicWorkSessionDetail>(
-    "omicwork_submit_decision",
-    {
-      sessionId: params.sessionId,
-      decisionId: params.decisionId,
-      selectedOption: params.selectedOption,
-      humanNote: params.humanNote !== undefined ? params.humanNote : undefined,
-    },
-  );
-}
-
 export function omicworkRequestDecisionChange(params: {
   sessionId: string;
   decisionId: string;
@@ -180,6 +180,19 @@ export function omicworkSaveNote(params: {
     tags: params.tags !== undefined ? params.tags : undefined,
     delete: params.delete ?? undefined,
   });
+}
+
+export function omicworkDeletePendingFeedback(params: {
+  sessionId: string;
+  feedbackId: string;
+}): Promise<OmicWorkDeletePendingFeedbackResult> {
+  return invokeOmicWork<OmicWorkDeletePendingFeedbackResult>(
+    "omicwork_delete_pending_feedback",
+    {
+      sessionId: params.sessionId,
+      feedbackId: params.feedbackId,
+    },
+  );
 }
 
 export function omicworkAcknowledgeFeedback(params: {
@@ -298,6 +311,35 @@ export function omicworkGetDbRevision(): Promise<number> {
 }
 
 // ============================================================
+// Built-in AI Tasks (Codex CLI / Antigravity / Custom API)
+// ============================================================
+
+export function omicworkRunAiTask(
+  input: OmicWorkAiTaskInput,
+): Promise<OmicWorkAiTaskResult> {
+  return invokeOmicWork<OmicWorkAiTaskResult>("omicwork_run_ai_task", {
+    payload: input,
+  });
+}
+
+export function omicworkCancelAiTask(requestId: string): Promise<boolean> {
+  return invokeOmicWork<boolean>("omicwork_cancel_ai_task", {
+    requestId,
+  });
+}
+
+export function omicworkApplyMilestoneDraft(
+  params: OmicWorkApplyMilestoneDraftInput,
+): Promise<OmicWorkApplyMilestoneResult> {
+  return invokeOmicWork<OmicWorkApplyMilestoneResult>(
+    "omicwork_apply_milestone_draft",
+    {
+      payload: params,
+    },
+  );
+}
+
+// ============================================================
 // Shared Frontend Helpers
 // ============================================================
 
@@ -305,6 +347,8 @@ export function extractSessionDetail(
   res:
     | OmicWorkSessionDetail
     | OmicWorkDecisionMutationResult
+    | OmicWorkDeletePendingFeedbackResult
+    | OmicWorkApplyMilestoneResult
     | OmicWorkScanCommandResult
     | OmicWorkClearScannedResult
     | OmicWorkSaveNoteResult,
