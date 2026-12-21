@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AiProviderStatus, AppSettings, NavTab } from "./types/orion";
+import type { OmicWorkProject } from "./types/omicwork";
 import {
   aiGetStatus,
   isTauriRuntime,
@@ -10,10 +11,17 @@ import {
   topicList,
   zoteroGetStatus,
 } from "./lib/tauri";
+import {
+  listenOmicWorkUpdated,
+  omicworkGetDbRevision,
+  omicworkListProjects,
+  omicworkMcpGetStatus,
+} from "./lib/omicworkApi";
 import { attachAutoSyncEventBridge } from "./lib/sync";
 import { ThemeProvider, useTheme } from "./components/ThemeContext";
 import { ToastProvider } from "./components/ToastContext";
-import { Layout } from "./components/Layout";
+import { Layout, type AppMode } from "./components/Layout";
+import { OmicWorkSidebar } from "./components/omicwork/OmicWorkSidebar";
 import { GlobalClickRipple, MotionConfig, PageTransition } from "./components/Motion";
 import { QuickIdeaModal, type QuickIdeaDraft } from "./components/QuickIdeaModal";
 import { ResearchLinesDrawer } from "./components/ResearchLinesDrawer";
@@ -28,6 +36,29 @@ import ZoteroReaderPage from "./pages/ZoteroReaderPage";
 import LabCenterPage from "./pages/LabCenterPage";
 import AccountingPage from "./pages/AccountingPage";
 import SettingsPage from "./pages/SettingsPage";
+import OmicWorkPage from "./pages/OmicWorkPage";
+
+const APP_MODE_STORAGE_KEY = "orion.app.mode.v1";
+const OMICWORK_SESSION_STORAGE_KEY = "orion.omicwork.session.v1";
+const OMICWORK_POLL_INTERVAL_MS = 3000;
+
+function loadSavedAppMode(): AppMode {
+  try {
+    const raw = window.localStorage.getItem(APP_MODE_STORAGE_KEY);
+    return raw === "omicwork" ? "omicwork" : "orionwork";
+  } catch {
+    return "orionwork";
+  }
+}
+
+function loadSavedOmicSessionId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(OMICWORK_SESSION_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 const VALID_TABS: ReadonlySet<string> = new Set<NavTab>([
   "dashboard",
@@ -45,6 +76,7 @@ function OrionAppShell() {
   const toggleThemeRef = useRef(toggleTheme);
   toggleThemeRef.current = toggleTheme;
 
+  const [appMode, setAppMode] = useState<AppMode>(() => loadSavedAppMode());
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [navContext, setNavContext] = useState<PageNavContext | undefined>(undefined);
   const [quickIdeaOpen, setQuickIdeaOpen] = useState(false);
@@ -54,14 +86,119 @@ function OrionAppShell() {
   const [pendingWritesCount, setPendingWritesCount] = useState(0);
   const [zoteroTotalItems, setZoteroTotalItems] = useState<number | undefined>(undefined);
 
+  // OmicWork Dual-Mode State (local-only SQLite + live MCP sync)
+  const [omicworkProjects, setOmicworkProjects] = useState<OmicWorkProject[]>([]);
+  const [omicworkLoading, setOmicworkLoading] = useState(false);
+  const [selectedOmicSessionId, setSelectedOmicSessionId] = useState<string | null>(() =>
+    loadSavedOmicSessionId(),
+  );
+  const [mcpRunning, setMcpRunning] = useState(false);
+  const [mcpPort, setMcpPort] = useState(47891);
+
   // Global User Profile, Dual AI Status & First-Run Onboarding
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [aiStatus, setAiStatus] = useState<AiProviderStatus | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
 
+  const appModeRef = useRef<AppMode>(appMode);
+  appModeRef.current = appMode;
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
+  const selectedOmicSessionIdRef = useRef<string | null>(selectedOmicSessionId);
+  selectedOmicSessionIdRef.current = selectedOmicSessionId;
+  const knownOmicSessionIdsRef = useRef<Set<string> | null>(null);
+  const omicworkDbRevRef = useRef<number | null>(null);
   const navGuardSeqRef = useRef(0);
+
+  const persistAppMode = useCallback((mode: AppMode) => {
+    setAppMode(mode);
+    try {
+      window.localStorage.setItem(APP_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, []);
+
+  const handleSelectOmicSession = useCallback((sessionId: string | null) => {
+    setSelectedOmicSessionId(sessionId);
+    try {
+      if (sessionId) {
+        window.localStorage.setItem(OMICWORK_SESSION_STORAGE_KEY, sessionId);
+      } else {
+        window.localStorage.removeItem(OMICWORK_SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, []);
+
+  const refreshOmicWorkMcpStatus = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    void omicworkMcpGetStatus()
+      .then((st) => {
+        setMcpRunning(st.httpRunning);
+        setMcpPort(st.httpPort || 47891);
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshOmicWorkProjects = useCallback(
+    (options?: { silent?: boolean; candidateSessionId?: string | null }) => {
+      if (!isTauriRuntime()) return;
+      if (!options?.silent) setOmicworkLoading(true);
+      void omicworkListProjects({ includeSessions: true })
+        .then((projects) => {
+          setOmicworkProjects(projects);
+          const allSessionIds = new Set<string>();
+          let newestArrivedId: string | null = null;
+          let newestArrivedTs = -1;
+          const prevKnown = knownOmicSessionIdsRef.current;
+
+          for (const project of projects) {
+            for (const sess of project.sessions) {
+              allSessionIds.add(sess.id);
+              if (prevKnown && !prevKnown.has(sess.id)) {
+                const ts = Date.parse(sess.updatedAt) || 0;
+                if (newestArrivedId === null || ts > newestArrivedTs) {
+                  newestArrivedTs = ts;
+                  newestArrivedId = sess.id;
+                }
+              }
+            }
+          }
+          knownOmicSessionIdsRef.current = allSessionIds;
+
+          const currentId = selectedOmicSessionIdRef.current;
+          if (currentId && !allSessionIds.has(currentId)) {
+            handleSelectOmicSession(null);
+          } else if (!currentId && appModeRef.current === "omicwork") {
+            const candidate = options?.candidateSessionId;
+            if (candidate && allSessionIds.has(candidate)) {
+              handleSelectOmicSession(candidate);
+            } else if (newestArrivedId) {
+              handleSelectOmicSession(newestArrivedId);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!options?.silent) setOmicworkLoading(false);
+        });
+    },
+    [handleSelectOmicSession],
+  );
+
+  const handleChangeAppMode = useCallback(
+    (mode: AppMode) => {
+      if (mode === appModeRef.current) return;
+      persistAppMode(mode);
+      if (mode === "omicwork") {
+        refreshOmicWorkProjects({ silent: true });
+        refreshOmicWorkMcpStatus();
+      }
+    },
+    [persistAppMode, refreshOmicWorkProjects, refreshOmicWorkMcpStatus],
+  );
 
   const handleNavigate = useCallback((tab: NavTab, ctx?: PageNavContext) => {
     const currentTab = activeTabRef.current;
@@ -84,6 +221,11 @@ function OrionAppShell() {
       })
       .catch(() => {});
   }, []);
+
+  const handleOpenSettingsMcp = useCallback(() => {
+    persistAppMode("orionwork");
+    handleNavigate("settings", { settingsCategory: "mcp" });
+  }, [persistAppMode, handleNavigate]);
 
   const refreshPendingWrites = useCallback(() => {
     if (!isTauriRuntime()) return;
@@ -122,10 +264,16 @@ function OrionAppShell() {
     refreshPendingWrites();
     refreshResearchLineCount();
     refreshProfileAndAi(true);
+    refreshOmicWorkProjects();
+    refreshOmicWorkMcpStatus();
     const detachAutoSyncBridge = attachAutoSyncEventBridge();
 
     const onZoteroChanged = () => refreshPendingWrites();
     const onSettingsChanged = () => refreshProfileAndAi(false);
+    const onOmicWorkMcpUpdated = () => {
+      refreshOmicWorkMcpStatus();
+      refreshOmicWorkProjects({ silent: true });
+    };
     const onAiChanged = () => {
       if (!isTauriRuntime()) return;
       settingsGetAll()
@@ -155,6 +303,7 @@ function OrionAppShell() {
     window.addEventListener("orion:zotero-updated", onZoteroChanged);
     window.addEventListener("orion:settings-updated", onSettingsChanged);
     window.addEventListener("orion:settings-changed", onSettingsChanged);
+    window.addEventListener("orion:omicwork-mcp-updated", onOmicWorkMcpUpdated);
     window.addEventListener("orion:ai-updated", onAiChanged);
     window.addEventListener("orion:open-onboarding", onOpenOnboarding);
     window.addEventListener("orion:open-research-lines", onOpenResearchLines);
@@ -166,6 +315,7 @@ function OrionAppShell() {
       window.removeEventListener("orion:zotero-updated", onZoteroChanged);
       window.removeEventListener("orion:settings-updated", onSettingsChanged);
       window.removeEventListener("orion:settings-changed", onSettingsChanged);
+      window.removeEventListener("orion:omicwork-mcp-updated", onOmicWorkMcpUpdated);
       window.removeEventListener("orion:ai-updated", onAiChanged);
       window.removeEventListener("orion:open-onboarding", onOpenOnboarding);
       window.removeEventListener("orion:open-research-lines", onOpenResearchLines);
@@ -173,7 +323,76 @@ function OrionAppShell() {
       window.removeEventListener("orion:sync-completed", onSyncCompleted);
       window.removeEventListener("orion:open-quick-idea", onOpenQuickIdea);
     };
-  }, [refreshPendingWrites, refreshResearchLineCount, refreshProfileAndAi]);
+  }, [
+    refreshPendingWrites,
+    refreshResearchLineCount,
+    refreshProfileAndAi,
+    refreshOmicWorkProjects,
+    refreshOmicWorkMcpStatus,
+  ]);
+
+  // Live OmicWork updates pushed by HTTP MCP or stdio orion-mcp bridge
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listenOmicWorkUpdated((ev) => {
+      if (disposed) return;
+      refreshOmicWorkProjects({
+        silent: true,
+        candidateSessionId: ev.sessionId ?? null,
+      });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [refreshOmicWorkProjects]);
+
+  // Lightweight 3s fallback DB revision poll ONLY while in OmicWork mode and window is visible
+  useEffect(() => {
+    if (appMode !== "omicwork" || !isTauriRuntime()) return;
+    let disposed = false;
+
+    const checkRevision = (isInitial: boolean) => {
+      if (disposed) return;
+      if (!isInitial && document.visibilityState !== "visible") return;
+      void omicworkGetDbRevision()
+        .then((rev) => {
+          if (disposed) return;
+          if (omicworkDbRevRef.current === null) {
+            omicworkDbRevRef.current = rev;
+            return;
+          }
+          if (rev !== omicworkDbRevRef.current) {
+            omicworkDbRevRef.current = rev;
+            refreshOmicWorkProjects({ silent: true });
+            window.dispatchEvent(
+              new CustomEvent("orion:omicwork-revision-changed", { detail: { revision: rev } }),
+            );
+          }
+        })
+        .catch(() => {});
+    };
+
+    checkRevision(true);
+    const timerId = window.setInterval(() => checkRevision(false), OMICWORK_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        checkRevision(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timerId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [appMode, refreshOmicWorkProjects]);
 
   // Sync native macOS window appearance (titlebar, traffic light backdrop, menus) with resolved theme
   useEffect(() => {
@@ -188,6 +407,7 @@ function OrionAppShell() {
     let unlisten: (() => void) | null = null;
     void listenOrionNavigate((targetTab) => {
       if (VALID_TABS.has(targetTab)) {
+        persistAppMode("orionwork");
         handleNavigate(targetTab as NavTab, undefined);
       }
     }).then((fn) => {
@@ -198,7 +418,7 @@ function OrionAppShell() {
       disposed = true;
       unlisten?.();
     };
-  }, [handleNavigate]);
+  }, [handleNavigate, persistAppMode]);
 
   // Native macOS Menu Bar & Status Bar event bridge
   useEffect(() => {
@@ -256,13 +476,61 @@ function OrionAppShell() {
     refreshPendingWrites();
   }, [activeTab, refreshPendingWrites]);
 
+  const omicworkAttentionCount = useMemo(() => {
+    let total = 0;
+    for (const project of omicworkProjects) {
+      for (const sess of project.sessions) {
+        total += (sess.pendingDecisions ?? 0) + (sess.needsChangesDecisions ?? 0);
+      }
+    }
+    return total;
+  }, [omicworkProjects]);
+
+  const omicworkSubtitle = useMemo(() => {
+    if (!selectedOmicSessionId) return "OmicWork";
+    for (const project of omicworkProjects) {
+      const sess = project.sessions.find((s) => s.id === selectedOmicSessionId);
+      if (sess) {
+        const label = sess.title?.trim() || sess.goalTitle?.trim() || sess.id;
+        return `${project.name} / ${label}`;
+      }
+    }
+    return "OmicWork";
+  }, [omicworkProjects, selectedOmicSessionId]);
+
   const isFullHeightView =
     activeTab === "zotero" || activeTab === "lab" || activeTab === "scholars";
 
   return (
     <Layout
+      appMode={appMode}
+      onChangeAppMode={handleChangeAppMode}
+      omicworkAttentionCount={omicworkAttentionCount}
+      omicworkSubtitle={omicworkSubtitle}
+      omicworkSidebar={(expanded) => (
+        <OmicWorkSidebar
+          expanded={expanded}
+          projects={omicworkProjects}
+          loading={omicworkLoading}
+          selectedSessionId={selectedOmicSessionId}
+          mcpRunning={mcpRunning}
+          mcpPort={mcpPort}
+          onSelectSession={(sessionId) => handleSelectOmicSession(sessionId)}
+          onRefresh={() => {
+            refreshOmicWorkProjects();
+            refreshOmicWorkMcpStatus();
+          }}
+          onOpenSettingsMcp={handleOpenSettingsMcp}
+          onProjectsChanged={() => refreshOmicWorkProjects({ silent: true })}
+        />
+      )}
       activeTab={activeTab}
-      onSelectTab={(tab) => handleNavigate(tab, undefined)}
+      onSelectTab={(tab) => {
+        if (appModeRef.current !== "orionwork") {
+          persistAppMode("orionwork");
+        }
+        handleNavigate(tab, undefined);
+      }}
       onOpenQuickIdea={() => {
         setQuickIdeaDraft(null);
         setQuickIdeaOpen(true);
@@ -283,35 +551,49 @@ function OrionAppShell() {
       }
       savedNavOrder={settings?.navOrder}
     >
-      <PageTransition
-        pageKey={activeTab}
-        className={isFullHeightView ? "h-full w-full" : "w-full"}
-      >
-        {activeTab === "dashboard" && (
-          <DashboardPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "scholars" && (
-          <ScholarsPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "ideas" && (
-          <IdeasPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "timeline" && (
-          <TimelinePage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "zotero" && (
-          <ZoteroReaderPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "lab" && (
-          <LabCenterPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "accounting" && (
-          <AccountingPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-        {activeTab === "settings" && (
-          <SettingsPage onNavigate={handleNavigate} navContext={navContext} />
-        )}
-      </PageTransition>
+      {appMode === "omicwork" ? (
+        <PageTransition pageKey="omicwork" className="h-full w-full">
+          <OmicWorkPage
+            projects={omicworkProjects}
+            selectedSessionId={selectedOmicSessionId}
+            mcpRunning={mcpRunning}
+            mcpPort={mcpPort}
+            onSelectSession={handleSelectOmicSession}
+            onProjectsChanged={() => refreshOmicWorkProjects({ silent: true })}
+            onOpenSettingsMcp={handleOpenSettingsMcp}
+          />
+        </PageTransition>
+      ) : (
+        <PageTransition
+          pageKey={activeTab}
+          className={isFullHeightView ? "h-full w-full" : "w-full"}
+        >
+          {activeTab === "dashboard" && (
+            <DashboardPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "scholars" && (
+            <ScholarsPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "ideas" && (
+            <IdeasPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "timeline" && (
+            <TimelinePage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "zotero" && (
+            <ZoteroReaderPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "lab" && (
+            <LabCenterPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "accounting" && (
+            <AccountingPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+          {activeTab === "settings" && (
+            <SettingsPage onNavigate={handleNavigate} navContext={navContext} />
+          )}
+        </PageTransition>
+      )}
 
       <QuickIdeaModal
         open={quickIdeaOpen}

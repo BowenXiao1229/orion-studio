@@ -18,6 +18,7 @@ export type SettingsCategoryId =
   | "academic"
   | "zotero"
   | "sync"
+  | "mcp"
   | "system"
   | "all";
 

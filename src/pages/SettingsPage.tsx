@@ -16,6 +16,7 @@ import {
   Loader2,
   Monitor,
   Moon,
+  Plug,
   Plus,
   Power,
   RefreshCw,
@@ -73,6 +74,8 @@ import { CodexLoginPanel } from "../components/CodexLoginPanel";
 import { CustomApiConfigPanel } from "../components/CustomApiConfigPanel";
 import { DataMaintenancePanel } from "../components/settings/DataMaintenancePanel";
 import { FolderSyncPanel } from "../components/settings/FolderSyncPanel";
+import { McpServerPanel } from "../components/settings/McpServerPanel";
+import { omicworkMcpGetStatus } from "../lib/omicworkApi";
 import {
   SETTINGS_INPUT_CLASS,
   SETTINGS_INPUT_MONO_CLASS,
@@ -144,6 +147,7 @@ const PRIMARY_CATEGORIES: CategoryNavItem[] = [
   { id: "academic", labelZh: "学术检索", labelEn: "Academic", icon: Tag },
   { id: "zotero", labelZh: "Zotero 集成", labelEn: "Zotero", icon: BookOpen },
   { id: "sync", labelZh: "跨设备同步", labelEn: "Sync", icon: FolderSync },
+  { id: "mcp", labelZh: "MCP / OmicWork", labelEn: "MCP / OmicWork", icon: Plug },
   { id: "system", labelZh: "系统与数据", labelEn: "System & Data", icon: AppWindow },
 ];
 
@@ -188,7 +192,7 @@ export default function SettingsPage({ navContext }: PageProps) {
     if (navContext?.settingsCategory) {
       setActiveCategory(navContext.settingsCategory);
     }
-  }, [navContext?.settingsCategory]);
+  }, [navContext]);
 
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -198,6 +202,7 @@ export default function SettingsPage({ navContext }: PageProps) {
   const [agyStatus, setAgyStatus] = useState<AgyStatus | null>(null);
   const [pendingWrites, setPendingWrites] = useState<ZoteroPendingWrite[]>([]);
   const [researchTopics, setResearchTopics] = useState<ResearchTopic[]>([]);
+  const [mcpRunning, setMcpRunning] = useState<boolean | null>(null);
 
   // Personal Profile & Desktop Tray drafts
   const [userName, setUserName] = useState("");
@@ -287,18 +292,19 @@ export default function SettingsPage({ navContext }: PageProps) {
     }
   }, []);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (notifyMcp = false) => {
     if (!isTauriRuntime()) {
       setLoading(false);
       return;
     }
     setLoading(true);
-    const [sRes, zRes, aiRes, pRes, tRes] = await Promise.allSettled([
+    const [sRes, zRes, aiRes, pRes, tRes, mcpRes] = await Promise.allSettled([
       settingsGetAll(),
       zoteroGetStatus(),
       aiGetStatus(),
       zoteroListPendingWrites(),
       topicList(),
+      omicworkMcpGetStatus(),
     ]);
     if (sRes.status === "fulfilled") hydrateFromSettings(sRes.value);
     if (zRes.status === "fulfilled") setZoteroStatus(zRes.value);
@@ -311,6 +317,12 @@ export default function SettingsPage({ navContext }: PageProps) {
       setPendingWrites(pRes.value.filter((w) => w.status === "pending" || w.status === "failed"));
     }
     if (tRes.status === "fulfilled") setResearchTopics(tRes.value);
+    if (mcpRes.status === "fulfilled") {
+      setMcpRunning(mcpRes.value.httpRunning);
+      if (notifyMcp) {
+        window.dispatchEvent(new CustomEvent("orion:omicwork-mcp-updated"));
+      }
+    }
     setLoading(false);
   }, []);
 
@@ -322,8 +334,18 @@ export default function SettingsPage({ navContext }: PageProps) {
     const onLinesUpdated = () => {
       void refreshResearchTopics();
     };
+    const onMcpUpdated = () => {
+      if (!isTauriRuntime()) return;
+      void omicworkMcpGetStatus()
+        .then((st) => setMcpRunning(st.httpRunning))
+        .catch(() => {});
+    };
     window.addEventListener("orion:research-lines-updated", onLinesUpdated);
-    return () => window.removeEventListener("orion:research-lines-updated", onLinesUpdated);
+    window.addEventListener("orion:omicwork-mcp-updated", onMcpUpdated);
+    return () => {
+      window.removeEventListener("orion:research-lines-updated", onLinesUpdated);
+      window.removeEventListener("orion:omicwork-mcp-updated", onMcpUpdated);
+    };
   }, [refreshResearchTopics]);
 
   const handleSelectLanguage = async (next: LanguagePref) => {
@@ -2083,6 +2105,8 @@ export default function SettingsPage({ navContext }: PageProps) {
 
   const renderSyncSection = () => <FolderSyncPanel onSynced={() => void loadAll()} />;
 
+  const renderMcpSection = () => <McpServerPanel />;
+
   const renderSystemSection = () => (
     <div className="space-y-4">
       <SettingsCard
@@ -2193,6 +2217,19 @@ export default function SettingsPage({ navContext }: PageProps) {
         );
       }
     }
+    if (id === "mcp" && mcpRunning !== null) {
+      return (
+        <span
+          className="h-2 w-2 shrink-0 rounded-full"
+          style={{ backgroundColor: mcpRunning ? "var(--emerald)" : "var(--text-muted)" }}
+          title={
+            mcpRunning
+              ? tr("本地 HTTP MCP 运行中", "Local HTTP MCP running")
+              : tr("本地 HTTP MCP 已停用（stdio 仍可用）", "Local HTTP MCP stopped (stdio available)")
+          }
+        />
+      );
+    }
     return null;
   };
 
@@ -2208,7 +2245,10 @@ export default function SettingsPage({ navContext }: PageProps) {
             {tr("设置中心", "Settings")}
           </h1>
           <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-            {tr("按功能分类快速配置偏好、AI 引擎与同步", "Configure preferences, AI engine, and sync by category")}
+            {tr(
+              "按功能分类快速配置偏好、AI 引擎、MCP 与同步",
+              "Configure preferences, AI engine, MCP, and sync by category",
+            )}
           </p>
         </div>
 
@@ -2216,7 +2256,7 @@ export default function SettingsPage({ navContext }: PageProps) {
           variant="secondary"
           size="sm"
           disabled={loading}
-          onClick={() => void loadAll()}
+          onClick={() => void loadAll(true)}
           icon={<RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />}
         >
           {tr("刷新状态", "Refresh")}
@@ -2369,6 +2409,7 @@ export default function SettingsPage({ navContext }: PageProps) {
               {showSection("academic") && renderAcademicSection()}
               {showSection("zotero") && renderZoteroSection()}
               {showSection("sync") && renderSyncSection()}
+              {showSection("mcp") && renderMcpSection()}
               {showSection("system") && renderSystemSection()}
             </motion.div>
           </AnimatePresence>

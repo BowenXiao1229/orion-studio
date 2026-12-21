@@ -326,7 +326,18 @@ pub fn detect_default_codex_model() -> String {
     "gpt-5.4".to_string()
 }
 
+pub fn configure_connection_pragmas(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA foreign_keys = ON;
+         PRAGMA synchronous = NORMAL;",
+    )?;
+    Ok(())
+}
+
 pub fn init_db(conn: &Connection) -> Result<()> {
+    configure_connection_pragmas(conn)?;
     conn.execute_batch(SCHEMA_SQL)?;
     migrate_schema(conn)?;
     seed_default_settings(conn)?;
@@ -631,7 +642,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
     let codex_model = detect_default_codex_model();
     let agy_path = default_agy_path();
 
-    let defaults: [(&str, &str); 32] = [
+    let defaults: [(&str, &str); 34] = [
         ("theme", "dark"),
         ("zotero_dir", &zotero_dir),
         ("codex_path", &codex_path),
@@ -664,6 +675,9 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
         ("nav_order", "[]"),
         ("language", "auto"),
         ("contrast", "default"),
+        // Local-only OmicWork MCP server defaults (excluded from cross-device sync)
+        ("omicwork_mcp_http_enabled", "true"),
+        ("omicwork_mcp_http_port", "47891"),
     ];
 
     let mut stmt = conn.prepare(
@@ -677,6 +691,7 @@ fn seed_default_settings(conn: &Connection) -> Result<()> {
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 
@@ -967,6 +982,40 @@ CREATE TABLE IF NOT EXISTS sync_tombstones (
   PRIMARY KEY (table_name, record_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at ON sync_tombstones(deleted_at DESC);
+
+-- ============================================================
+-- MODULE 9: OMICWORK LOCAL-ONLY WORKBENCH (生信协作工作台，严格本地不参与同步)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS omicwork_projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  workspace_path TEXT NOT NULL UNIQUE,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  collapsed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS omicwork_sessions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES omicwork_projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL DEFAULT '',
+  workspace_path TEXT NOT NULL DEFAULT '',
+  task_dir TEXT,
+  language TEXT NOT NULL DEFAULT 'zh-CN',
+  goal_title TEXT NOT NULL DEFAULT '',
+  goal_summary TEXT NOT NULL DEFAULT '',
+  source_harness TEXT NOT NULL DEFAULT 'mcp',
+  decisions_json TEXT NOT NULL DEFAULT '[]',
+  results_json TEXT NOT NULL DEFAULT '[]',
+  assets_json TEXT NOT NULL DEFAULT '[]',
+  notes_json TEXT NOT NULL DEFAULT '[]',
+  pending_feedback_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_mcp_activity_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_omicwork_sessions_project_updated ON omicwork_sessions(project_id, updated_at DESC);
 "#;
 
 #[cfg(test)]
@@ -987,7 +1036,15 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 16, "Expected exactly 16 tables");
+        assert_eq!(table_count, 18, "Expected exactly 18 tables");
+        assert_eq!(
+            get_setting(&conn, "omicwork_mcp_http_enabled").unwrap().as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            get_setting(&conn, "omicwork_mcp_http_port").unwrap().as_deref(),
+            Some("47891")
+        );
 
         let wet_count: i64 = conn
             .query_row(

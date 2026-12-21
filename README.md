@@ -1,12 +1,12 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.7.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
+[![Release](https://img.shields.io/badge/release-v1.8.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.1)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.1)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
-A unified, local-first cross-platform desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, Orion Studio combines Zotero PDF reading & safe write-back, 8-source scholar tracking, daily lab notes with image paste & full archive export, lab expense accounting, research notes, Tri-Engine AI, and flexible cross-device sync (**Local Sync Folder** + Zotero-style **WebDAV**) across **Windows** and **macOS (Apple Silicon)** — with all data owned locally on your machine.
+A unified, local-first cross-platform desktop workspace for academic research. Built with Tauri v2, Rust, React, and SQLite, Orion Studio combines **OrionWork** (Zotero PDF reading & safe write-back, 8-source scholar tracking, daily lab notes with image paste & full archive export, lab expense accounting, research notes, Tri-Engine AI, and flexible cross-device sync) with **OmicWork** (a project-grouped bioinformatics analysis workbench powered by a dual-mode `orion-mcp` stdio + local Streamable HTTP MCP server for Antigravity, Codex CLI, and Claude Code) across **Windows** and **macOS (Apple Silicon)** — with all data owned locally on your machine.
 
 ### Product Film (`v1.6.0`)
 
@@ -20,16 +20,26 @@ A unified, local-first cross-platform desktop workspace for academic research. B
   <a href="./promo-video/">Remotion Source</a>
 </p>
 
-> **Unified Edition (`v1.7.1`)**: Orion Studio ships as a single unified source-available edition bringing together every capability — interactive **Academic Collaboration Network** with **zero-flicker node dragging & collision-free multi-density spacing**, **Reliable OS-Proxy & Resumable In-App Updater** with draft-gated releases, **Unsaved New Expense Draft Prompt & Stash Recovery** in Lab Accounting, crisp HiDPI Zotero PDF reading with **Alt + mouse wheel & macOS trackpad pinch-to-zoom**, Tri-Engine AI, optional local Codex MCP, ORCID-enriched scholar disambiguation, Lab Quick Notes image paste, **SOP Batch Editing & Batch Delete**, and full ZIP/PDF/JSON export, dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)** with **Background Auto-Sync & full Research Lines sync**, native **macOS Overlay titlebar & Liquid Glass window adaptation** with a monochrome template menu bar icon, redesigned **Settings** with **Visual Storage Usage Breakdown, Unused Cache Cleanup & 5s-Countdown Local Data Reset**, precision-aware paper publication dates, and native Windows + macOS Apple Silicon builds.
+> **Unified Edition (`v1.8.1`)**: Orion Studio ships as a single unified source-available edition bringing together every capability — **Dual-Mode `OrionWork | OmicWork` Workspace** with a unified drag-resizable sidebar (`180px`–`420px`), **6-tab Bioinformatics Workbench**, project-grouped persistent sessions, DAG stale tracking, and a built-in **Dual-Mode MCP Server (`orion-mcp` stdio + Local Streamable HTTP)** for Antigravity / Codex / Claude Code; interactive **Academic Collaboration Network** with zero-flicker node dragging & collision-free spacing; reliable OS-proxy & resumable in-app updater; crisp HiDPI Zotero PDF reading with `Alt` + wheel & macOS trackpad pinch-to-zoom; Tri-Engine AI; ORCID-enriched scholar disambiguation; Lab Quick Notes image paste, SOP batch editing, and full ZIP/PDF/JSON export; Lab Accounting with draft recovery & PDF reports; dual-mode **Cross-Device Sync (Local Sync Folder + Zotero-style WebDAV)**; native **macOS Overlay titlebar & Liquid Glass window adaptation**; and native Windows + macOS Apple Silicon builds.
 
-### What's New in `v1.7.1`
+### What's New in `v1.8.1`
 
-- **Scholars Tracking — Zero-Flicker Academic Network Dragging & Collision-Free Multi-Density Node Spacing**: Replaced continuous ECharts force-simulation ticks with a deterministic, topology-aware layout engine (`computeScholarNetworkLayout`) supporting both organic force-relaxed and concentric multi-ring circular views, eliminating drag-induced graph oscillation, snap-back, and idle drift (exact 1:1 node dragging with `0 px` displacement on all other nodes). Enforces pairwise circle-collision relaxation and viewport-aware spacing across small, dense clique, ego star, disconnected, and large (up to 150-node) graphs with zero overlapping nodes, adds full-canvas margin panning (`roamTrigger: "global"`), suppresses stray tooltips/post-drag clicks while dragging, and updates **Reset View** to restore zoom and centering without losing dragged node positions.
-- **Release Pipeline Reliability**: Hardened the GitHub Actions draft-gated release workflow (`prepare-release`) to capture the newly created draft release ID directly from the `POST /releases` response, eliminating read-after-write replica-lag lookup failures during automated multi-platform publishing.
+- **Top-Left Dual-Mode Switcher (`OrionWork | OmicWork`) & Unified Resizable Sidebar**: Added a horizontal segmented pill toggle directly in the titlebar for instant 1-click switching between OrionWork (literature, scholars, lab hub, accounting) and **OmicWork**, paired with a unified freely drag-resizable left sidebar (`180px`–`420px`, persisted across both modes so switching never shifts the layout; double-click the right edge to reset to `240px`) and a subtle amber attention indicator whenever pending decisions or change requests await review.
+- **OmicWork — Project-Grouped Bioinformatics Workbench**: Organizes multi-turn bioinformatics sessions under top-level workspace projects in a collapsible `Projects` tree sidebar (`taskDir` stays session-scoped without splitting projects or polluting analysis folders). Provides a full-canvas **6-tab workbench** (`Overview`, `Data`, `Code`, `Results & figures`, `Notes`, `Files`) with decision cards (`Pending` / `Decided` / `Needs changes`), automatic downstream DAG `stale` propagation, 4-section plain-language milestone reports, 4-level scoped workspace scanning, in-app lightbox/code/paginated CSV-TSV preview, one-click **Copy Prompt for AI** feedback loop, and standalone Markdown report export.
+- **Dual-Mode MCP Server (`orion-mcp` Stdio + Local Streamable HTTP)**: Ships a standalone `orion-mcp` stdio binary (works even when the GUI is closed) alongside a built-in localhost Streamable HTTP MCP server (`http://127.0.0.1:47891/mcp` with DNS-rebinding Host/Origin validation and real-time GUI updates). Configure ports, one-click write **Antigravity** / **Codex CLI** / **Claude Code** MCP configs, and install the `/omicwork` skill directly from **Settings → MCP / OmicWork**.
 
 ---
 
 ## Workflows
+
+### OmicWork: Bioinformatics Workbench & Dual-Mode MCP
+
+- **Instant mode switching & resizable project tree**: Toggle between `OrionWork` and `OmicWork` in one click from the top-left titlebar pill while keeping a unified drag-resizable sidebar width (`180px`–`420px`, double-click the right edge to reset). Sessions from AI coding harnesses automatically group under their top-level workspace project folder (pin, collapse, search, or create local sessions), keeping subdirectories (`taskDir`) cleanly scoped per session without writing anything into your analysis folder.
+- **6-tab human-in-the-loop workbench**:
+  - **Overview**: Inline-editable analysis goal and structured decision cards (`Pending` / `Decided` / `Needs changes`). Changing a prior decision automatically cascades `stale` status across dependent downstream results and assets via the built-in DAG engine.
+  - **Data / Code / Files**: 4-level anti-cross-talk workspace scanner with one-click clear of scanned entries, strict read-only path sandboxing, and an in-app preview modal supporting high-resolution image zoom, line-numbered code/Markdown viewing, and 50-row paginated CSV/TSV tables.
+  - **Results & figures / Notes**: 4-section plain-language milestone reports with inline figure previews, chronological Human/AI notes, one-click **Copy Prompt for AI** for unconsumed UI feedback, and standalone Markdown report export.
+- **Dual-mode MCP connectivity**: Connect **Antigravity**, **Codex CLI**, or **Claude Code** via the standalone `orion-mcp` stdio binary (shared SQLite WAL storage; works even when Orion Studio is closed) or the built-in localhost Streamable HTTP MCP server (`127.0.0.1:47891/mcp`) with live UI push notifications.
 
 ### Zotero PDF Reader & Safe Write-Back
 
@@ -93,16 +103,16 @@ A unified, local-first cross-platform desktop workspace for academic research. B
 
 ## Download & Install
 
-Download the latest installers from [GitHub Releases (v1.7.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1):
+Download the latest installers from [GitHub Releases (v1.8.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.1):
 
 ### Windows (`x64`)
 
-- Installer: `Orion.Studio_1.7.1_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
+- Installer: `Orion.Studio_1.8.1_x64-setup.exe` (NSIS installer supporting both per-machine installation with UAC elevation and per-user installation without admin privileges; includes an embedded Microsoft Edge WebView2 bootstrapper and English / Simplified Chinese UI).
 - **Windows SmartScreen note**: Because this release is not commercially code-signed, Windows Defender SmartScreen may display a warning on first run — click **More info → Run anyway** to continue.
 
 ### macOS Apple Silicon (`M1 / M2 / M3 / M4`, macOS 11.0+)
 
-- Disk Image: `Orion.Studio_1.7.1_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
+- Disk Image: `Orion.Studio_1.8.1_aarch64.dmg` — open the DMG and drag **Orion Studio.app** into your **Applications** folder.
 - **macOS Gatekeeper note (unsigned build)**: Because this release is not notarized with a paid Apple Developer ID, macOS may report *"Orion Studio is damaged and can't be opened"* or block first launch. Clear the quarantine attribute once in Terminal:
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
@@ -120,6 +130,8 @@ Download the latest installers from [GitHub Releases (v1.7.1)](https://github.co
 - **Cross-Device Sync (optional, 30-second setup)**:
   - **Sync Folder**: Create a dedicated folder inside any cloud drive or sync tool (`OneDrive/OrionStudioSync`, `iCloud Drive/OrionStudioSync`, `Dropbox/OrionStudioSync`, Nutstore, or Syncthing), select it in **Settings → Cross-Device Sync → Sync Folder**, and click **Smart Sync Now**.
   - **WebDAV**: Switch to **WebDAV** in **Settings → Cross-Device Sync**, enter your WebDAV endpoint (e.g., `dav.jianguoyun.com/dav`, Orion automatically manages `/orion-studio/`), username, and password (use an App Password for Nutstore), click **Verify Server**, choose your attachment sync mode, and run **Smart Sync Now**.
+- **MCP / OmicWork (optional, 1-click harness setup)**:
+  - Open **Settings → MCP / OmicWork** to toggle/configure the built-in Streamable HTTP MCP server (`127.0.0.1:47891/mcp`), inspect the standalone `orion-mcp` stdio binary path, or write MCP configuration & install the `/omicwork` skill for **Antigravity**, **Codex CLI**, or **Claude Code** in one click.
 - **Tri-Engine AI backend (optional)**:
   - **Custom OpenAI-compatible API**: Connects to any `/v1` endpoint (OpenAI, Google Gemini AI Studio, DeepSeek, OpenRouter, SiliconFlow, Ollama, etc.) with `/models` discovery, connectivity tests, and multimodal vision support.
   - **Codex CLI**: If `@openai/codex` is installed locally, sign in from the app via browser OAuth, device code, or API key, and optionally enable the **Local Codex MCP** toggle in Scholar Patrol / AI Chat.
@@ -180,6 +192,7 @@ ORION_DATA_DIR="$HOME/orion-dev-data" npm run tauri:dev
 ```
 
 - Zero telemetry and no required cloud account; all application data lives in local SQLite.
+- OmicWork projects and sessions are stored strictly locally in SQLite (excluded from cross-device sync); Orion Studio never copies bioinformatics datasets or writes metadata files into your analysis workspace folders.
 - API keys are stored write-only without being echoed back to the UI; Codex API keys are passed strictly over stdin; API keys and machine-local paths are strictly excluded from sync folder exports.
 - Zotero reads and writes are strictly separated: reads use database snapshots, and direct writes create a timestamped backup first.
 

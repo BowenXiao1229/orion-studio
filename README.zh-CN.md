@@ -1,12 +1,12 @@
 # Orion Studio
 
-[![Release](https://img.shields.io/badge/release-v1.7.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1)
+[![Release](https://img.shields.io/badge/release-v1.8.1-2f75c3.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.1)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-64748b.svg)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.1)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 [English](README.md) | **简体中文**
 
-面向日常科研工作的本地优先（Local-First）跨平台桌面工作台。基于 Tauri v2、Rust、React 与 SQLite 构建，把 Zotero PDF 伴读与安全回写、8 源学者论文追踪、支持贴图与全量导出的实验中心、实验记账、研究灵感、三引擎 AI 与双模式跨端同步（**本地同步文件夹** + 仿 Zotero **WebDAV**）整合在一个原生客户端里，原生支持 **Windows** 与 **macOS（Apple Silicon）**，所有数据保存在本机。
+面向日常科研工作的本地优先（Local-First）跨平台桌面工作台。基于 Tauri v2、Rust、React 与 SQLite 构建，把 **OrionWork**（Zotero PDF 伴读与安全回写、8 源学者论文追踪、支持贴图与全量导出的实验中心、实验记账、研究灵感、三引擎 AI 与双模式跨端同步）与 **OmicWork**（按项目归档的生信分析协作工作台，内置 `orion-mcp` stdio 与本地 Streamable HTTP 双模式 MCP 服务，无缝对接 Antigravity / Codex CLI / Claude Code）整合在一个原生客户端里，原生支持 **Windows** 与 **macOS（Apple Silicon）**，所有数据保存在本机。
 
 ### 官方宣传片（`v1.6.0`）
 
@@ -20,16 +20,26 @@
   <a href="./promo-video/">Remotion 宣传片源码</a>
 </p>
 
-> **统一发行版（`v1.7.1`）**：Orion Studio 以单一统一源码公开版本发布，完整集成 **零乱闪拖拽与防重叠多密度排布的学者交互式学术关系网**、**支持系统代理、断点续传与草稿门控发布的可靠应用内更新**、实验记账 **未保存新建账目草稿提示与暂存恢复**、高清锐利 Zotero PDF 伴读（支持 **Alt + 鼠标滚轮与 macOS 触控板双指缩放**）、三引擎 AI、可选本地 Codex MCP、ORCID 增强学者消歧、实验中心随手记贴图 / **SOP 批量编辑与删除** / ZIP·PDF·JSON 全量导出、双模式 **跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV，完整支持研究线同步与后台自动同步）**、macOS 原生 **Overlay 标题栏与 Liquid Glass 窗口控件适配**（含单色模板菜单栏状态图标）、支持 **存储占用可视化分析、无用缓存清理与 5 秒倒计时本地数据重置** 的全新设置中心、精细化文献发表时间展示，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
+> **统一发行版（`v1.8.1`）**：Orion Studio 以单一统一源码公开版本发布，完整集成 **双模式 `OrionWork | OmicWork` 工作台**（含双模式一致且支持自由拖拽调宽 `180px`–`420px` 的统一侧边栏、**6 标签生信分析协作工作台**、按项目归档的持久化会话、决策 DAG 级联过期追踪与内置 **`orion-mcp` stdio + 本地 Streamable HTTP 双模式 MCP 服务**，一键对接 Antigravity / Codex CLI / Claude Code）、零乱闪拖拽的学者交互式学术关系网、可靠应用内更新、高清 Zotero PDF 伴读（支持 `Alt` + 滚轮与 macOS 触控板双指缩放）、三引擎 AI、ORCID 增强学者消歧、实验中心随手记贴图 / SOP 批量编辑 / ZIP·PDF·JSON 全量导出、实验记账草稿保护与 PDF 报表、双模式跨设备同步（本地同步文件夹 + 仿 Zotero WebDAV）、macOS 原生 Overlay 标题栏与 Liquid Glass 窗口控件适配，以及 Windows 与 macOS Apple Silicon 双平台原生安装包。
 
-### `v1.7.1` 更新亮点
+### `v1.8.1` 更新亮点
 
-- **学者追踪 —— 学术关系网零乱闪拖拽与多密度防重叠节点排布**：将 ECharts 持续力导向模拟替换为确定性拓扑感知布局引擎（`computeScholarNetworkLayout`），同时支持有机力松弛与同心多环环形视图，彻底消除拖拽单节点时的全局剧烈抖动、松手回弹与静止漂移（实现 1:1 精准节点跟随，拖拽期间其余节点位移为 `0 px`）。新增基于节点半径与视口边界的两两圆碰撞松弛与动态间距保障，在小图、高密度合作团、单学者 Ego 星图、多连通分量及大图（最多 150 节点）下均实现零重叠与充足间距；同时将画布平移热区扩展至全画布边缘（`roamTrigger: "global"`），拖拽期间屏蔽误触提示框与误选中，并优化 **重置视图** 以仅恢复缩放与居中而不丢失已手动调整的节点位置。
-- **发布流水线稳定性加固**：优化 GitHub Actions 草稿门控发布流程（`prepare-release`），在创建草稿 Release 时直接从 `POST /releases` 响应读取 `release_id`，消除列表接口读写副本延迟导致的偶发发布失败。
+- **顶部左上角双模式切换器（`OrionWork | OmicWork`）与统一可拖拽侧边栏**：在标题栏左侧新增横向分段胶囊切换开关，一键丝滑切换日常科研模式（OrionWork）与生信分析工作台模式（OmicWork）；左侧栏采用双模式完全一致的宽度并支持边缘自由拖拽调整（`180px`–`420px` 持久化记忆，双击分割线恢复默认 `240px`，切换模式零跳动），当 OmicWork 中存在待确认决策或变更反馈时自动显示低干扰琥珀色提醒圆点。
+- **OmicWork —— 按项目归档的原生生信分析工作台**：在侧边栏 `Projects` 项目树中按顶级工作目录自动归档多轮生信分析会话（支持折叠、置顶、检索与新建本地会话；子目录 `taskDir` 严格收敛在会话内部，既不拆散项目也不向分析文件夹写入任何污染文件）。主画布提供 **6 标签协作工作台**（`Overview`、`Data`、`Code`、`Results & figures`、`Notes`、`Files`），内置决策卡片（`待决定` / `已决定` / `需调整`）与下游 DAG `stale` 级联过期引擎、四段式人话里程碑报告、四级防串台文件扫描、应用内高清看图/代码/50 行分页表格预览、一键 **复制回发指令给 AI** 闭环与独立 Markdown 报告导出。
+- **双模式 MCP 服务（`orion-mcp` Stdio + 本地 Streamable HTTP）**：随应用提供独立 `orion-mcp` stdio 可执行程序（即使关闭桌面端 GUI 也可持续读写共享 SQLite WAL 数据库），同时内置本地 Streamable HTTP MCP 服务（`http://127.0.0.1:47891/mcp`，具备 DNS-rebinding `Host`/`Origin` 校验与实时界面推送）。在 **设置 → MCP / OmicWork** 中可调整端口、一键写入 **Antigravity** / **Codex CLI** / **Claude Code** MCP 配置并安装 `/omicwork` Skill。
 
 ---
 
 ## 主要工作流
+
+### OmicWork：生信分析协作工作台与双模式 MCP
+
+- **一键模式切换与可调宽项目树归档**：通过标题栏左上角的 `OrionWork | OmicWork` 分段胶囊随时切换工作区，双模式共享同一可自由拖拽调宽的侧边栏（`180px`–`420px`，双击右边缘重置默认宽度）。来自外部 AI Harness 的多轮分析会话会自动按顶级工作目录归入对应项目文件夹（支持置顶、折叠、关键词/状态筛选与新建本地会话），子任务目录（`taskDir`）保留在会话级，绝不向你的分析目录写入任何额外文件。
+- **6 标签人机协同生信工作台**：
+  - **Overview（总览与决策）**：支持行内编辑分析目标与结构化决策卡片（`待决定` / `已决定` / `需调整`）；修改前置决策或提交变更意见时，内置 DAG 引擎自动级联标记受影响的下游结果与资产为 `stale`。
+  - **Data / Code / Files（数据、代码与文件）**：四级防串台工作区扫描、一键清理扫描条目、严格路径越界与只读白名单校验，并在桌面端内置预览弹层（支持高分辨率图片缩放灯箱、带行号代码/Markdown 查看与 50 行分页 CSV/TSV 表格预览）。
+  - **Results & figures / Notes（阶段成果与笔记）**：四段式人话里程碑卡片（内嵌图表缩略图与可点击证据芯片）、人类/AI 时间轴笔记、针对未消费 UI 反馈的一键 **复制回发指令给 AI**，以及独立 Markdown 报告导出。
+- **双模式 MCP 接入**：支持通过独立 `orion-mcp` stdio 进程（共享 SQLite WAL，关闭 GUI 也能用）或内置本地 Streamable HTTP MCP 服务（`127.0.0.1:47891/mcp`，支持实时推送刷新界面）对接 **Antigravity**、**Codex CLI** 与 **Claude Code**。
 
 ### Zotero PDF 伴读与安全回写
 
@@ -93,16 +103,16 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases (v1.7.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.7.1) 下载对应平台安装包：
+前往 [GitHub Releases (v1.8.1)](https://github.com/BowenXiao1229/orion-studio/releases/tag/v1.8.1) 下载对应平台安装包：
 
 ### Windows（`x64`）
 
-- 安装包：`Orion.Studio_1.7.1_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
+- 安装包：`Orion.Studio_1.8.1_x64-setup.exe`（NSIS 安装程序，支持通过 UAC 提权为所有用户安装，也支持普通账户免管理员权限仅为当前用户安装；内置 Microsoft Edge WebView2 引导程序，支持简体中文 / English 界面）。
 - **Windows SmartScreen 提示**：当前发行版本未使用商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”提示，点击 **更多信息 → 仍要运行** 即可继续安装。
 
 ### macOS Apple Silicon（`M1 / M2 / M3 / M4`，macOS 11.0+）
 
-- 安装镜像：`Orion.Studio_1.7.1_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
+- 安装镜像：`Orion.Studio_1.8.1_aarch64.dmg` — 双击打开 DMG 并将 **Orion Studio.app** 拖入 **应用程序（Applications）** 文件夹。
 - **macOS 门禁（Gatekeeper）说明**：当前发行版本未使用付费 Apple Developer 证书签名公证，首次打开时系统可能提示“应用已损坏，无法打开”或拦截启动。请在终端执行一次以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Orion Studio.app"
@@ -120,6 +130,8 @@
 - **跨设备同步（可选，30 秒完成配置）**：
   - **本地同步文件夹**：在网盘或同步工具中新建专用目录（如 `OneDrive/OrionStudioSync`、`iCloud Drive/OrionStudioSync`、`Dropbox/OrionStudioSync`、坚果云或 Syncthing），在 **设置 → 跨设备同步 → 本地文件夹** 中选择该目录并点击 **立即双向同步**。
   - **WebDAV**：在 **设置 → 跨设备同步** 切换至 **WebDAV**，填写服务器地址（如 `dav.jianguoyun.com/dav`，程序自动维护 `/orion-studio/` 子目录）、用户名与密码（坚果云需使用应用密码），点击 **验证服务器** 后即可执行 **立即双向同步** 并按需开启 **启动时自动同步**。
+- **MCP / OmicWork（可选，一键接入外部 Harness）**：
+  - 前往 **设置 → MCP / OmicWork** 可启停并配置内置本地 Streamable HTTP MCP 服务（`127.0.0.1:47891/mcp`）、查看独立 `orion-mcp` stdio 路径，或一键为 **Antigravity** / **Codex CLI** / **Claude Code** 写入 MCP 配置并安装 `/omicwork` Skill。
 - **三引擎 AI（可选）**：
   - **自定义 OpenAI 兼容 API**：支持 OpenAI、Google Gemini（AI Studio）、DeepSeek、OpenRouter、SiliconFlow、Ollama 等任意 `/v1` 兼容端点，支持 `/models` 自动拉取、连通性测试与多模态识图。
   - **Codex CLI**：如本机已安装 `@openai/codex`，可在应用内通过浏览器 OAuth、设备码或 API Key 登录使用，并可在学者巡逻与对话中按需开启 **本地 Codex MCP** 开关。
@@ -180,6 +192,7 @@ ORION_DATA_DIR="$HOME/orion-dev-data" npm run tauri:dev
 ```
 
 - 无遥测、无云端账号强制绑定，所有业务数据保存在本地 SQLite。
+- OmicWork 项目与会话数据严格仅保留在本机 SQLite（不参与跨设备同步），且绝不拷贝生信数据文件或向你的分析工作区目录写入任何元数据文件。
 - API Key 采用只写不回显存储；Codex API Key 仅通过标准输入管道传递；所有 API Key 与本机路径配置严格排除在同步文件夹导出之外。
 - Zotero 读写严格分离：读取走快照，直写前自动备份。
 

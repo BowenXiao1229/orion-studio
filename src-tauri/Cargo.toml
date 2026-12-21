@@ -1,14 +1,23 @@
 [package]
 name = "orion-studio"
-version = "1.7.1"
+version = "1.8.1"
 description = "Orion Studio — Cross-Platform Desktop Research Workbench"
 authors = ["Orion Studio"]
 edition = "2021"
 license-file = "../LICENSE"
+default-run = "orion-studio"
 
 [lib]
 name = "orion_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "orion-studio"
+path = "src/main.rs"
+
+[[bin]]
+name = "orion-mcp"
+path = "src/bin/orion-mcp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -1,0 +1,184 @@
+import { useEffect, useState } from "react";
+import { FolderSearch, Loader2, ScanSearch, Trash2 } from "lucide-react";
+import type { ScanWorkspaceSummary } from "../../types/omicwork";
+import { useI18n } from "../I18nContext";
+import { Badge, cn } from "../SharedUi";
+
+export interface ScanControlsBarProps {
+  hasWorkspace: boolean;
+  taskDir: string | null;
+  scanScopeLabel: string | null;
+  scannedScopeDirs: string[];
+  availableSubDirs: string[];
+  hasScannedAssets: boolean;
+  busyScan: boolean;
+  busyClearScanned: boolean;
+  lastScanSummary: ScanWorkspaceSummary | null;
+  onScanWorkspace: (subDir?: string) => Promise<{ ok: boolean }>;
+  onClearScannedAssets: () => Promise<{ ok: boolean; clearedCount: number }>;
+  className?: string;
+}
+
+export function ScanControlsBar({
+  hasWorkspace,
+  taskDir,
+  scanScopeLabel,
+  scannedScopeDirs,
+  availableSubDirs,
+  hasScannedAssets,
+  busyScan,
+  busyClearScanned,
+  lastScanSummary,
+  onScanWorkspace,
+  onClearScannedAssets,
+  className,
+}: ScanControlsBarProps) {
+  const { tr } = useI18n();
+  const [selectedSubDir, setSelectedSubDir] = useState<string>(taskDir ?? "");
+  const [clearedCount, setClearedCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSelectedSubDir(taskDir ?? "");
+  }, [taskDir]);
+
+  const effectiveScopeDisplay =
+    scanScopeLabel === "." || (!scanScopeLabel && lastScanSummary?.rootOnly)
+      ? tr("仅工作区根目录", "Workspace root only")
+      : scanScopeLabel;
+
+  const showSubDirSelect =
+    hasWorkspace &&
+    availableSubDirs.length > 0 &&
+    (!taskDir && scannedScopeDirs.length === 0 ? true : availableSubDirs.length > 1);
+
+  const handleScanClick = async () => {
+    setClearedCount(null);
+    await onScanWorkspace(selectedSubDir || undefined);
+  };
+
+  const handleSubDirChange = async (nextDir: string) => {
+    setSelectedSubDir(nextDir);
+    setClearedCount(null);
+    if (nextDir) {
+      await onScanWorkspace(nextDir);
+    }
+  };
+
+  const handleClearClick = async () => {
+    const res = await onClearScannedAssets();
+    if (res.ok) {
+      setClearedCount(res.clearedCount);
+    }
+  };
+
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-1.5 rounded-xl border px-3 py-2",
+        className,
+      )}
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <FolderSearch className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
+            {tr("扫描范围", "Scan scope")}:
+          </span>
+          {effectiveScopeDisplay ? (
+            <Badge variant="default" size="xs" className="font-mono" title={effectiveScopeDisplay}>
+              {effectiveScopeDisplay}
+            </Badge>
+          ) : (
+            <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {hasWorkspace
+                ? tr("自动识别当前任务目录", "Auto-detect task directory")
+                : tr("未绑定工作区目录", "No workspace bound")}
+            </span>
+          )}
+
+          {showSubDirSelect && (
+            <select
+              className="orion-select h-7 max-w-[200px] px-2 text-[11.5px]"
+              value={selectedSubDir}
+              disabled={busyScan}
+              aria-label={tr("选择扫描子目录", "Select scan subdirectory")}
+              onChange={(e) => void handleSubDirChange(e.target.value)}
+            >
+              <option value="">{tr("自动范围 (防串台)", "Auto scope (anti-crosstalk)")}</option>
+              {availableSubDirs.map((dir) => (
+                <option key={dir} value={dir}>
+                  {dir}/
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
+            disabled={busyScan || !hasWorkspace}
+            title={
+              hasWorkspace
+                ? tr("扫描当前任务范围内的生信数据、脚本和图表文件", "Scan bioinformatics files in scope")
+                : tr("当前会话尚未绑定本地工作区路径", "No workspace directory bound")
+            }
+            onClick={() => void handleScanClick()}
+          >
+            {busyScan ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ScanSearch className="h-3.5 w-3.5" />
+            )}
+            <span>{busyScan ? tr("扫描中...", "Scanning...") : tr("扫描工作区", "Scan workspace")}</span>
+          </button>
+
+          {hasScannedAssets && (
+            <button
+              type="button"
+              className="orion-btn-ghost h-7 px-2 text-[11.5px]"
+              disabled={busyClearScanned}
+              onClick={() => void handleClearClick()}
+              title={tr("仅清理自动扫描条目，完整保留 AI 登记资产", "Clear scanned items only; keep agent assets")}
+            >
+              {busyClearScanned ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              <span>{tr("清空扫描项", "Clear scanned")}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {clearedCount !== null && (
+        <p className="text-[11px]" style={{ color: "var(--emerald)" }}>
+          {tr(
+            "已清空 {count} 个扫描项（AI 登记资产已完整保留）。",
+            "Cleared {count} scanned items (agent-registered assets preserved).",
+            { count: clearedCount },
+          )}
+        </p>
+      )}
+
+      {lastScanSummary?.rootOnly && (
+        <p className="text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
+          {lastScanSummary.note ||
+            tr(
+              "为避免跨课题串台，当前仅扫描工作区根目录；如需查看子目录文件，请在上方下拉框选择对应子文件夹。",
+              "To avoid cross-task pollution, only workspace root files were scanned. Pick a subdirectory above to scan deeper.",
+            )}
+        </p>
+      )}
+    </div>
+  );
+}

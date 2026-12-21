@@ -53,6 +53,7 @@ import { useI18n } from "./I18nContext";
 import { useToast } from "./ToastContext";
 import { AppUpdateModal } from "./AppUpdateModal";
 import { OrionLogo } from "./OrionLogo";
+import { OmicWorkLogo } from "./omicwork/OmicWorkLogo";
 import { Badge, cn, getErrorMessage } from "./SharedUi";
 import {
   AnimatePresence,
@@ -79,6 +80,11 @@ export const DEFAULT_NAV_ORDER: PrimaryNavTab[] = [
 ];
 
 export const NAV_ORDER_STORAGE_KEY = "orion.nav.order.v1";
+export const SIDEBAR_WIDTH_STORAGE_KEY = "orion.sidebar.width.v1";
+export const DEFAULT_SIDEBAR_WIDTH = 240;
+export const MIN_SIDEBAR_WIDTH = 180;
+export const MAX_SIDEBAR_WIDTH = 420;
+const COLLAPSED_SIDEBAR_WIDTH = 56;
 
 interface NavItemConfig {
   id: PrimaryNavTab;
@@ -134,7 +140,37 @@ function loadCachedNavOrder(): PrimaryNavTab[] {
   }
 }
 
+function clampSidebarWidth(raw: number): number {
+  if (!Number.isFinite(raw)) return DEFAULT_SIDEBAR_WIDTH;
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(raw)));
+}
+
+function loadCachedSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_SIDEBAR_WIDTH;
+    return clampSidebarWidth(Number(raw));
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+}
+
+function persistSidebarWidth(width: number): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clampSidebarWidth(width)));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export type AppMode = "orionwork" | "omicwork";
+
 interface LayoutProps {
+  appMode: AppMode;
+  onChangeAppMode: (mode: AppMode) => void;
+  omicworkAttentionCount?: number;
+  omicworkSidebar?: React.ReactNode | ((expanded: boolean) => React.ReactNode);
+  omicworkSubtitle?: string;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenQuickIdea: () => void;
@@ -155,6 +191,11 @@ const UPDATE_CHECK_INITIAL_DELAY_MS = 3000;
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export function Layout({
+  appMode,
+  onChangeAppMode,
+  omicworkAttentionCount = 0,
+  omicworkSidebar,
+  omicworkSubtitle,
   activeTab,
   onSelectTab,
   onOpenQuickIdea,
@@ -172,12 +213,14 @@ export function Layout({
   const { tr, locale, setLanguagePref, fmtDate } = useI18n();
   const toast = useToast();
   const [expanded, setExpanded] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadCachedSidebarWidth());
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const [navOrder, setNavOrder] = useState<PrimaryNavTab[]>(() => loadCachedNavOrder());
   const [draggingId, setDraggingId] = useState<PrimaryNavTab | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [openMenu, setOpenMenu] = useState<TitleMenuKey>(null);
-  const [appVersion, setAppVersion] = useState("1.7.1");
+  const [appVersion, setAppVersion] = useState("1.8.1");
   const isMac = useMemo(() => {
     if (typeof document !== "undefined" && document.documentElement.dataset.platform) {
       return document.documentElement.dataset.platform === "macos";
@@ -199,6 +242,77 @@ export function Layout({
   const persistTimerRef = useRef<number | null>(null);
   const titleBarMenuRef = useRef<HTMLDivElement | null>(null);
   const updateMenuRef = useRef<HTMLDivElement | null>(null);
+  const sidebarWidthRef = useRef(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const stopSidebarResize = useCallback(() => {
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+  }, []);
+
+  useEffect(() => stopSidebarResize, [stopSidebarResize]);
+
+  useEffect(() => {
+    if (!expanded) stopSidebarResize();
+  }, [expanded, stopSidebarResize]);
+
+  const handleSidebarResizeStart = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!expanded || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stopSidebarResize();
+
+      const startX = e.clientX;
+      const startWidth = sidebarWidthRef.current;
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+
+      setIsResizingSidebar(true);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      const applyClientX = (clientX: number) => {
+        const next = clampSidebarWidth(startWidth + (clientX - startX));
+        sidebarWidthRef.current = next;
+        setSidebarWidth(next);
+      };
+
+      const onPointerMove = (ev: PointerEvent) => applyClientX(ev.clientX);
+      const onMouseMove = (ev: MouseEvent) => applyClientX(ev.clientX);
+
+      const finish = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("mousemove", onMouseMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        window.removeEventListener("mouseup", finish);
+        window.removeEventListener("blur", finish);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        setIsResizingSidebar(false);
+        persistSidebarWidth(sidebarWidthRef.current);
+        resizeCleanupRef.current = null;
+      };
+
+      resizeCleanupRef.current = finish;
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+      window.addEventListener("mouseup", finish);
+      window.addEventListener("blur", finish);
+    },
+    [expanded, stopSidebarResize],
+  );
+
+  const handleResetSidebarWidth = useCallback(() => {
+    stopSidebarResize();
+    sidebarWidthRef.current = DEFAULT_SIDEBAR_WIDTH;
+    setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+    persistSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+  }, [stopSidebarResize]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -589,7 +703,15 @@ export function Layout({
   );
 
   const isFullHeightTab =
-    activeTab === "zotero" || activeTab === "lab" || activeTab === "scholars";
+    appMode === "omicwork" ||
+    activeTab === "zotero" ||
+    activeTab === "lab" ||
+    activeTab === "scholars";
+  const effectiveSidebarWidth = expanded ? sidebarWidth : COLLAPSED_SIDEBAR_WIDTH;
+  const titlebarBreadcrumb =
+    appMode === "omicwork"
+      ? omicworkSubtitle?.trim() || "OmicWork"
+      : tr(TAB_LABELS[activeTab][0], TAB_LABELS[activeTab][1]);
   const resolvedModel = activeModel?.trim() || aiStatus?.activeModel || "";
   const aiReady = Boolean(aiStatus?.ready);
   const aiProviderLabel =
@@ -837,7 +959,7 @@ export function Layout({
                   <ExternalLink className="h-3.5 w-3.5" />
                   {tr("GitHub 项目主页", "GitHub Repository")}
                 </button>
-                {isMac && isOrderCustom && (
+                {isMac && appMode === "orionwork" && isOrderCustom && (
                   <button
                     type="button"
                     onClick={handleResetNavOrder}
@@ -865,6 +987,109 @@ export function Layout({
                 <span className="font-mono">Tauri v2 · SQLite</span>
               </div>
             </MotionPopover>
+          </div>
+
+          {/* Horizontal Segmented Pill Mode Switcher: [ OrionWork | OmicWork ] */}
+          <div
+            role="tablist"
+            aria-label={tr("工作模式切换", "Workspace mode switcher")}
+            className={cn(
+              "relative mx-1 inline-flex h-[26px] shrink-0 items-center p-[2px]",
+              isMac ? "rounded-full" : "rounded-lg",
+            )}
+            style={{
+              backgroundColor: "var(--mac-segment-bg, var(--bg-surface))",
+              border:
+                "var(--chrome-border-w, 1px) solid var(--mac-control-border, var(--border-subtle))",
+            }}
+          >
+            {(
+              [
+                {
+                  id: "orionwork" as const,
+                  label: "OrionWork",
+                  title: tr(
+                    "切换到 OrionWork（文献 · 学者 · 实验 · 记账）",
+                    "Switch to OrionWork (Literature · Scholars · Lab · Accounting)",
+                  ),
+                },
+                {
+                  id: "omicwork" as const,
+                  label: "OmicWork",
+                  title:
+                    omicworkAttentionCount > 0
+                      ? tr(
+                          "切换到 OmicWork 生信分析工作台（{count} 项待处理）",
+                          "Switch to OmicWork Bioinfo Workbench ({count} pending)",
+                          { count: omicworkAttentionCount },
+                        )
+                      : tr(
+                          "切换到 OmicWork 生信分析工作台",
+                          "Switch to OmicWork Bioinfo Workbench",
+                        ),
+                },
+              ] as const
+            ).map((seg) => {
+              const active = appMode === seg.id;
+              const showAttentionDot =
+                seg.id === "omicwork" && appMode !== "omicwork" && omicworkAttentionCount > 0;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-no-ripple="true"
+                  title={seg.title}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onChangeAppMode(seg.id);
+                  }}
+                  className={cn(
+                    "relative inline-flex h-[20px] cursor-pointer items-center gap-1.5 px-2 text-[11px] font-medium tracking-tight transition-colors select-none",
+                    isMac ? "rounded-full" : "rounded-[6px]",
+                    !active && "hover:text-[var(--text-primary)]",
+                  )}
+                  style={{
+                    color: active ? "var(--accent)" : "var(--text-secondary)",
+                  }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="orion-app-mode-pill"
+                      transition={SPRING_PILL}
+                      className={cn(
+                        "pointer-events-none absolute inset-0 border",
+                        isMac ? "rounded-full" : "rounded-[6px]",
+                      )}
+                      style={{
+                        backgroundColor: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
+                      }}
+                    />
+                  )}
+                  {seg.id === "orionwork" ? (
+                    <OrionLogo size={13} variant="mark" className="relative z-10 shrink-0" />
+                  ) : (
+                    <OmicWorkLogo
+                      size={14}
+                      variant={active ? "color" : "mono"}
+                      className="relative z-10 shrink-0"
+                    />
+                  )}
+                  <span className="relative z-10 whitespace-nowrap">{seg.label}</span>
+                  {showAttentionDot && (
+                    <span
+                      className="relative z-10 inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: "var(--amber)" }}
+                      aria-label={tr("{count} 项待处理", "{count} pending", {
+                        count: omicworkAttentionCount,
+                      })}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {/* Sidebar Expand / Collapse */}
@@ -944,7 +1169,7 @@ export function Layout({
                   >
                     {tr("研究线管理", "Research Lines")}
                   </button>
-                  {isOrderCustom && (
+                  {appMode === "orionwork" && isOrderCustom && (
                     <button
                       type="button"
                       onClick={handleResetNavOrder}
@@ -1012,10 +1237,11 @@ export function Layout({
           <span
             data-tauri-drag-region=""
             onDoubleClick={isMac ? handleWinToggleMaximize : undefined}
-            className="truncate text-[11.5px] font-medium"
+            className="max-w-[240px] truncate text-[11.5px] font-medium"
             style={{ color: "var(--text-muted)" }}
+            title={titlebarBreadcrumb}
           >
-            {tr(TAB_LABELS[activeTab][0], TAB_LABELS[activeTab][1])}
+            {titlebarBreadcrumb}
           </span>
         </div>
 
@@ -1354,16 +1580,22 @@ export function Layout({
       <div className="orion-shell-body flex min-h-0 flex-1 overflow-hidden">
         <motion.aside
           initial={false}
-          animate={{ width: expanded ? 204 : 56 }}
-          transition={SPRING_DRAWER}
+          animate={{ width: effectiveSidebarWidth }}
+          transition={isResizingSidebar ? { duration: 0 } : SPRING_DRAWER}
           className="orion-sidebar no-print relative z-20 flex h-full shrink-0 flex-col justify-between select-none"
           style={{
             backgroundColor: "var(--sidebar-bg, var(--rail-bg))",
             borderRight: "var(--chrome-border-w, 1px) solid var(--sidebar-border, var(--border-subtle))",
           }}
         >
-          {/* Draggable Primary Navigation Items (Req 2) */}
-          <nav className="flex flex-col px-2 py-2.5" aria-label={tr("主导航", "Primary navigation")}>
+          {appMode === "omicwork" && omicworkSidebar ? (
+            <div className={cn("flex h-full min-h-0 w-full flex-col", expanded && "overflow-hidden")}>
+              {typeof omicworkSidebar === "function" ? omicworkSidebar(expanded) : omicworkSidebar}
+            </div>
+          ) : (
+            <>
+              {/* Draggable Primary Navigation Items (Req 2) */}
+              <nav className="flex min-w-0 flex-col px-2 py-2.5" aria-label={tr("主导航", "Primary navigation")}>
             <Reorder.Group
               as="div"
               axis="y"
@@ -1502,7 +1734,7 @@ export function Layout({
 
           {/* Bottom Pinned Utility Controls */}
           <div
-            className="orion-sidebar-footer flex flex-col gap-1 px-2 py-2.5"
+            className="orion-sidebar-footer flex min-w-0 flex-col gap-1 px-2 py-2.5"
             style={{
               borderTop: "var(--chrome-border-w, 1px) solid var(--sidebar-border, var(--border-subtle))",
             }}
@@ -1514,17 +1746,17 @@ export function Layout({
               onClick={onOpenResearchLines}
               title={expanded ? undefined : tr("研究线管理", "Research Lines")}
               className={cn(
-                "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
+                "orion-nav-item group relative flex h-9 w-full min-w-0 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
               )}
               style={{ color: "var(--text-secondary)" }}
             >
               <Compass className="h-[17px] w-[17px] shrink-0" />
               {expanded ? (
-                <span className="flex flex-1 items-center justify-between text-[12.5px] font-medium">
+                <span className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-[12.5px] font-medium">
                   <span className="truncate">{tr("研究线", "Research Lines")}</span>
                   <span
-                    className="tabular-nums rounded-md px-1.5 py-0.5 text-[10.5px]"
+                    className="shrink-0 tabular-nums rounded-md px-1.5 py-0.5 text-[10.5px]"
                     style={{
                       backgroundColor: "var(--bg-elevated)",
                       color: "var(--text-muted)",
@@ -1557,17 +1789,17 @@ export function Layout({
                     : tr("快速记 Idea (Ctrl+I)", "Quick Idea (Ctrl+I)")
               }
               className={cn(
-                "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
+                "orion-nav-item group relative flex h-9 w-full min-w-0 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
               )}
               style={{ color: "var(--text-secondary)" }}
             >
               <Plus className="h-[18px] w-[18px] shrink-0" />
               {expanded ? (
-                <span className="flex flex-1 items-center justify-between text-[12.5px] font-medium">
+                <span className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-[12.5px] font-medium">
                   <span className="truncate">{tr("快速记 Idea", "Quick Idea")}</span>
                   <kbd
-                    className="rounded border px-1 py-0.5 font-mono text-[10px]"
+                    className="shrink-0 rounded border px-1 py-0.5 font-mono text-[10px]"
                     style={{
                       borderColor: "var(--border-subtle)",
                       color: "var(--text-muted)",
@@ -1600,7 +1832,7 @@ export function Layout({
                     : tr("切换深色", "Switch to Dark")
               }
               className={cn(
-                "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                "orion-nav-item group relative flex h-9 w-full min-w-0 items-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
               )}
               style={{ color: "var(--text-secondary)" }}
@@ -1633,7 +1865,7 @@ export function Layout({
                 </AnimatePresence>
               </span>
               {expanded ? (
-                <span className="truncate text-[12.5px] font-medium">
+                <span className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium">
                   {resolvedTheme === "dark"
                     ? tr("浅色模式", "Light Mode")
                     : tr("深色模式", "Dark Mode")}
@@ -1656,7 +1888,7 @@ export function Layout({
               onClick={() => onSelectTab("settings")}
               title={expanded ? undefined : tr("设置", "Settings")}
               className={cn(
-                "orion-nav-item group relative flex h-9 items-center rounded-lg transition-colors",
+                "orion-nav-item group relative flex h-9 w-full min-w-0 items-center rounded-lg transition-colors",
                 expanded ? "gap-2.5 px-2.5" : "justify-center",
                 activeTab !== "settings" && "hover:bg-[var(--bg-hover)]",
               )}
@@ -1690,7 +1922,7 @@ export function Layout({
                 )}
               </span>
               {expanded ? (
-                <span className="relative z-10 truncate text-[12.5px] font-medium">
+                <span className="relative z-10 min-w-0 flex-1 truncate text-left text-[12.5px] font-medium">
                   {tr("设置", "Settings")}
                 </span>
               ) : (
@@ -1702,6 +1934,57 @@ export function Layout({
               )}
             </button>
           </div>
+            </>
+          )}
+
+          {/* Sleek Right-Edge Drag-Resize Handle (Unified Across OrionWork & OmicWork) */}
+          {expanded && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tr(
+                "拖动调整侧边栏宽度（双击重置）",
+                "Drag to resize sidebar (double-click to reset)",
+              )}
+              aria-valuemin={MIN_SIDEBAR_WIDTH}
+              aria-valuemax={MAX_SIDEBAR_WIDTH}
+              aria-valuenow={sidebarWidth}
+              tabIndex={0}
+              data-no-ripple="true"
+              onPointerDown={handleSidebarResizeStart}
+              onDoubleClick={handleResetSidebarWidth}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  const next = clampSidebarWidth(sidebarWidthRef.current - 12);
+                  sidebarWidthRef.current = next;
+                  setSidebarWidth(next);
+                  persistSidebarWidth(next);
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  const next = clampSidebarWidth(sidebarWidthRef.current + 12);
+                  sidebarWidthRef.current = next;
+                  setSidebarWidth(next);
+                  persistSidebarWidth(next);
+                } else if (e.key === "Home" || e.key === "0") {
+                  e.preventDefault();
+                  handleResetSidebarWidth();
+                }
+              }}
+              title={tr("拖动调整侧边栏宽度 · 双击重置默认", "Drag to resize sidebar · Double-click to reset")}
+              className="group/resize absolute top-0 -right-[3px] bottom-0 z-30 w-[6px] cursor-col-resize touch-none select-none focus:outline-none"
+            >
+              <span
+                className={cn(
+                  "pointer-events-none absolute top-0 right-[2px] bottom-0 w-[2px] transition-opacity duration-150",
+                  isResizingSidebar
+                    ? "opacity-90"
+                    : "opacity-0 group-hover/resize:opacity-75 group-focus-visible/resize:opacity-85",
+                )}
+                style={{ backgroundColor: "var(--accent)" }}
+              />
+            </div>
+          )}
         </motion.aside>
 
         {/* Main Content Area */}

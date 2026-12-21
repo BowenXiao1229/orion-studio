@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -38,6 +38,35 @@ pub fn resolve_data_dir_with_override(env_override: Option<&str>) -> Result<Path
         .join("OrionStudio"))
 }
 
+/// Opens and initializes `orion.db` inside the provided data directory with shared-concurrency
+/// SQLite WAL settings (`journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`).
+pub fn open_shared_orion_db_in_dir(base_dir: &Path) -> Result<(Connection, PathBuf)> {
+    std::fs::create_dir_all(base_dir).with_context(|| {
+        format!(
+            "Failed to create OrionStudio data dir: {}",
+            base_dir.display()
+        )
+    })?;
+
+    let db_path = base_dir.join("orion.db");
+    let conn = Connection::open(&db_path)
+        .with_context(|| format!("Failed to open SQLite database: {}", db_path.display()))?;
+
+    db::configure_connection_pragmas(&conn)
+        .context("Failed to configure SQLite WAL/busy_timeout pragmas")?;
+    db::init_db(&conn).context("Failed to initialize orion.db schema and seed data")?;
+
+    Ok((conn, db_path))
+}
+
+/// Standalone shared database opener used by BOTH Orion Studio GUI and `orion-mcp` stdio binary.
+/// Resolves `ORION_DATA_DIR` override or `%LOCALAPPDATA%\OrionStudio\orion.db` with WAL + 5s busy_timeout.
+pub fn open_shared_orion_db() -> Result<(Connection, PathBuf)> {
+    let env_dir = std::env::var("ORION_DATA_DIR").ok();
+    let base_dir = resolve_data_dir_with_override(env_dir.as_deref())?;
+    open_shared_orion_db_in_dir(&base_dir)
+}
+
 impl AppState {
     pub fn init() -> Result<Self> {
         let env_dir = std::env::var("ORION_DATA_DIR").ok();
@@ -51,11 +80,7 @@ impl AppState {
             )
         })?;
 
-        let db_path = base_dir.join("orion.db");
-        let conn = Connection::open(&db_path)
-            .with_context(|| format!("Failed to open SQLite database: {}", db_path.display()))?;
-
-        db::init_db(&conn).context("Failed to initialize orion.db schema and seed data")?;
+        let (conn, db_path) = open_shared_orion_db_in_dir(&base_dir)?;
 
         Ok(Self {
             db: Mutex::new(conn),
@@ -91,5 +116,39 @@ mod tests {
 
         let fallback = resolve_data_dir_with_override(Some("   ")).unwrap();
         assert!(fallback.ends_with("OrionStudio"));
+    }
+
+    #[test]
+    fn test_open_shared_orion_db_in_dir_wal_and_local_tables() {
+        let dir = std::env::temp_dir().join(format!("orion-shared-db-{}", uuid::Uuid::new_v4()));
+        let (conn, db_path) = open_shared_orion_db_in_dir(&dir).unwrap();
+        assert_eq!(db_path, dir.join("orion.db"));
+
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout;", [], |r| r.get(0))
+            .unwrap();
+        assert!(busy_timeout >= 5000);
+
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+
+        let ow_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('omicwork_projects', 'omicwork_sessions')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ow_tables, 2);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

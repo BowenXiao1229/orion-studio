@@ -20,6 +20,13 @@ pub mod lab_seed_sops;
 pub mod local_maintenance;
 pub mod macos_window;
 pub mod oa_pdf;
+pub mod omicwork_commands;
+pub mod omicwork_core;
+pub mod omicwork_http;
+pub mod omicwork_mcp;
+pub mod omicwork_migration;
+pub mod omicwork_models;
+pub mod omicwork_scanner;
 pub mod openalex;
 pub mod patrol_engine;
 pub mod pubmed;
@@ -62,6 +69,7 @@ pub fn run() {
             macos_window::setup_macos_menu(app)?;
             tray::setup_tray(app)?;
             auto_sync::start_background_scheduler(app.handle().clone());
+            omicwork_http::auto_start_if_enabled(app.handle().clone());
             Ok(())
         })
         .on_window_event(tray::handle_window_event)
@@ -207,6 +215,31 @@ pub fn run() {
             codex_commands::scholar_run_codex_patrol,
             codex_commands::scholar_translate_abstract,
             codex_commands::idea_ai_organize,
+            // OmicWork Desktop Workbench & Dual-Mode MCP Server (24)
+            omicwork_commands::omicwork_list_projects,
+            omicwork_commands::omicwork_create_project,
+            omicwork_commands::omicwork_update_project,
+            omicwork_commands::omicwork_delete_project,
+            omicwork_commands::omicwork_get_session,
+            omicwork_commands::omicwork_create_session,
+            omicwork_commands::omicwork_rename_session,
+            omicwork_commands::omicwork_delete_session,
+            omicwork_commands::omicwork_update_goal,
+            omicwork_commands::omicwork_submit_decision,
+            omicwork_commands::omicwork_request_decision_change,
+            omicwork_commands::omicwork_save_note,
+            omicwork_commands::omicwork_scan_workspace,
+            omicwork_commands::omicwork_clear_scanned,
+            omicwork_commands::omicwork_preview_file,
+            omicwork_commands::omicwork_preview_table,
+            omicwork_commands::omicwork_open_path,
+            omicwork_commands::omicwork_acknowledge_feedback,
+            omicwork_commands::omicwork_build_feedback_prompt,
+            omicwork_commands::omicwork_export_markdown,
+            omicwork_commands::omicwork_mcp_get_status,
+            omicwork_commands::omicwork_mcp_update_config,
+            omicwork_commands::omicwork_mcp_install_harness,
+            omicwork_commands::omicwork_get_db_revision,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Orion Studio");

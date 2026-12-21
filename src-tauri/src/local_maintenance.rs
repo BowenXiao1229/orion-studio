@@ -2895,6 +2895,16 @@ mod tests {
             params![&now],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO omicwork_projects (id, name, workspace_path, created_at, updated_at) VALUES ('ow-p1', 'TestProj', 'D:\\TestProj', ?1, ?1)",
+            params![&now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO omicwork_sessions (id, project_id, title, workspace_path, created_at, updated_at) VALUES ('ow-s1', 'ow-p1', 'TestSession', 'D:\\TestProj', ?1, ?1)",
+            params![&now],
+        )
+        .unwrap();
 
         // Populate local files across data_dir & cache_dir
         let local_files = [
@@ -2925,7 +2935,7 @@ mod tests {
         .unwrap();
 
         assert!(res.reinitialized);
-        assert_eq!(res.cleared_tables.len(), 16);
+        assert_eq!(res.cleared_tables.len(), 18);
         assert_eq!(res.deleted_files, local_files.len());
         assert!(res.freed_bytes >= (local_files.len() as u64) * 2048);
         assert!(res.warnings.is_empty(), "Unexpected warnings: {:?}", res.warnings);
@@ -2954,6 +2964,8 @@ mod tests {
             "journal_metrics_cache",
             "expenses",
             "sync_tombstones",
+            "omicwork_projects",
+            "omicwork_sessions",
         ] {
             let count: i64 = conn
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
