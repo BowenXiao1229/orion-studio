@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
@@ -64,6 +64,7 @@ import {
 } from "../lib/tauri";
 import {
   Badge,
+  type PageNavContext,
   type PageProps,
   type SettingsCategoryId,
   cn,
@@ -179,6 +180,10 @@ function normalizeAiProviderMode(raw?: string | null): AiProviderMode {
   return "codex_cli";
 }
 
+type SettingsSectionId = Exclude<SettingsCategoryId, "all">;
+
+const handledSettingsNavContexts = new WeakSet<PageNavContext>();
+
 export default function SettingsPage({ navContext }: PageProps) {
   const { theme, setTheme, contrast, setContrast } = useTheme();
   const { tr, languagePref, systemLocale, setLanguagePref, fmtDateTime } = useI18n();
@@ -187,12 +192,86 @@ export default function SettingsPage({ navContext }: PageProps) {
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(
     navContext?.settingsCategory ?? "general",
   );
+  const [focusRequestNonce, setFocusRequestNonce] = useState(0);
+  const [highlightedSection, setHighlightedSection] = useState<SettingsSectionId | null>(null);
+  const sectionRefs = useRef<Partial<Record<SettingsSectionId, HTMLDivElement | null>>>({});
+  const pendingFocusTargetRef = useRef<SettingsSectionId | null>(null);
 
   useEffect(() => {
-    if (navContext?.settingsCategory) {
-      setActiveCategory(navContext.settingsCategory);
+    if (!navContext?.settingsCategory) return;
+    const target = navContext.settingsCategory;
+    setActiveCategory(target);
+
+    if (!handledSettingsNavContexts.has(navContext)) {
+      handledSettingsNavContexts.add(navContext);
+      if (target !== "all") {
+        pendingFocusTargetRef.current = target;
+        setFocusRequestNonce((n) => n + 1);
+      }
     }
   }, [navContext]);
+
+  useEffect(() => {
+    const target = pendingFocusTargetRef.current;
+    if (!target) return;
+    if (activeCategory !== "all" && activeCategory !== target) return;
+
+    let cancelled = false;
+    let pollRafId: number | null = null;
+    let flashRafId: number | null = null;
+    let flashClearTimer: number | null = null;
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const tryFocusTarget = () => {
+      if (cancelled) return;
+      const el = sectionRefs.current[target];
+      if (el && el.isConnected) {
+        pendingFocusTargetRef.current = null;
+        el.scrollIntoView({
+          behavior: prefersReduced ? "auto" : "smooth",
+          block: "start",
+        });
+        el.focus({ preventScroll: true });
+
+        if (!prefersReduced) {
+          setHighlightedSection(null);
+          flashRafId = window.requestAnimationFrame(() => {
+            if (!cancelled) {
+              setHighlightedSection(target);
+            }
+          });
+          flashClearTimer = window.setTimeout(() => {
+            if (!cancelled) {
+              setHighlightedSection((prev) => (prev === target ? null : prev));
+            }
+          }, 1600);
+        }
+        return;
+      }
+
+      const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt;
+      if (elapsed < 600) {
+        pollRafId = window.requestAnimationFrame(tryFocusTarget);
+      } else {
+        pendingFocusTargetRef.current = null;
+      }
+    };
+
+    pollRafId = window.requestAnimationFrame(tryFocusTarget);
+
+    return () => {
+      cancelled = true;
+      if (pollRafId !== null) window.cancelAnimationFrame(pollRafId);
+      if (flashRafId !== null) window.cancelAnimationFrame(flashRafId);
+      if (flashClearTimer !== null) window.clearTimeout(flashClearTimer);
+      setHighlightedSection((prev) => (prev === target ? null : prev));
+    };
+  }, [focusRequestNonce, activeCategory]);
 
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -798,8 +877,25 @@ export default function SettingsPage({ navContext }: PageProps) {
     { value: "en", label: "English" },
   ];
 
-  const showSection = (id: Exclude<SettingsCategoryId, "all">) =>
+  const showSection = (id: SettingsSectionId) =>
     activeCategory === "all" || activeCategory === id;
+
+  const renderSectionAnchor = (id: SettingsSectionId, content: React.ReactNode) => (
+    <div
+      ref={(node) => {
+        sectionRefs.current[id] = node;
+      }}
+      id={`settings-section-${id}`}
+      data-settings-section={id}
+      tabIndex={-1}
+      className={cn(
+        "scroll-mt-6 rounded-xl focus:outline-none",
+        highlightedSection === id && "orion-highlight-flash",
+      )}
+    >
+      {content}
+    </div>
+  );
 
   // ============================================================
   // Section Renderers
@@ -2404,13 +2500,13 @@ export default function SettingsPage({ navContext }: PageProps) {
               transition={{ duration: 0.16, ease: ORION_EASE_OUT_EXPO }}
               className="space-y-4"
             >
-              {showSection("general") && renderGeneralSection()}
-              {showSection("ai") && renderAiSection()}
-              {showSection("academic") && renderAcademicSection()}
-              {showSection("zotero") && renderZoteroSection()}
-              {showSection("sync") && renderSyncSection()}
-              {showSection("mcp") && renderMcpSection()}
-              {showSection("system") && renderSystemSection()}
+              {showSection("general") && renderSectionAnchor("general", renderGeneralSection())}
+              {showSection("ai") && renderSectionAnchor("ai", renderAiSection())}
+              {showSection("academic") && renderSectionAnchor("academic", renderAcademicSection())}
+              {showSection("zotero") && renderSectionAnchor("zotero", renderZoteroSection())}
+              {showSection("sync") && renderSectionAnchor("sync", renderSyncSection())}
+              {showSection("mcp") && renderSectionAnchor("mcp", renderMcpSection())}
+              {showSection("system") && renderSectionAnchor("system", renderSystemSection())}
             </motion.div>
           </AnimatePresence>
         </div>

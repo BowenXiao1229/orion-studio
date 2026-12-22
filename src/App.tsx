@@ -23,11 +23,12 @@ import { ToastProvider } from "./components/ToastContext";
 import { Layout, type AppMode } from "./components/Layout";
 import { OmicWorkSidebar } from "./components/omicwork/OmicWorkSidebar";
 import { GlobalClickRipple, MotionConfig, PageTransition } from "./components/Motion";
+import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { QuickIdeaModal, type QuickIdeaDraft } from "./components/QuickIdeaModal";
 import { ResearchLinesDrawer } from "./components/ResearchLinesDrawer";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { evaluateNavigationGuards } from "./components/accounting/navigationGuard";
-import type { PageNavContext } from "./components/SharedUi";
+import type { PageNavContext, SettingsCategoryId } from "./components/SharedUi";
 import DashboardPage from "./pages/DashboardPage";
 import ScholarsPage from "./pages/ScholarsPage";
 import IdeasPage from "./pages/IdeasPage";
@@ -247,10 +248,23 @@ function OrionAppShell() {
     [],
   );
 
+  const handleOpenSettingsCategory = useCallback(
+    (category: SettingsCategoryId) => {
+      if (appModeRef.current !== "orionwork") {
+        persistAppMode("orionwork");
+      }
+      handleNavigate("settings", { settingsCategory: category });
+    },
+    [persistAppMode, handleNavigate],
+  );
+
   const handleOpenSettingsMcp = useCallback(() => {
-    persistAppMode("orionwork");
-    handleNavigate("settings", { settingsCategory: "mcp" });
-  }, [persistAppMode, handleNavigate]);
+    handleOpenSettingsCategory("mcp");
+  }, [handleOpenSettingsCategory]);
+
+  const handleOpenSettingsAi = useCallback(() => {
+    handleOpenSettingsCategory("ai");
+  }, [handleOpenSettingsCategory]);
 
   const refreshPendingWrites = useCallback(() => {
     if (!isTauriRuntime()) return;
@@ -583,6 +597,7 @@ function OrionAppShell() {
         setQuickIdeaOpen(true);
       }}
       onOpenResearchLines={() => setResearchLinesOpen(true)}
+      onOpenSettingsAi={handleOpenSettingsAi}
       researchLineCount={researchLineCount}
       pendingWritesCount={pendingWritesCount}
       zoteroTotalItems={zoteroTotalItems}
@@ -682,6 +697,7 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <GlobalClickRipple />
+          <GlobalContextMenu />
           <OrionAppShell />
         </ToastProvider>
       </ThemeProvider>
