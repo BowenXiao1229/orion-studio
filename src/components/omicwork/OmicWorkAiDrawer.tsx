@@ -34,7 +34,9 @@ import {
 import { aiGetStatus, isTauriRuntime } from "../../lib/tauri";
 import { AiModelSelector } from "../AiModelSelector";
 import { useI18n } from "../I18nContext";
+import { useTheme } from "../ThemeContext";
 import { useToast } from "../ToastContext";
+import { ActivePill, AnimatePresence, motion, useReducedMotion } from "../Motion";
 import { MarkdownView, cn, getErrorMessage } from "../SharedUi";
 import type { SaveNotePayload } from "./NotesTab";
 
@@ -85,6 +87,7 @@ const WIDTH_STORAGE_KEY = "orion.omicwork.aiDrawerWidth.v1";
 const MIN_WIDTH = 340;
 const MAX_WIDTH = 680;
 const DEFAULT_WIDTH = 420;
+const DRAWER_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 const TASK_TABS: Array<{
   id: OmicWorkAiTaskKind;
@@ -167,7 +170,9 @@ export function OmicWorkAiDrawer({
   onJumpToResults,
 }: OmicWorkAiDrawerProps) {
   const { tr, isEn } = useI18n();
+  const { resolvedTheme } = useTheme();
   const toast = useToast();
+  const reducedMotion = useReducedMotion();
 
   const [widthPx, setWidthPx] = useState<number>(() => loadSavedWidth());
   const [resizing, setResizing] = useState(false);
@@ -214,7 +219,7 @@ export function OmicWorkAiDrawer({
   const [savedNoteIds, setSavedNoteIds] = useState<Set<string>>(new Set());
   const [applyingDraftId, setApplyingDraftId] = useState<string | null>(null);
 
-  const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
 
   const bucketKey = `${session.id}:${activeTask}`;
   const currentEntries = useMemo(
@@ -399,11 +404,23 @@ export function OmicWorkAiDrawer({
     }
   }, [session.id, updateEntry]);
 
-  // Auto-scroll when streaming content updates
+  // Auto-scroll message feed without triggering horizontal ancestor scroll during drawer animation
   useEffect(() => {
     if (!open) return;
-    scrollBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [open, currentEntries.length, currentEntries[currentEntries.length - 1]?.text]);
+    const container = feedScrollRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [open, reducedMotion, currentEntries.length, currentEntries[currentEntries.length - 1]?.text]);
+
+  // Ensure resize drag state resets cleanly if drawer closes mid-drag
+  useEffect(() => {
+    if (!open && resizing) {
+      setResizing(false);
+    }
+  }, [open, resizing]);
 
   // Resizer pointer drag handling
   useEffect(() => {
@@ -425,11 +442,13 @@ export function OmicWorkAiDrawer({
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       document.body.style.userSelect = "";
       document.body.style.cursor = "";
     };
@@ -698,30 +717,100 @@ export function OmicWorkAiDrawer({
         ? tr("生成解读", "Draft")
         : tr("发送", "Send");
 
+  const drawerShadow =
+    resolvedTheme === "dark"
+      ? "-8px 0 24px -12px rgba(0, 0, 0, 0.48)"
+      : "-8px 0 24px -14px rgba(15, 23, 42, 0.10)";
+
   return (
-    <aside
-      aria-label={tr("OmicWork 内置 AI 面板", "OmicWork AI Assistant")}
-      style={{
-        width: `${widthPx}px`,
-        backgroundColor: "var(--bg-surface)",
-        borderColor: "var(--border-subtle)",
-      }}
-      className={cn(
-        "relative flex h-full shrink-0 flex-col border-l",
-        !open && "hidden",
-      )}
-    >
-      {/* Left-edge drag resizer */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={tr("调整 AI 面板宽度", "Resize AI panel")}
-        onPointerDown={() => setResizing(true)}
-        className={cn(
-          "absolute top-0 bottom-0 -left-1 z-20 w-2 cursor-col-resize transition-colors",
-          resizing ? "bg-[var(--accent)]/40" : "hover:bg-[var(--border-strong)]/60",
-        )}
-      />
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          key="omicwork-ai-drawer-shell"
+          initial={
+            reducedMotion
+              ? { opacity: 0, width: widthPx }
+              : { width: 0, overflow: "clip" }
+          }
+          animate={
+            reducedMotion
+              ? { opacity: 1, width: widthPx, pointerEvents: "auto" }
+              : resizing
+                ? { width: widthPx, overflow: "visible", pointerEvents: "auto" }
+                : {
+                    width: widthPx,
+                    pointerEvents: "auto",
+                    transitionEnd: { overflow: "visible" },
+                  }
+          }
+          exit={
+            reducedMotion
+              ? {
+                  opacity: 0,
+                  width: widthPx,
+                  pointerEvents: "none",
+                  transition: { duration: 0.08, ease: "linear" },
+                }
+              : {
+                  width: 0,
+                  overflow: "clip",
+                  pointerEvents: "none",
+                  transition: { duration: 0.22, ease: DRAWER_EASE },
+                }
+          }
+          transition={
+            resizing
+              ? { duration: 0 }
+              : reducedMotion
+                ? { duration: 0.08, ease: "linear" }
+                : { duration: 0.26, ease: DRAWER_EASE }
+          }
+          className="relative h-full shrink-0"
+        >
+          <motion.aside
+            aria-label={tr("OmicWork 内置 AI 面板", "OmicWork AI Assistant")}
+            initial={reducedMotion ? false : { x: 24, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={
+              reducedMotion
+                ? undefined
+                : {
+                    x: 20,
+                    opacity: 0,
+                    transition: { duration: 0.19, ease: DRAWER_EASE },
+                  }
+            }
+            transition={
+              resizing
+                ? { duration: 0 }
+                : reducedMotion
+                  ? { duration: 0.01 }
+                  : { duration: 0.26, ease: DRAWER_EASE }
+            }
+            style={{
+              width: `${widthPx}px`,
+              minWidth: `${widthPx}px`,
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              boxShadow: drawerShadow,
+              willChange: reducedMotion ? undefined : "transform, opacity",
+            }}
+            className="relative flex h-full flex-col border-l"
+          >
+            {/* Left-edge drag resizer */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tr("调整 AI 面板宽度", "Resize AI panel")}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setResizing(true);
+              }}
+              className={cn(
+                "absolute top-0 bottom-0 -left-1 z-20 w-2 cursor-col-resize transition-colors",
+                resizing ? "bg-[var(--accent)]/40" : "hover:bg-[var(--border-strong)]/60",
+              )}
+            />
 
       {/* Panel Header */}
       <div
@@ -793,11 +882,10 @@ export function OmicWorkAiDrawer({
                 aria-selected={selected}
                 onClick={() => setActiveTask(t.id)}
                 className={cn(
-                  "relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 pb-2 text-[12px] whitespace-nowrap transition-colors",
+                  "relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 pb-2 text-[12px] whitespace-nowrap transition-colors",
                   selected ? "font-semibold" : "font-medium",
                 )}
                 style={{
-                  borderColor: selected ? "var(--accent)" : "transparent",
                   color: selected ? "var(--text-primary)" : "var(--text-secondary)",
                 }}
               >
@@ -808,6 +896,20 @@ export function OmicWorkAiDrawer({
                     style={{ color: "var(--accent)" }}
                   />
                 )}
+                {selected &&
+                  (reducedMotion ? (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] rounded-full"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  ) : (
+                    <ActivePill
+                      layoutId="omicwork-ai-drawer-tab-underline"
+                      className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] rounded-full"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  ))}
               </button>
             );
           })}
@@ -869,7 +971,10 @@ export function OmicWorkAiDrawer({
       )}
 
       {/* Output Feed */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
+      <div
+        ref={feedScrollRef}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
+      >
         {currentEntries.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center px-4 text-center">
             <div
@@ -1152,7 +1257,6 @@ export function OmicWorkAiDrawer({
             );
           })
         )}
-        <div ref={scrollBottomRef} />
       </div>
 
       {/* Bottom Composer */}
@@ -1238,7 +1342,10 @@ export function OmicWorkAiDrawer({
           )}
         </div>
       </div>
-    </aside>
+          </motion.aside>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
