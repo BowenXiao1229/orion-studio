@@ -8,13 +8,17 @@ import {
   ChevronsUpDown,
   Copy,
   ExternalLink,
+  File,
+  FileCode2,
   FileSpreadsheet,
   FileText,
   FolderOpen,
   Image as ImageIcon,
   Maximize2,
   Paperclip,
+  Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import {
   OMICWORK_MAX_INLINE_IMAGE_BYTES,
@@ -27,9 +31,19 @@ import {
 import { formatOmicBytes, omicworkPreviewFile } from "../../lib/omicworkApi";
 import { useI18n } from "../I18nContext";
 import { useTheme } from "../ThemeContext";
+import { ActivePill, AnimatePresence, motion, useReducedMotion } from "../Motion";
 import { Badge, EmptyState, MarkdownView, cn } from "../SharedUi";
 import { ScanControlsBar } from "./ScanControlsBar";
 import type { PreviewTarget } from "./FilePreviewModal";
+import {
+  buildResultFileTypeOptions,
+  classifyResultFileType,
+  extractResultFileExtension,
+  filterResultFiles,
+  resolveActiveResultFileFilter,
+  type ResultFileTypeFilter,
+  type ResultFileTypeGroup,
+} from "./resultFileTypes";
 
 export type OmicWorkAiTaskKind = "summarize_step" | "organize_milestone" | "ask";
 
@@ -75,6 +89,45 @@ export interface ResultsTabProps {
 
 const FILES_SECTION_ID = "__files__";
 const FILES_DOM_ID = "omicwork-results-files";
+const GALLERY_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const MAX_THUMB_CACHE_ENTRIES = 80;
+const THUMB_DATA_URI_CACHE = new Map<string, string>();
+
+function getCachedThumb(cacheKey: string): string | null {
+  const hit = THUMB_DATA_URI_CACHE.get(cacheKey);
+  if (!hit) return null;
+  THUMB_DATA_URI_CACHE.delete(cacheKey);
+  THUMB_DATA_URI_CACHE.set(cacheKey, hit);
+  return hit;
+}
+
+function setCachedThumb(cacheKey: string, dataUri: string): void {
+  if (THUMB_DATA_URI_CACHE.has(cacheKey)) {
+    THUMB_DATA_URI_CACHE.delete(cacheKey);
+  } else if (THUMB_DATA_URI_CACHE.size >= MAX_THUMB_CACHE_ENTRIES) {
+    const oldestKey = THUMB_DATA_URI_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      THUMB_DATA_URI_CACHE.delete(oldestKey);
+    }
+  }
+  THUMB_DATA_URI_CACHE.set(cacheKey, dataUri);
+}
+
+function getFileTypeIcon(group: ResultFileTypeGroup) {
+  switch (group) {
+    case "image":
+      return ImageIcon;
+    case "table":
+      return FileSpreadsheet;
+    case "code":
+      return FileCode2;
+    case "pdf":
+    case "document":
+      return FileText;
+    default:
+      return File;
+  }
+}
 
 const OMIC_PALETTE = {
   dark: {
@@ -323,24 +376,36 @@ function buildUpdateSingleResultPrompt(
   return `请仅重做并更新过期结果 ${result.id}（${result.title}，conversationId: "${sessionId}"）${why}。不要重复运行其他仍有效的结果，完成后请用 omicwork_publish_milestone（milestoneId: "${result.id}"）更新。`;
 }
 
-// Shared lazy image thumbnail hook
+// Shared lazy image thumbnail hook with bounded in-memory cache for instant filter switching
 function useLazyThumb(
   sessionId: string,
   path: string,
   enabled: boolean,
   sizeBytes: number,
+  cacheVersion = "",
 ): string | null {
-  const [dataUri, setDataUri] = useState<string | null>(null);
+  const cacheKey = `${sessionId}::${path}::${sizeBytes}::${cacheVersion}`;
+  const [dataUri, setDataUri] = useState<string | null>(() =>
+    enabled && sizeBytes <= OMICWORK_MAX_INLINE_IMAGE_BYTES
+      ? getCachedThumb(cacheKey)
+      : null,
+  );
 
   useEffect(() => {
     if (!enabled || sizeBytes > OMICWORK_MAX_INLINE_IMAGE_BYTES) {
       setDataUri(null);
       return;
     }
+    const cached = getCachedThumb(cacheKey);
+    if (cached) {
+      setDataUri(cached);
+      return;
+    }
     let cancelled = false;
     void omicworkPreviewFile({ sessionId, path })
       .then((res) => {
         if (!cancelled && res.dataUri && res.dataUri.startsWith("data:image/")) {
+          setCachedThumb(cacheKey, res.dataUri);
           setDataUri(res.dataUri);
         }
       })
@@ -350,7 +415,7 @@ function useLazyThumb(
     return () => {
       cancelled = true;
     };
-  }, [sessionId, path, enabled, sizeBytes]);
+  }, [sessionId, path, enabled, sizeBytes, cacheKey]);
 
   return dataUri;
 }
@@ -519,6 +584,7 @@ function FigureGalleryTile({
     asset.path,
     autoLoadThumb && isImage && asset.exists,
     asset.sizeBytes,
+    asset.updatedAt,
   );
 
   const openModal = () =>
@@ -531,7 +597,14 @@ function FigureGalleryTile({
       sizeBytes: asset.sizeBytes,
     });
 
-  const extLabel = asset.extension ? asset.extension.replace(/^\./, "").toUpperCase() : "OUT";
+  const fileTypeGroup = classifyResultFileType(asset);
+  const TypeIcon = getFileTypeIcon(fileTypeGroup);
+  const normalizedExt = extractResultFileExtension(asset);
+  const extLabel = normalizedExt
+    ? normalizedExt.replace(/^\./, "").toUpperCase()
+    : asset.extension
+      ? asset.extension.replace(/^\./, "").toUpperCase()
+      : "OUT";
 
   return (
     <div
@@ -559,18 +632,15 @@ function FigureGalleryTile({
           />
         ) : (
           <div className="flex flex-col items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
-            {asset.previewKind === "image" ? (
-              <ImageIcon className="h-5 w-5" />
-            ) : asset.previewKind === "table" ? (
-              <FileSpreadsheet className="h-5 w-5" />
-            ) : (
-              <FileText className="h-5 w-5" />
-            )}
+            <TypeIcon className="h-5 w-5" />
             <span
               className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
               style={{
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-muted)",
+                borderColor:
+                  fileTypeGroup === "pdf" ? pal.rose.border : "var(--border-subtle)",
+                backgroundColor:
+                  fileTypeGroup === "pdf" ? pal.rose.bgSubtle : "transparent",
+                color: fileTypeGroup === "pdf" ? pal.rose.fg : "var(--text-muted)",
               }}
             >
               {extLabel}
@@ -608,10 +678,10 @@ function FigureGalleryTile({
           <span className="font-mono text-[10.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
             {formatOmicBytes(asset.sizeBytes)}
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             {asset.external && (
               <span
-                className="rounded border px-1 py-px text-[10px]"
+                className="mr-0.5 rounded border px-1 py-px text-[10px]"
                 style={{
                   borderColor: "var(--border-subtle)",
                   color: "var(--text-muted)",
@@ -623,10 +693,18 @@ function FigureGalleryTile({
             <button
               type="button"
               className="orion-btn-ghost h-6 w-6 p-0"
-              title={tr("定位文件", "Reveal")}
+              title={tr("定位文件", "Reveal in folder")}
               onClick={() => void onOpenPath(asset.path, true)}
             >
               <FolderOpen className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              className="orion-btn-ghost h-6 w-6 p-0"
+              title={tr("系统打开", "Open with system app")}
+              onClick={() => void onOpenPath(asset.path, false)}
+            >
+              <ExternalLink className="h-3 w-3" />
             </button>
           </div>
         </div>
@@ -1134,6 +1212,7 @@ export function ResultsTab({
   const { tr, isEn } = useI18n();
   const { resolvedTheme } = useTheme();
   const pal = OMIC_PALETTE[resolvedTheme];
+  const reducedMotion = useReducedMotion();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastJumpNonceRef = useRef<number | null>(null);
   const lastFocusIdRef = useRef<string | null>(null);
@@ -1144,6 +1223,8 @@ export function ResultsTab({
 
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
   const [flashMilestoneId, setFlashMilestoneId] = useState<string | null>(null);
+  const [fileTypeFilter, setFileTypeFilter] = useState<ResultFileTypeFilter>("all");
+  const [fileSearchQuery, setFileSearchQuery] = useState("");
 
   const staleResults = useMemo(
     () => results.filter((r) => r.status === "stale"),
@@ -1155,10 +1236,34 @@ export function ResultsTab({
     [assets],
   );
 
-  // Reset collapse state when switching sessions
+  const fileTypeOptions = useMemo(
+    () => buildResultFileTypeOptions(figureAssets),
+    [figureAssets],
+  );
+
+  const effectiveFileTypeFilter = useMemo(
+    () => resolveActiveResultFileFilter(fileTypeFilter, figureAssets),
+    [fileTypeFilter, figureAssets],
+  );
+
+  const filteredFigureAssets = useMemo(
+    () => filterResultFiles(figureAssets, effectiveFileTypeFilter, fileSearchQuery),
+    [figureAssets, effectiveFileTypeFilter, fileSearchQuery],
+  );
+
+  // Sync filter state back to "all" whenever the selected category empties (e.g. after rescan/clear)
+  useEffect(() => {
+    if (effectiveFileTypeFilter !== fileTypeFilter) {
+      setFileTypeFilter(effectiveFileTypeFilter);
+    }
+  }, [effectiveFileTypeFilter, fileTypeFilter]);
+
+  // Reset collapse & file filter state when switching sessions
   useEffect(() => {
     setCollapsedMap({});
     setFlashMilestoneId(null);
+    setFileTypeFilter("all");
+    setFileSearchQuery("");
     lastActiveRef.current = null;
     lastFocusIdRef.current = null;
   }, [sessionId]);
@@ -1314,7 +1419,14 @@ export function ResultsTab({
       window.removeEventListener("resize", onScroll);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [results, figureAssets.length, collapsedMap, reportActiveSection]);
+  }, [
+    results,
+    figureAssets.length,
+    effectiveFileTypeFilter,
+    filteredFigureAssets.length,
+    collapsedMap,
+    reportActiveSection,
+  ]);
 
   return (
     <div ref={rootRef} className="space-y-4">
@@ -1463,24 +1575,140 @@ export function ResultsTab({
       <section
         id={FILES_DOM_ID}
         data-section-id={FILES_SECTION_ID}
-        className="scroll-mt-4 space-y-2.5 border-t pt-4"
+        className="scroll-mt-4 space-y-3 border-t pt-4"
         style={{ borderColor: "var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-2">
-          <h3 className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-            {tr("图表与结果文件", "Figures & Output Files")}
-          </h3>
-          <span
-            className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-muted)",
-            }}
-          >
-            {figureAssets.length}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              {tr("图表与结果文件", "Figures & Output Files")}
+            </h3>
+            <span
+              className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {filteredFigureAssets.length === figureAssets.length
+                ? figureAssets.length
+                : `${filteredFigureAssets.length} / ${figureAssets.length}`}
+            </span>
+          </div>
+
+          {figureAssets.length > 0 && (
+            <div className="relative w-full sm:w-56">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2"
+                style={{ color: "var(--text-muted)" }}
+              />
+              <input
+                type="text"
+                value={fileSearchQuery}
+                onChange={(e) => setFileSearchQuery(e.target.value)}
+                aria-label={tr("搜索图表与结果文件", "Search figures and result files")}
+                placeholder={tr("筛选文件名或格式...", "Filter files or extension...")}
+                className={cn(
+                  "orion-input h-7 w-full pl-8 text-[11.5px]",
+                  fileSearchQuery ? "pr-7" : "pr-2.5",
+                )}
+              />
+              {fileSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setFileSearchQuery("")}
+                  aria-label={tr("清空文件搜索", "Clear file filter")}
+                  className="orion-btn-ghost absolute top-1/2 right-1 h-5 w-5 -translate-y-1/2 p-0"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* File Type Filter Pills */}
+        {figureAssets.length > 0 && (
+          <div
+            role="tablist"
+            aria-label={tr("按文件类型筛选结果文件", "Filter result files by type")}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {fileTypeOptions.map((opt) => {
+              const active = effectiveFileTypeFilter === opt.id;
+              const PillIcon = opt.id === "all" ? null : getFileTypeIcon(opt.id);
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-active={active ? "true" : "false"}
+                  data-ripple="true"
+                  onClick={() => setFileTypeFilter(opt.id)}
+                  className={cn(
+                    "relative inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] leading-none transition-colors",
+                    active
+                      ? "font-semibold"
+                      : "font-medium hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                  )}
+                  style={{
+                    backgroundColor: active ? "transparent" : "var(--bg-surface)",
+                    borderColor: active ? "transparent" : "var(--border-subtle)",
+                    color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                  }}
+                >
+                  {active &&
+                    (reducedMotion ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-lg border"
+                        style={{
+                          backgroundColor: pal.milestone.bg,
+                          borderColor: pal.milestone.border,
+                        }}
+                      />
+                    ) : (
+                      <ActivePill
+                        layoutId={`omicwork-results-file-type-pill-${sessionId}`}
+                        className="pointer-events-none absolute inset-0 rounded-lg border"
+                        style={{
+                          backgroundColor: pal.milestone.bg,
+                          borderColor: pal.milestone.border,
+                        }}
+                      />
+                    ))}
+                  {PillIcon && (
+                    <PillIcon
+                      className="relative z-10 h-3 w-3 shrink-0"
+                      style={{ color: active ? pal.milestone.fg : "var(--text-muted)" }}
+                    />
+                  )}
+                  <span className="relative z-10 whitespace-nowrap">
+                    {isEn ? opt.labelEn : opt.labelZh}
+                  </span>
+                  <span
+                    className="relative z-10 rounded px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: pal.milestone.bgSubtle,
+                            color: pal.milestone.fg,
+                          }
+                        : {
+                            backgroundColor: "var(--bg-elevated)",
+                            color: "var(--text-muted)",
+                          }
+                    }
+                  >
+                    {opt.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {figureAssets.length === 0 ? (
           <div className="orion-card">
@@ -1495,19 +1723,68 @@ export function ResultsTab({
             />
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {figureAssets.map((asset, idx) => (
-              <FigureGalleryTile
-                key={asset.id}
-                sessionId={sessionId}
-                asset={asset}
-                pal={pal}
-                autoLoadThumb={idx < 12}
-                onPreviewFile={onPreviewFile}
-                onOpenPath={onOpenPath}
-              />
-            ))}
-          </div>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={effectiveFileTypeFilter}
+              initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={{
+                duration: reducedMotion ? 0.08 : 0.18,
+                ease: GALLERY_EASE,
+              }}
+            >
+              {filteredFigureAssets.length === 0 ? (
+                <div className="orion-card">
+                  <EmptyState
+                    compact
+                    icon={<Search className="h-5 w-5" />}
+                    title={tr("当前筛选条件下暂无匹配文件", "No matching files for current filter")}
+                    description={tr(
+                      "可以清空搜索词或切换到「全部」查看该会话的全部结果文件。",
+                      "Clear the search text or switch back to All to view every output file.",
+                    )}
+                    action={
+                      <button
+                        type="button"
+                        className="orion-btn-secondary h-7 px-2.5 text-[11.5px]"
+                        onClick={() => {
+                          setFileTypeFilter("all");
+                          setFileSearchQuery("");
+                        }}
+                      >
+                        {tr("重置筛选", "Reset filters")}
+                      </button>
+                    }
+                  />
+                </div>
+              ) : (
+                (() => {
+                  let imageThumbCount = 0;
+                  return (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                      {filteredFigureAssets.map((asset) => {
+                        const isInlineImage = asset.previewKind === "image" && asset.exists;
+                        const autoLoadThumb = isInlineImage && imageThumbCount < 12;
+                        if (isInlineImage) imageThumbCount += 1;
+                        return (
+                          <FigureGalleryTile
+                            key={asset.id}
+                            sessionId={sessionId}
+                            asset={asset}
+                            pal={pal}
+                            autoLoadThumb={autoLoadThumb}
+                            onPreviewFile={onPreviewFile}
+                            onOpenPath={onOpenPath}
+                          />
+                        );
+                      })}
+                    </div>
+                  );
+                })()
+              )}
+            </motion.div>
+          </AnimatePresence>
         )}
       </section>
     </div>
