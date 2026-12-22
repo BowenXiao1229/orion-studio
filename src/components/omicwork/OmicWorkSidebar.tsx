@@ -97,7 +97,8 @@ type StatusFilter = "all" | "pending" | "stale";
 interface SessionMenuState {
   project: OmicWorkProject;
   session: OmicWorkSessionSummary;
-  top: number;
+  top?: number;
+  bottom?: number;
   left: number;
   origin: "top" | "bottom";
 }
@@ -315,9 +316,10 @@ export function OmicWorkSidebar({
   useEffect(() => {
     if (!sessionMenu) return;
     const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (sessionMenuRef.current?.contains(target)) return;
-      if (target?.closest('[data-session-menu-trigger="true"]')) return;
+      const targetNode = e.target instanceof Node ? e.target : null;
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (targetNode && sessionMenuRef.current?.contains(targetNode)) return;
+      if (targetEl?.closest('[data-session-menu-trigger="true"]')) return;
       setSessionMenu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -560,13 +562,10 @@ export function OmicWorkSidebar({
 
     const rect = e.currentTarget.getBoundingClientRect();
     const menuWidth = 204;
-    const menuEstimatedHeight = 180;
+    const menuEstimatedHeight = 160;
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
     const preferBottom = rect.bottom + 4 + menuEstimatedHeight <= viewportH - 10;
-    const top = preferBottom
-      ? rect.bottom + 4
-      : Math.max(8, rect.top - menuEstimatedHeight - 4);
     let left = rect.right - menuWidth;
     if (left < 8) {
       left = Math.min(rect.left, viewportW - menuWidth - 8);
@@ -576,7 +575,9 @@ export function OmicWorkSidebar({
     setSessionMenu({
       project: proj,
       session: sess,
-      top,
+      ...(preferBottom
+        ? { top: Math.max(8, rect.bottom + 4) }
+        : { bottom: Math.max(8, viewportH - rect.top + 4) }),
       left,
       origin: preferBottom ? "top" : "bottom",
     });
@@ -1562,7 +1563,7 @@ export function OmicWorkSidebar({
                       duration: reducedMotion ? 0.08 : 0.2,
                       ease: EASE_OUT_EXPO,
                     }}
-                    className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                    className="flex min-h-0 flex-initial flex-col overflow-hidden"
                   >
                     <div className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-2 pt-0.5 pb-2">
                       {resultsOutline.milestones.length === 0 ? (
@@ -1794,6 +1795,7 @@ export function OmicWorkSidebar({
           <AnimatePresence>
             {sessionMenu && (
               <motion.div
+                key={sessionMenu.session.id}
                 ref={sessionMenuRef}
                 role="menu"
                 aria-label={tr("会话操作菜单", "Session actions menu")}
@@ -1823,8 +1825,11 @@ export function OmicWorkSidebar({
                 }
                 className="orion-glass-popover fixed z-[80] w-[204px] rounded-xl p-1"
                 style={{
-                  top: sessionMenu.top,
+                  ...(sessionMenu.top !== undefined ? { top: sessionMenu.top } : {}),
+                  ...(sessionMenu.bottom !== undefined ? { bottom: sessionMenu.bottom } : {}),
                   left: sessionMenu.left,
+                  maxHeight: "calc(100vh - 16px)",
+                  overflowY: "auto",
                   transformOrigin:
                     sessionMenu.origin === "top" ? "top right" : "bottom right",
                 }}
