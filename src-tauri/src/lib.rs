@@ -216,7 +216,7 @@ pub fn run() {
             codex_commands::scholar_run_codex_patrol,
             codex_commands::scholar_translate_abstract,
             codex_commands::idea_ai_organize,
-            // OmicWork Desktop Workbench & Dual-Mode MCP Server (28)
+            // OmicWork Desktop Workbench & Dual-Mode MCP Server (30)
             omicwork_commands::omicwork_list_projects,
             omicwork_commands::omicwork_create_project,
             omicwork_commands::omicwork_update_project,
@@ -224,6 +224,8 @@ pub fn run() {
             omicwork_commands::omicwork_get_session,
             omicwork_commands::omicwork_create_session,
             omicwork_commands::omicwork_rename_session,
+            omicwork_commands::omicwork_pin_session,
+            omicwork_commands::omicwork_preview_session_delete_files,
             omicwork_commands::omicwork_delete_session,
             omicwork_commands::omicwork_update_goal,
             omicwork_commands::omicwork_submit_decision,

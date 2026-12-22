@@ -14,7 +14,9 @@ import type {
   OmicWorkApplyMilestoneResult,
   OmicWorkClearScannedResult,
   OmicWorkDecisionMutationResult,
+  OmicWorkDeleteFilesPreview,
   OmicWorkDeletePendingFeedbackResult,
+  OmicWorkDeleteSessionResult,
   OmicWorkExportMarkdownResult,
   OmicWorkProject,
   OmicWorkSaveNoteResult,
@@ -127,8 +129,33 @@ export function omicworkRenameSession(params: {
   });
 }
 
-export function omicworkDeleteSession(sessionId: string): Promise<void> {
-  return invokeOmicWork<void>("omicwork_delete_session", { sessionId });
+export function omicworkPinSession(params: {
+  sessionId: string;
+  pinned: boolean;
+}): Promise<OmicWorkSessionDetail> {
+  return invokeOmicWork<OmicWorkSessionDetail>("omicwork_pin_session", {
+    sessionId: params.sessionId,
+    pinned: params.pinned,
+  });
+}
+
+export function omicworkPreviewSessionDeleteFiles(
+  sessionId: string,
+): Promise<OmicWorkDeleteFilesPreview> {
+  return invokeOmicWork<OmicWorkDeleteFilesPreview>(
+    "omicwork_preview_session_delete_files",
+    { sessionId },
+  );
+}
+
+export function omicworkDeleteSession(
+  sessionId: string,
+  deleteFiles = false,
+): Promise<OmicWorkDeleteSessionResult> {
+  return invokeOmicWork<OmicWorkDeleteSessionResult>("omicwork_delete_session", {
+    sessionId,
+    deleteFiles,
+  });
 }
 
 // ============================================================

@@ -1056,6 +1056,8 @@ mod tests {
             needs_changes_decision_ids: vec![],
             stale_result_ids: vec![],
             stale_asset_ids: vec![],
+            pinned: false,
+            pinned_at: None,
             created_at: "2026-12-21T00:00:00.000Z".into(),
             updated_at: "2026-12-21T00:00:00.000Z".into(),
             last_mcp_activity_at: None,

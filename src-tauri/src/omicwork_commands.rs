@@ -15,8 +15,9 @@ use crate::omicwork_http::{
 use crate::omicwork_migration;
 use crate::omicwork_models::{
     ClearScannedOutcome, DecisionNode, FilePreviewResult, HarnessConfigStatus, NoteItem,
-    OmicWorkProject, OmicWorkSessionDetail, SaveNoteInput, ScanWorkspaceOutcome,
-    SubmitDecisionInput, TablePreviewResult,
+    OmicWorkDeleteFilesPreview, OmicWorkDeleteSessionResult, OmicWorkProject,
+    OmicWorkSessionDetail, SaveNoteInput, ScanWorkspaceOutcome, SubmitDecisionInput,
+    TablePreviewResult,
 };
 use crate::omicwork_scanner;
 use crate::state::AppState;
@@ -211,20 +212,41 @@ pub fn compute_omicwork_db_revision(conn: &Connection) -> Result<i64> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap_or((0, String::new()));
-    let (sess_count, sess_max_upd, sess_max_mcp, sess_payload_bytes): (i64, String, String, i64) =
-        conn.query_row(
+    let (
+        sess_count,
+        sess_max_upd,
+        sess_max_mcp,
+        sess_payload_bytes,
+        sess_pinned_count,
+        sess_pinned_max,
+        sess_title_bytes,
+    ): (i64, String, String, i64, i64, String, i64) = conn
+        .query_row(
             "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(MAX(last_mcp_activity_at), ''),
-                    COALESCE(SUM(LENGTH(decisions_json) + LENGTH(results_json) + LENGTH(assets_json) + LENGTH(notes_json) + LENGTH(pending_feedback_json)), 0)
+                    COALESCE(SUM(LENGTH(decisions_json) + LENGTH(results_json) + LENGTH(assets_json) + LENGTH(notes_json) + LENGTH(pending_feedback_json)), 0),
+                    COALESCE(SUM(pinned), 0),
+                    COALESCE(MAX(pinned_at), ''),
+                    COALESCE(SUM(LENGTH(title)), 0)
              FROM omicwork_sessions",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
         )
-        .unwrap_or((0, String::new(), String::new(), 0));
+        .unwrap_or((0, String::new(), String::new(), 0, 0, String::new(), 0));
 
     // Deterministic 64-bit FNV-1a hash masked to 52-bit non-negative integer
     // so JavaScript `number` preserves exact precision without rounding.
     let fingerprint = format!(
-        "{data_version}|{total_changes}|{proj_count}|{proj_max_upd}|{sess_count}|{sess_max_upd}|{sess_max_mcp}|{sess_payload_bytes}"
+        "{data_version}|{total_changes}|{proj_count}|{proj_max_upd}|{sess_count}|{sess_max_upd}|{sess_max_mcp}|{sess_payload_bytes}|{sess_pinned_count}|{sess_pinned_max}|{sess_title_bytes}"
     );
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in fingerprint.as_bytes() {
@@ -317,23 +339,88 @@ pub fn omicwork_create_session(
 
 #[tauri::command]
 pub fn omicwork_rename_session(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     title: String,
 ) -> Result<OmicWorkSessionDetail, String> {
+    let detail = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        omicwork_core::rename_session(&conn, &session_id, &title).map_err(|e| e.to_string())?
+    };
+    let _ = app.emit(
+        omicwork_http::OMICWORK_UPDATED_EVENT,
+        &omicwork_http::OmicWorkUpdatedEvent {
+            project_id: Some(detail.project_id.clone()),
+            session_id: Some(detail.id.clone()),
+            reason: "rename_session".to_string(),
+            source: "ui".to_string(),
+        },
+    );
+    omicwork_http::notify_sse_resources_changed();
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn omicwork_pin_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    pinned: bool,
+) -> Result<OmicWorkSessionDetail, String> {
+    let detail = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        omicwork_core::set_session_pinned(&conn, &session_id, pinned).map_err(|e| e.to_string())?
+    };
+    let _ = app.emit(
+        omicwork_http::OMICWORK_UPDATED_EVENT,
+        &omicwork_http::OmicWorkUpdatedEvent {
+            project_id: Some(detail.project_id.clone()),
+            session_id: Some(detail.id.clone()),
+            reason: "pin_session".to_string(),
+            source: "ui".to_string(),
+        },
+    );
+    omicwork_http::notify_sse_resources_changed();
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn omicwork_preview_session_delete_files(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<OmicWorkDeleteFilesPreview, String> {
     let conn = state.lock_db().map_err(|e| e.to_string())?;
-    omicwork_core::rename_session(&conn, &session_id, &title).map_err(|e| e.to_string())
+    omicwork_core::preview_session_delete_files(&conn, &session_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn omicwork_delete_session(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
-) -> Result<(), String> {
-    let conn = state.lock_db().map_err(|e| e.to_string())?;
-    omicwork_core::delete_session(&conn, &session_id).map_err(|e| e.to_string())?;
+    delete_files: Option<bool>,
+) -> Result<OmicWorkDeleteSessionResult, String> {
+    let outcome = {
+        let conn = state.lock_db().map_err(|e| e.to_string())?;
+        omicwork_core::delete_session_with_options(
+            &conn,
+            &session_id,
+            delete_files.unwrap_or(false),
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let _ = app.emit(
+        omicwork_http::OMICWORK_UPDATED_EVENT,
+        &omicwork_http::OmicWorkUpdatedEvent {
+            project_id: None,
+            session_id: Some(outcome.session_id.clone()),
+            reason: "delete_session".to_string(),
+            source: "ui".to_string(),
+        },
+    );
     omicwork_http::notify_sse_resources_changed();
-    Ok(())
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -725,9 +812,17 @@ mod tests {
         let rev2 = compute_omicwork_db_revision(&conn).unwrap();
         assert_ne!(rev1, rev2);
 
-        let _sess = omicwork_core::create_local_session(&conn, &proj.id, Some("QC Run"), None).unwrap();
+        let sess = omicwork_core::create_local_session(&conn, &proj.id, Some("QC Run"), None).unwrap();
         let rev3 = compute_omicwork_db_revision(&conn).unwrap();
         assert_ne!(rev2, rev3);
+
+        omicwork_core::set_session_pinned(&conn, &sess.id, true).unwrap();
+        let rev4 = compute_omicwork_db_revision(&conn).unwrap();
+        assert_ne!(rev3, rev4);
+
+        omicwork_core::set_session_pinned(&conn, &sess.id, false).unwrap();
+        let rev5 = compute_omicwork_db_revision(&conn).unwrap();
+        assert_ne!(rev4, rev5);
     }
 
     #[test]

@@ -70,6 +70,10 @@ pub struct OmicWorkSessionSummary {
     pub goal_title: String,
     pub task_dir: Option<String>,
     pub source_harness: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     pub updated_at: String,
     pub created_at: String,
     pub pending_decisions: usize,
@@ -352,9 +356,59 @@ pub struct OmicWorkSessionDetail {
     pub needs_changes_decision_ids: Vec<String>,
     pub stale_result_ids: Vec<String>,
     pub stale_asset_ids: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub last_mcp_activity_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OmicWorkDeleteFileCandidate {
+    pub asset_id: String,
+    pub path: String,
+    pub abs_path: String,
+    pub size_bytes: u64,
+    pub category: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OmicWorkDeleteSkippedFile {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OmicWorkDeleteFilesPreview {
+    pub session_id: String,
+    pub session_title: String,
+    pub workspace: Option<String>,
+    pub deletable_files: Vec<OmicWorkDeleteFileCandidate>,
+    pub total_deletable_count: usize,
+    pub total_deletable_bytes: u64,
+    pub skipped_shared_count: usize,
+    pub skipped_external_count: usize,
+    pub skipped_missing_count: usize,
+    pub skipped_unsafe_count: usize,
+    pub skipped_files: Vec<OmicWorkDeleteSkippedFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OmicWorkDeleteSessionResult {
+    pub session_id: String,
+    pub delete_files: bool,
+    pub deleted_file_count: usize,
+    pub deleted_bytes: u64,
+    pub removed_empty_dirs: usize,
+    pub skipped_files: Vec<OmicWorkDeleteSkippedFile>,
+    pub failed_files: Vec<OmicWorkDeleteSkippedFile>,
 }
 
 // ============================================================
