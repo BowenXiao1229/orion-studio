@@ -7,10 +7,12 @@ import {
   BookOpen,
   CalendarRange,
   ChevronDown,
+  ChevronRight,
   Compass,
   Download,
   ExternalLink,
   FlaskConical,
+  GitBranch,
   GripVertical,
   Home,
   Keyboard,
@@ -175,6 +177,7 @@ interface LayoutProps {
   onSelectTab: (tab: NavTab) => void;
   onOpenQuickIdea: () => void;
   onOpenResearchLines: () => void;
+  onOpenSettingsAi?: () => void;
   researchLineCount?: number;
   pendingWritesCount?: number;
   zoteroTotalItems?: number;
@@ -190,6 +193,61 @@ type TitleMenuKey = "about" | "view" | "window" | "update" | null;
 const UPDATE_CHECK_INITIAL_DELAY_MS = 3000;
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
+interface TitleMenuItemProps {
+  icon?: React.ReactNode;
+  label: React.ReactNode;
+  trailing?: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}
+
+function TitleMenuItem({
+  icon,
+  label,
+  trailing,
+  onClick,
+  disabled = false,
+  title,
+}: TitleMenuItemProps) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      data-no-ripple="true"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className="group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--glass-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-border)] disabled:cursor-not-allowed disabled:opacity-55"
+    >
+      {icon !== undefined && (
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]"
+          aria-hidden="true"
+        >
+          {icon}
+        </span>
+      )}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {trailing && (
+        <span className="ml-2 flex shrink-0 items-center gap-1 text-[11px] font-normal">
+          {trailing}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function TitleMenuDivider() {
+  return (
+    <div
+      role="separator"
+      className="my-1.5 border-t"
+      style={{ borderColor: "var(--border-subtle)" }}
+    />
+  );
+}
+
 export function Layout({
   appMode,
   onChangeAppMode,
@@ -200,6 +258,7 @@ export function Layout({
   onSelectTab,
   onOpenQuickIdea,
   onOpenResearchLines,
+  onOpenSettingsAi,
   researchLineCount = 0,
   pendingWritesCount = 0,
   zoteroTotalItems,
@@ -697,6 +756,15 @@ export function Layout({
     setOpenMenu(null);
   };
 
+  const handleOpenAiSettings = useCallback(() => {
+    setOpenMenu(null);
+    if (onOpenSettingsAi) {
+      onOpenSettingsAi();
+    } else {
+      onSelectTab("settings");
+    }
+  }, [onOpenSettingsAi, onSelectTab]);
+
   const isOrderCustom = useMemo(
     () => navOrder.some((id, idx) => DEFAULT_NAV_ORDER[idx] !== id),
     [navOrder],
@@ -791,9 +859,9 @@ export function Layout({
             <MotionPopover
               open={openMenu === "about"}
               origin="top"
-              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-[296px] rounded-xl p-3.5"
+              className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-[304px] rounded-xl p-3"
             >
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 px-1">
                 <OrionLogo size={32} variant="tile" className="shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
@@ -822,13 +890,19 @@ export function Layout({
               </div>
 
               <div
-                className="mt-3 space-y-1.5 rounded-lg border px-2.5 py-2 text-[11.5px]"
+                className="mt-2.5 space-y-1 rounded-lg border px-2.5 py-2 text-[11.5px]"
                 style={{
                   backgroundColor: "var(--glass-inset-bg)",
                   borderColor: "var(--glass-inset-border)",
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  data-no-ripple="true"
+                  onClick={handleOpenAiSettings}
+                  title={tr("点击前往设置 · AI 引擎", "Click to configure AI Engine")}
+                  className="group -mx-1.5 flex w-[calc(100%+0.75rem)] cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--glass-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-border)]"
+                >
                   <span style={{ color: "var(--text-muted)" }}>AI ({aiProviderLabel})</span>
                   <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px]">
                     <PulseDot
@@ -840,9 +914,13 @@ export function Layout({
                       {resolvedModel ||
                         (aiReady ? tr("已就绪", "Ready") : tr("待配置", "Not configured"))}
                     </span>
+                    <ChevronRight
+                      className="h-3 w-3 shrink-0 opacity-45 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:opacity-85"
+                      style={{ color: "var(--text-muted)" }}
+                    />
                   </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
+                </button>
+                <div className="flex items-center justify-between gap-2 py-0.5">
                   <span style={{ color: "var(--text-muted)" }}>Zotero</span>
                   <span
                     className="tabular-nums text-[11px]"
@@ -856,7 +934,7 @@ export function Layout({
                       : ""}
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 py-0.5">
                   <span style={{ color: "var(--text-muted)" }}>
                     {tr("研究线", "Research Lines")}
                   </span>
@@ -869,110 +947,138 @@ export function Layout({
                 </div>
               </div>
 
-              <div className="mt-2.5 space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenResearchLines();
-                  }}
-                  className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Compass className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                    {tr("管理研究线", "Manage Research Lines")}
-                  </span>
-                  <span className="tabular-nums text-[11px] opacity-70">{researchLineCount}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    toggleTheme();
-                  }}
-                  className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                >
-                  {resolvedTheme === "dark" ? (
-                    <Sun className="h-3.5 w-3.5" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" />
-                  )}
-                  {resolvedTheme === "dark"
-                    ? tr("切换浅色外观", "Switch to Light Mode")
-                    : tr("切换深色外观", "Switch to Dark Mode")}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleQuickToggleLanguage}
-                  className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Languages className="h-3.5 w-3.5" />
-                    {tr("界面语言", "Language")}
-                  </span>
-                  <span className="text-[11px] opacity-70">
-                    {locale === "en" ? "English → 简体中文" : "简体中文 → EN"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    window.dispatchEvent(new Event("orion:open-onboarding"));
-                  }}
-                  className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                >
-                  <Wand2 className="h-3.5 w-3.5" />
-                  {tr("重新运行初始引导", "Re-run Setup Wizard")}
-                </button>
-                <button
-                  type="button"
-                  disabled={checkingUpdate}
-                  onClick={() => void handleManualCheckUpdate()}
-                  className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px] disabled:opacity-60"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <RefreshCw
-                      className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")}
-                      style={{ color: updateInfo?.hasUpdate ? "var(--accent)" : undefined }}
+              <div role="menu" aria-label="Orion Studio" className="mt-2.5 flex flex-col">
+                {/* Workspace Management */}
+                <div className="space-y-0.5">
+                  <TitleMenuItem
+                    icon={<Compass className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />}
+                    label={tr("管理研究线", "Manage Research Lines")}
+                    trailing={
+                      <span
+                        className="inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-md border px-1.5 font-mono text-[10.5px] font-medium tabular-nums"
+                        style={{
+                          backgroundColor: "var(--glass-inset-bg)",
+                          borderColor: "var(--glass-inset-border)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        {researchLineCount}
+                      </span>
+                    }
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenResearchLines();
+                    }}
+                  />
+                  {isMac && appMode === "orionwork" && isOrderCustom && (
+                    <TitleMenuItem
+                      icon={<RotateCcw className="h-3.5 w-3.5" />}
+                      label={tr("重置导航顺序", "Reset Navigation Order")}
+                      onClick={handleResetNavOrder}
                     />
-                    {isUpdating
-                      ? tr("查看更新进度…", "View Update Progress…")
-                      : checkingUpdate
-                        ? tr("正在检查更新…", "Checking for Updates…")
-                        : tr("检查更新", "Check for Updates")}
-                  </span>
-                  {updateInfo?.hasUpdate && !checkingUpdate && (
-                    <Badge variant="accent" size="xs" className="font-mono">
-                      v{updateInfo.latestVersion}
-                    </Badge>
                   )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    void openExternalUrl("https://github.com/BowenXiao1229/orion-studio");
-                  }}
-                  className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  {tr("GitHub 项目主页", "GitHub Repository")}
-                </button>
-                {isMac && appMode === "orionwork" && isOrderCustom && (
-                  <button
-                    type="button"
-                    onClick={handleResetNavOrder}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {tr("重置导航顺序", "Reset Navigation Order")}
-                  </button>
-                )}
+                </div>
+
+                <TitleMenuDivider />
+
+                {/* Appearance & Language */}
+                <div className="space-y-0.5">
+                  <TitleMenuItem
+                    icon={
+                      resolvedTheme === "dark" ? (
+                        <Sun className="h-3.5 w-3.5" />
+                      ) : (
+                        <Moon className="h-3.5 w-3.5" />
+                      )
+                    }
+                    label={
+                      resolvedTheme === "dark"
+                        ? tr("切换浅色外观", "Switch to Light Mode")
+                        : tr("切换深色外观", "Switch to Dark Mode")
+                    }
+                    onClick={() => {
+                      setOpenMenu(null);
+                      toggleTheme();
+                    }}
+                  />
+                  <TitleMenuItem
+                    icon={<Languages className="h-3.5 w-3.5" />}
+                    label={tr("界面语言", "Language")}
+                    trailing={
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
+                        style={{
+                          backgroundColor: "var(--glass-inset-bg)",
+                          borderColor: "var(--glass-inset-border)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        <span style={{ color: "var(--text-primary)" }}>
+                          {locale === "en" ? "EN" : "中文"}
+                        </span>
+                        <span className="opacity-45">→</span>
+                        <span>{locale === "en" ? "中文" : "EN"}</span>
+                      </span>
+                    }
+                    onClick={handleQuickToggleLanguage}
+                  />
+                </div>
+
+                <TitleMenuDivider />
+
+                {/* Onboarding & Help */}
+                <div className="space-y-0.5">
+                  <TitleMenuItem
+                    icon={<Wand2 className="h-3.5 w-3.5" />}
+                    label={tr("重新运行初始引导", "Re-run Setup Wizard")}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      window.dispatchEvent(new Event("orion:open-onboarding"));
+                    }}
+                  />
+                  <TitleMenuItem
+                    icon={
+                      <RefreshCw
+                        className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")}
+                        style={{ color: updateInfo?.hasUpdate ? "var(--accent)" : undefined }}
+                      />
+                    }
+                    label={
+                      isUpdating
+                        ? tr("查看更新进度…", "View Update Progress…")
+                        : checkingUpdate
+                          ? tr("正在检查更新…", "Checking for Updates…")
+                          : tr("检查更新", "Check for Updates")
+                    }
+                    trailing={
+                      updateInfo?.hasUpdate && !checkingUpdate ? (
+                        <Badge variant="accent" size="xs" className="font-mono">
+                          v{updateInfo.latestVersion}
+                        </Badge>
+                      ) : undefined
+                    }
+                    disabled={checkingUpdate}
+                    onClick={() => void handleManualCheckUpdate()}
+                  />
+                  <TitleMenuItem
+                    icon={<GitBranch className="h-3.5 w-3.5" />}
+                    label={tr("GitHub 项目主页", "GitHub Repository")}
+                    trailing={
+                      <ExternalLink
+                        className="h-3 w-3 opacity-55 transition-opacity group-hover:opacity-90"
+                        style={{ color: "var(--text-muted)" }}
+                      />
+                    }
+                    onClick={() => {
+                      setOpenMenu(null);
+                      void openExternalUrl("https://github.com/BowenXiao1229/orion-studio");
+                    }}
+                  />
+                </div>
               </div>
 
               <div
-                className="mt-2.5 flex items-center justify-between border-t pt-2 text-[10.5px]"
+                className="mt-2.5 flex items-center justify-between border-t px-1 pt-2 text-[10.5px]"
                 style={{
                   borderColor: "var(--border-subtle)",
                   color: "var(--text-muted)",
@@ -1129,56 +1235,83 @@ export function Layout({
                 <MotionPopover
                   open={openMenu === "view"}
                   origin="top"
-                  className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-52 rounded-xl p-1.5"
+                  className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-56 rounded-xl p-1.5"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExpanded((v) => !v);
-                      setOpenMenu(null);
-                    }}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    {expanded ? tr("收起左侧栏", "Collapse Sidebar") : tr("展开左侧栏", "Expand Sidebar")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleTheme();
-                      setOpenMenu(null);
-                    }}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    {resolvedTheme === "dark" ? tr("浅色外观", "Light Mode") : tr("深色外观", "Dark Mode")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleQuickToggleLanguage}
-                    className="orion-btn-ghost w-full justify-between px-2.5 py-1.5 text-[12px]"
-                  >
-                    <span>{tr("语言：简体中文", "Language: English")}</span>
-                    <span className="text-[11px] opacity-65">{locale === "en" ? "简体中文" : "EN"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenResearchLines();
-                    }}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    {tr("研究线管理", "Research Lines")}
-                  </button>
-                  {appMode === "orionwork" && isOrderCustom && (
-                    <button
-                      type="button"
-                      onClick={handleResetNavOrder}
-                      className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {tr("重置导航顺序", "Reset Navigation Order")}
-                    </button>
-                  )}
+                  <div role="menu" aria-label={tr("视图", "View")} className="space-y-0.5">
+                    <TitleMenuItem
+                      icon={
+                        expanded ? (
+                          <PanelLeftClose className="h-3.5 w-3.5" />
+                        ) : (
+                          <PanelLeftOpen className="h-3.5 w-3.5" />
+                        )
+                      }
+                      label={
+                        expanded
+                          ? tr("收起左侧栏", "Collapse Sidebar")
+                          : tr("展开左侧栏", "Expand Sidebar")
+                      }
+                      onClick={() => {
+                        setExpanded((v) => !v);
+                        setOpenMenu(null);
+                      }}
+                    />
+                    <TitleMenuItem
+                      icon={
+                        resolvedTheme === "dark" ? (
+                          <Sun className="h-3.5 w-3.5" />
+                        ) : (
+                          <Moon className="h-3.5 w-3.5" />
+                        )
+                      }
+                      label={
+                        resolvedTheme === "dark"
+                          ? tr("浅色外观", "Light Mode")
+                          : tr("深色外观", "Dark Mode")
+                      }
+                      onClick={() => {
+                        toggleTheme();
+                        setOpenMenu(null);
+                      }}
+                    />
+                    <TitleMenuItem
+                      icon={<Languages className="h-3.5 w-3.5" />}
+                      label={tr("界面语言", "Language")}
+                      trailing={
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
+                          style={{
+                            backgroundColor: "var(--glass-inset-bg)",
+                            borderColor: "var(--glass-inset-border)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          <span style={{ color: "var(--text-primary)" }}>
+                            {locale === "en" ? "EN" : "中文"}
+                          </span>
+                          <span className="opacity-45">→</span>
+                          <span>{locale === "en" ? "中文" : "EN"}</span>
+                        </span>
+                      }
+                      onClick={handleQuickToggleLanguage}
+                    />
+                    <TitleMenuDivider />
+                    <TitleMenuItem
+                      icon={<Compass className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />}
+                      label={tr("研究线管理", "Research Lines")}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenResearchLines();
+                      }}
+                    />
+                    {appMode === "orionwork" && isOrderCustom && (
+                      <TitleMenuItem
+                        icon={<RotateCcw className="h-3.5 w-3.5" />}
+                        label={tr("重置导航顺序", "Reset Navigation Order")}
+                        onClick={handleResetNavOrder}
+                      />
+                    )}
+                  </div>
                 </MotionPopover>
               </div>
 
@@ -1200,29 +1333,26 @@ export function Layout({
                 <MotionPopover
                   open={openMenu === "window"}
                   origin="top"
-                  className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-40 rounded-xl p-1.5"
+                  className="orion-glass-popover absolute top-[calc(100%+6px)] left-0 z-50 w-44 rounded-xl p-1.5"
                 >
-                  <button
-                    type="button"
-                    onClick={handleWinMinimize}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    {tr("最小化", "Minimize")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleWinToggleMaximize}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    {isMaximized ? tr("还原窗口", "Restore Window") : tr("最大化", "Maximize")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleWinClose}
-                    className="orion-btn-ghost w-full justify-start px-2.5 py-1.5 text-[12px]"
-                  >
-                    {tr("关闭窗口", "Close Window")}
-                  </button>
+                  <div role="menu" aria-label={tr("窗口", "Window")} className="space-y-0.5">
+                    <TitleMenuItem
+                      icon={<Minus className="h-3.5 w-3.5" />}
+                      label={tr("最小化", "Minimize")}
+                      onClick={handleWinMinimize}
+                    />
+                    <TitleMenuItem
+                      icon={<Square className="h-3 w-3" />}
+                      label={isMaximized ? tr("还原窗口", "Restore Window") : tr("最大化", "Maximize")}
+                      onClick={handleWinToggleMaximize}
+                    />
+                    <TitleMenuDivider />
+                    <TitleMenuItem
+                      icon={<X className="h-3.5 w-3.5" />}
+                      label={tr("关闭窗口", "Close Window")}
+                      onClick={handleWinClose}
+                    />
+                  </div>
                 </MotionPopover>
               </div>
             </>
@@ -1268,8 +1398,19 @@ export function Layout({
             <button
               type="button"
               data-no-ripple="true"
-              onClick={() => onSelectTab("settings")}
-              title={aiStatus?.summary || resolvedModel}
+              onClick={handleOpenAiSettings}
+              aria-label={tr(
+                "前往 AI 引擎设置（当前模型：{model}）",
+                "Open AI Engine settings (current model: {model})",
+                { model: resolvedModel },
+              )}
+              title={
+                aiStatus?.summary
+                  ? `${aiStatus.summary} · ${tr("点击前往 AI 引擎设置", "Click to configure AI Engine")}`
+                  : tr("点击前往 AI 引擎设置（{model}）", "Configure AI Engine ({model})", {
+                      model: resolvedModel,
+                    })
+              }
               className={cn(
                 "orion-toolbar-pill hidden h-[22px] cursor-pointer items-center gap-1.5 rounded-md border px-2 font-mono text-[10.5px] transition-colors hover:border-[var(--border-strong)] sm:inline-flex",
                 !isMac && "mr-2",
