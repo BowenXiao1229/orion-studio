@@ -252,6 +252,11 @@ export function OmicWorkPage({
     let unlisten: (() => void) | null = null;
     void listenOmicWorkUpdated((ev) => {
       if (disposed) return;
+      if (ev.reason === "delete_session" && ev.sessionId === selectedSessionId) {
+        setSession(null);
+        setLoadError(null);
+        return;
+      }
       if (!ev.sessionId || ev.sessionId === selectedSessionId) {
         void loadSession(selectedSessionId, true);
       }
@@ -264,14 +269,63 @@ export function OmicWorkPage({
       if (disposed) return;
       void loadSession(selectedSessionId, true);
     };
+    const onSessionRenamed = (e: Event) => {
+      if (disposed) return;
+      const customEv = e as CustomEvent<{
+        sessionId?: string;
+        title?: string;
+        detail?: OmicWorkSessionDetail;
+      }>;
+      if (customEv.detail?.sessionId !== selectedSessionId) return;
+      setEditingTitle(false);
+      if (customEv.detail.detail) {
+        setSession(customEv.detail.detail);
+      } else if (typeof customEv.detail.title === "string") {
+        const nextTitle = customEv.detail.title;
+        setSession((prev) => (prev && prev.id === selectedSessionId ? { ...prev, title: nextTitle } : prev));
+      }
+    };
     window.addEventListener("orion:omicwork-revision-changed", onRevisionChanged);
+    window.addEventListener("orion:omicwork-session-renamed", onSessionRenamed);
 
     return () => {
       disposed = true;
       unlisten?.();
       window.removeEventListener("orion:omicwork-revision-changed", onRevisionChanged);
+      window.removeEventListener("orion:omicwork-session-renamed", onSessionRenamed);
     };
   }, [selectedSessionId, loadSession]);
+
+  // Keep open session title / pin state immediately synced with sidebar `projects` list
+  useEffect(() => {
+    if (!selectedSessionId) return;
+    let matchedSummary: { title: string; pinned?: boolean; pinnedAt?: string | null } | null = null;
+    for (const proj of projects) {
+      const found = proj.sessions.find((s) => s.id === selectedSessionId);
+      if (found) {
+        matchedSummary = found;
+        break;
+      }
+    }
+    if (!matchedSummary) return;
+    const summary = matchedSummary;
+    setSession((prev) => {
+      if (!prev || prev.id !== selectedSessionId) return prev;
+      if (
+        prev.title === summary.title &&
+        Boolean(prev.pinned) === Boolean(summary.pinned) &&
+        (prev.pinnedAt ?? null) === (summary.pinnedAt ?? null)
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        title: summary.title,
+        pinned: Boolean(summary.pinned),
+        pinnedAt: summary.pinnedAt ?? null,
+      };
+    });
+  }, [projects, selectedSessionId]);
 
   const unconsumedFeedback = useMemo(
     () => (session?.pendingFeedback ?? []).filter((f) => !f.consumedAt),

@@ -9,10 +9,11 @@ use uuid::Uuid;
 
 use crate::omicwork_models::{
     BioAssetItem, DecisionNode, DecisionOption, DecisionRevision, NoteItem, OmicWorkCounts,
-    OmicWorkGoal, OmicWorkProject, OmicWorkSessionDetail, OmicWorkSessionSummary,
-    PendingFeedbackItem, ProposeDecisionInput, PublishMilestoneInput, RegisterAssetInput,
-    RegisterAssetItemInput, ResultEvidenceRef, ResultItem, ResultSections, SaveNoteInput,
-    StaleReason, StatusInput, SubmitDecisionInput, FALLBACK_PROJECT_NAME,
+    OmicWorkDeleteFileCandidate, OmicWorkDeleteFilesPreview, OmicWorkDeleteSessionResult,
+    OmicWorkDeleteSkippedFile, OmicWorkGoal, OmicWorkProject, OmicWorkSessionDetail,
+    OmicWorkSessionSummary, PendingFeedbackItem, ProposeDecisionInput, PublishMilestoneInput,
+    RegisterAssetInput, RegisterAssetItemInput, ResultEvidenceRef, ResultItem, ResultSections,
+    SaveNoteInput, StaleReason, StatusInput, SubmitDecisionInput, FALLBACK_PROJECT_NAME,
 };
 use crate::omicwork_scanner::{
     assert_inside_dir, classify_bio_file, from_posix_rel, has_parent_traversal_segment,
@@ -789,6 +790,8 @@ pub(crate) struct SessionRecord {
     pub assets: Vec<BioAssetItem>,
     pub notes: Vec<NoteItem>,
     pub pending_feedback: Vec<PendingFeedbackItem>,
+    pub pinned: bool,
+    pub pinned_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub last_mcp_activity_at: Option<String>,
@@ -945,7 +948,7 @@ pub(crate) fn load_session_record(
             "SELECT id, project_id, title, workspace_path, task_dir, language,
                     goal_title, goal_summary, source_harness,
                     decisions_json, results_json, assets_json, notes_json, pending_feedback_json,
-                    created_at, updated_at, last_mcp_activity_at
+                    pinned, pinned_at, created_at, updated_at, last_mcp_activity_at
              FROM omicwork_sessions
              WHERE id = ?1",
             params![session_id],
@@ -971,9 +974,11 @@ pub(crate) fn load_session_record(
                     assets_raw,
                     notes_raw,
                     feedback_raw,
-                    row.get::<_, String>(14)?,
-                    row.get::<_, String>(15)?,
-                    row.get::<_, Option<String>>(16)?,
+                    row.get::<_, i64>(14)? != 0,
+                    row.get::<_, Option<String>>(15)?,
+                    row.get::<_, String>(16)?,
+                    row.get::<_, String>(17)?,
+                    row.get::<_, Option<String>>(18)?,
                 ))
             },
         )
@@ -994,6 +999,8 @@ pub(crate) fn load_session_record(
         assets_raw,
         notes_raw,
         feedback_raw,
+        pinned,
+        pinned_at,
         created_at,
         updated_at,
         last_mcp_activity_at,
@@ -1017,6 +1024,8 @@ pub(crate) fn load_session_record(
         assets: serde_json::from_str(&assets_raw).unwrap_or_default(),
         notes: serde_json::from_str(&notes_raw).unwrap_or_default(),
         pending_feedback: serde_json::from_str(&feedback_raw).unwrap_or_default(),
+        pinned,
+        pinned_at: pinned_at.filter(|s| !s.trim().is_empty()),
         created_at,
         updated_at,
         last_mcp_activity_at,
@@ -1035,12 +1044,12 @@ pub(crate) fn save_session_record(conn: &Connection, rec: &SessionRecord) -> Res
             id, project_id, title, workspace_path, task_dir, language,
             goal_title, goal_summary, source_harness,
             decisions_json, results_json, assets_json, notes_json, pending_feedback_json,
-            created_at, updated_at, last_mcp_activity_at
+            pinned, pinned_at, created_at, updated_at, last_mcp_activity_at
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9,
             ?10, ?11, ?12, ?13, ?14,
-            ?15, ?16, ?17
+            ?15, ?16, ?17, ?18, ?19
          )
          ON CONFLICT(id) DO UPDATE SET
             project_id = excluded.project_id,
@@ -1056,6 +1065,8 @@ pub(crate) fn save_session_record(conn: &Connection, rec: &SessionRecord) -> Res
             assets_json = excluded.assets_json,
             notes_json = excluded.notes_json,
             pending_feedback_json = excluded.pending_feedback_json,
+            pinned = excluded.pinned,
+            pinned_at = excluded.pinned_at,
             updated_at = excluded.updated_at,
             last_mcp_activity_at = excluded.last_mcp_activity_at",
         params![
@@ -1073,6 +1084,8 @@ pub(crate) fn save_session_record(conn: &Connection, rec: &SessionRecord) -> Res
             assets_json,
             notes_json,
             feedback_json,
+            if rec.pinned { 1 } else { 0 },
+            rec.pinned_at,
             rec.created_at,
             rec.updated_at,
             rec.last_mcp_activity_at,
@@ -1254,6 +1267,8 @@ pub(crate) fn build_session_detail(
         needs_changes_decision_ids,
         stale_result_ids,
         stale_asset_ids,
+        pinned: rec.pinned,
+        pinned_at: rec.pinned_at.clone(),
         created_at: rec.created_at.clone(),
         updated_at: rec.updated_at.clone(),
         last_mcp_activity_at: rec.last_mcp_activity_at.clone(),
@@ -1275,6 +1290,8 @@ fn summarize_session(rec: &SessionRecord) -> OmicWorkSessionSummary {
         goal_title: rec.goal_title.clone(),
         task_dir: rec.task_dir.clone(),
         source_harness: rec.source_harness.clone(),
+        pinned: rec.pinned,
+        pinned_at: rec.pinned_at.clone(),
         updated_at: rec.updated_at.clone(),
         created_at: rec.created_at.clone(),
         pending_decisions: counts.pending_decisions,
@@ -1293,19 +1310,19 @@ fn load_sessions_for_project(
         "SELECT id, project_id, title, workspace_path, task_dir, language,
                 goal_title, goal_summary, source_harness,
                 decisions_json, results_json, assets_json, notes_json, pending_feedback_json,
-                created_at, updated_at, last_mcp_activity_at
+                pinned, pinned_at, created_at, updated_at, last_mcp_activity_at
          FROM omicwork_sessions
          WHERE project_id = ?1
-         ORDER BY updated_at DESC
+         ORDER BY pinned DESC, COALESCE(pinned_at, '') DESC, updated_at DESC
          LIMIT ?2"
     } else {
         "SELECT id, project_id, title, workspace_path, task_dir, language,
                 goal_title, goal_summary, source_harness,
                 decisions_json, results_json, assets_json, notes_json, pending_feedback_json,
-                created_at, updated_at, last_mcp_activity_at
+                pinned, pinned_at, created_at, updated_at, last_mcp_activity_at
          FROM omicwork_sessions
          WHERE project_id = ?1
-         ORDER BY updated_at DESC"
+         ORDER BY pinned DESC, COALESCE(pinned_at, '') DESC, updated_at DESC"
     };
 
     let mut stmt = conn.prepare(sql)?;
@@ -1330,9 +1347,11 @@ fn load_sessions_for_project(
             assets: serde_json::from_str(&assets_raw).unwrap_or_default(),
             notes: serde_json::from_str(&notes_raw).unwrap_or_default(),
             pending_feedback: serde_json::from_str(&feedback_raw).unwrap_or_default(),
-            created_at: row.get(14)?,
-            updated_at: row.get(15)?,
-            last_mcp_activity_at: row.get(16)?,
+            pinned: row.get::<_, i64>(14)? != 0,
+            pinned_at: row.get::<_, Option<String>>(15)?.filter(|s| !s.trim().is_empty()),
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+            last_mcp_activity_at: row.get(18)?,
         })
     };
 
@@ -1485,6 +1504,8 @@ fn ensure_session_record(
                 assets: Vec::new(),
                 notes: Vec::new(),
                 pending_feedback: Vec::new(),
+                pinned: false,
+                pinned_at: None,
                 created_at: now.clone(),
                 updated_at: now.clone(),
                 last_mcp_activity_at: if touch_mcp_activity { Some(now) } else { None },
@@ -1862,6 +1883,8 @@ pub fn create_local_session(
         assets: Vec::new(),
         notes: Vec::new(),
         pending_feedback: Vec::new(),
+        pinned: false,
+        pinned_at: None,
         created_at: now.clone(),
         updated_at: now,
         last_mcp_activity_at: None,
@@ -1888,7 +1911,652 @@ pub fn rename_session(
     build_session_detail(conn, &rec)
 }
 
-pub fn delete_session(conn: &Connection, session_id: &str) -> Result<()> {
+pub fn set_session_pinned(
+    conn: &Connection,
+    session_id: &str,
+    pinned: bool,
+) -> Result<OmicWorkSessionDetail> {
+    let mut rec = load_session_record(conn, session_id)?
+        .ok_or_else(|| anyhow!("OmicWork session '{}' not found.", session_id))?;
+    rec.pinned = pinned;
+    rec.pinned_at = if pinned { Some(now_iso_ms()) } else { None };
+    conn.execute(
+        "UPDATE omicwork_sessions SET pinned = ?1, pinned_at = ?2 WHERE id = ?3",
+        params![if rec.pinned { 1 } else { 0 }, rec.pinned_at, rec.id],
+    )?;
+    build_session_detail(conn, &rec)
+}
+
+// ============================================================
+// Safe Exclusive Local File Cleanup for Session Deletion
+// ============================================================
+
+fn path_comparable_segments(path: &Path) -> Vec<String> {
+    let raw = strip_windows_verbatim_prefix(&path.to_string_lossy()).to_string();
+    let norm = lexically_normalize_path(Path::new(&raw));
+    let ci = cfg!(windows) || is_windows_drive_path(&raw);
+    norm.components()
+        .filter_map(|c| match c {
+            Component::RootDir => Some("/".to_string()),
+            other => {
+                let s = other.as_os_str().to_string_lossy();
+                if s.is_empty() {
+                    None
+                } else if ci {
+                    Some(s.to_lowercase())
+                } else {
+                    Some(s.into_owned())
+                }
+            }
+        })
+        .collect()
+}
+
+fn path_lookup_key(path: &Path) -> String {
+    let raw = strip_windows_verbatim_prefix(&path.to_string_lossy()).to_string();
+    let norm = lexically_normalize_path(Path::new(&raw));
+    workspace_lookup_key(&norm.to_string_lossy())
+}
+
+fn segments_strictly_inside(base_segs: &[String], cand_segs: &[String]) -> bool {
+    !base_segs.is_empty()
+        && cand_segs.len() > base_segs.len()
+        && base_segs.iter().zip(cand_segs.iter()).all(|(a, b)| a == b)
+}
+
+fn segments_equal(a: &[String], b: &[String]) -> bool {
+    !a.is_empty() && a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+}
+
+enum SafeFileCheck {
+    Safe {
+        abs_path: PathBuf,
+        canonical_key: String,
+        size_bytes: u64,
+    },
+    Missing,
+    OutsideWorkspace,
+    Unsafe(&'static str),
+}
+
+fn verify_strict_regular_file_in_workspace(
+    workspace_root: &Path,
+    real_workspace: &Path,
+    candidate_abs: &Path,
+) -> SafeFileCheck {
+    let cand_str = candidate_abs.to_string_lossy();
+    if cand_str.contains('\0') {
+        return SafeFileCheck::Unsafe("invalid_nul_byte");
+    }
+
+    let ws_segs = path_comparable_segments(workspace_root);
+    let cand_segs = path_comparable_segments(candidate_abs);
+    if segments_equal(&ws_segs, &cand_segs) {
+        return SafeFileCheck::Unsafe("workspace_root_protected");
+    }
+    if !segments_strictly_inside(&ws_segs, &cand_segs) {
+        return SafeFileCheck::OutsideWorkspace;
+    }
+
+    // Walk every component below `workspace_root` using `symlink_metadata` so neither the target
+    // nor any intermediate directory can be a symlink / junction escaping the workspace.
+    let rel_posix = to_posix_rel(workspace_root, candidate_abs);
+    if rel_posix.is_empty() || rel_posix == "." || has_parent_traversal_segment(&rel_posix) {
+        return SafeFileCheck::Unsafe("invalid_relative_path");
+    }
+    let rel_parts: Vec<&str> = rel_posix
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if rel_parts.is_empty() {
+        return SafeFileCheck::Unsafe("workspace_root_protected");
+    }
+
+    let mut cur = workspace_root.to_path_buf();
+    for (idx, part) in rel_parts.iter().enumerate() {
+        cur.push(part);
+        let is_last = idx + 1 == rel_parts.len();
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return SafeFileCheck::Missing;
+            }
+            Err(_) => return SafeFileCheck::Unsafe("unreadable_metadata"),
+        };
+        if meta.file_type().is_symlink() {
+            return SafeFileCheck::Unsafe("symlink_protected");
+        }
+        if is_last {
+            if !meta.is_file() {
+                return SafeFileCheck::Unsafe("not_regular_file");
+            }
+            let Ok(real_file) = fs::canonicalize(&cur) else {
+                return SafeFileCheck::Unsafe("canonicalize_failed");
+            };
+            let real_ws_segs = path_comparable_segments(real_workspace);
+            let real_file_segs = path_comparable_segments(&real_file);
+            if segments_equal(&real_ws_segs, &real_file_segs) {
+                return SafeFileCheck::Unsafe("workspace_root_protected");
+            }
+            if !segments_strictly_inside(&real_ws_segs, &real_file_segs) {
+                return SafeFileCheck::Unsafe("symlink_escape_blocked");
+            }
+            let clean_abs = PathBuf::from(strip_windows_verbatim_prefix(
+                &real_file.to_string_lossy(),
+            ));
+            let canonical_key = path_lookup_key(&real_file);
+            return SafeFileCheck::Safe {
+                abs_path: clean_abs,
+                canonical_key,
+                size_bytes: meta.len(),
+            };
+        } else if !meta.is_dir() {
+            return SafeFileCheck::Unsafe("invalid_parent_component");
+        }
+    }
+
+    SafeFileCheck::Unsafe("invalid_path")
+}
+
+struct SessionDeletePlan {
+    preview: OmicWorkDeleteFilesPreview,
+    real_workspace: Option<PathBuf>,
+    protected_dirs: HashSet<String>,
+}
+
+fn collect_other_sessions_references(
+    conn: &Connection,
+    exclude_session_id: &str,
+) -> Result<(HashSet<String>, HashSet<String>)> {
+    let mut project_ws_map: HashMap<String, String> = HashMap::new();
+    for proj in load_all_project_rows(conn)? {
+        project_ws_map.insert(proj.id, proj.workspace_path);
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT project_id, workspace_path, task_dir, assets_json, results_json
+         FROM omicwork_sessions
+         WHERE id != ?1",
+    )?;
+    let rows = stmt.query_map(params![exclude_session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+
+    let mut shared_file_keys: HashSet<String> = HashSet::new();
+    let mut protected_dirs: HashSet<String> = HashSet::new();
+
+    let mut record_ref_path = |ws_opt: Option<&Path>, raw_path: &str| {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return;
+        }
+        let cand_opt = if is_absolute_or_rooted(trimmed) {
+            normalize_workspace_path(trimmed).ok().map(PathBuf::from)
+        } else if let Some(ws) = ws_opt {
+            if !has_parent_traversal_segment(trimmed) {
+                Some(from_posix_rel(ws, trimmed))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(cand) = cand_opt {
+            shared_file_keys.insert(path_lookup_key(&cand));
+            if let Ok(real) = fs::canonicalize(&cand) {
+                shared_file_keys.insert(path_lookup_key(&real));
+            }
+        }
+    };
+
+    for row in rows {
+        let (project_id, ws_raw, task_dir_opt, assets_raw, results_raw) = row?;
+        let eff_ws = if !ws_raw.trim().is_empty() {
+            ws_raw
+        } else {
+            project_ws_map
+                .get(&project_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let ws_path_buf = if eff_ws.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(&eff_ws))
+        };
+        let ws_opt = ws_path_buf.as_deref();
+
+        // Protect any other session's task_dir and its ancestor directories inside workspace
+        if let (Some(ws), Some(td)) = (ws_opt, task_dir_opt.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+            if !has_parent_traversal_segment(td) {
+                let mut td_path = from_posix_rel(ws, td);
+                let ws_key = path_lookup_key(ws);
+                loop {
+                    let key = path_lookup_key(&td_path);
+                    protected_dirs.insert(key.clone());
+                    if let Ok(real_td) = fs::canonicalize(&td_path) {
+                        protected_dirs.insert(path_lookup_key(&real_td));
+                    }
+                    if key == ws_key {
+                        break;
+                    }
+                    match td_path.parent() {
+                        Some(parent) if parent != td_path => td_path = parent.to_path_buf(),
+                        _ => break,
+                    }
+                }
+            }
+        }
+
+        let assets: Vec<BioAssetItem> = serde_json::from_str(&assets_raw).unwrap_or_default();
+        for a in &assets {
+            record_ref_path(ws_opt, &a.path);
+        }
+        let results: Vec<ResultItem> = serde_json::from_str(&results_raw).unwrap_or_default();
+        for r in &results {
+            for ev in &r.evidences {
+                record_ref_path(ws_opt, &ev.path);
+            }
+        }
+    }
+
+    Ok((shared_file_keys, protected_dirs))
+}
+
+fn build_session_delete_plan(conn: &Connection, session_id: &str) -> Result<SessionDeletePlan> {
+    let rec = load_session_record(conn, session_id)?
+        .ok_or_else(|| anyhow!("OmicWork session '{}' not found.", session_id))?;
+
+    let effective_ws_str = if !rec.workspace_path.trim().is_empty() {
+        rec.workspace_path.clone()
+    } else {
+        load_project_row_by_id(conn, &rec.project_id)?
+            .map(|p| p.workspace_path)
+            .unwrap_or_default()
+    };
+    let workspace_opt = if effective_ws_str.trim().is_empty() {
+        None
+    } else {
+        Some(effective_ws_str.clone())
+    };
+    let session_title = if !rec.title.trim().is_empty() {
+        rec.title.clone()
+    } else if !rec.goal_title.trim().is_empty() {
+        rec.goal_title.clone()
+    } else {
+        rec.id.clone()
+    };
+
+    let (shared_file_keys, protected_dirs) = collect_other_sessions_references(conn, &rec.id)?;
+
+    let real_workspace = workspace_opt.as_deref().and_then(|ws| {
+        let p = Path::new(ws);
+        if p.is_dir() {
+            fs::canonicalize(p)
+                .ok()
+                .map(|c| PathBuf::from(strip_windows_verbatim_prefix(&c.to_string_lossy())))
+        } else {
+            None
+        }
+    });
+
+    let mut deletable_files: Vec<OmicWorkDeleteFileCandidate> = Vec::new();
+    let mut skipped_files: Vec<OmicWorkDeleteSkippedFile> = Vec::new();
+    let mut seen_deletable_keys: HashSet<String> = HashSet::new();
+    let mut total_deletable_bytes: u64 = 0;
+    let mut skipped_shared_count: usize = 0;
+    let mut skipped_external_count: usize = 0;
+    let mut skipped_missing_count: usize = 0;
+    let mut skipped_unsafe_count: usize = 0;
+
+    for asset in &rec.assets {
+        let raw_path = asset.path.trim();
+        if raw_path.is_empty() {
+            skipped_unsafe_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: asset.name.clone(),
+                reason: "empty_path".to_string(),
+            });
+            continue;
+        }
+        if asset.external {
+            skipped_external_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: raw_path.to_string(),
+                reason: "external_outside_workspace".to_string(),
+            });
+            continue;
+        }
+        if raw_path.contains('\0') || has_parent_traversal_segment(raw_path) {
+            skipped_unsafe_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: raw_path.to_string(),
+                reason: "path_traversal_blocked".to_string(),
+            });
+            continue;
+        }
+
+        let (Some(ws_str), Some(ref real_ws)) = (workspace_opt.as_deref(), real_workspace.as_ref())
+        else {
+            skipped_external_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: raw_path.to_string(),
+                reason: "workspace_unavailable".to_string(),
+            });
+            continue;
+        };
+        let ws_path = Path::new(ws_str);
+
+        let cand_abs_raw = if is_absolute_or_rooted(raw_path) {
+            match normalize_workspace_path(raw_path) {
+                Ok(norm) => PathBuf::from(norm),
+                Err(_) => {
+                    skipped_unsafe_count += 1;
+                    skipped_files.push(OmicWorkDeleteSkippedFile {
+                        path: raw_path.to_string(),
+                        reason: "invalid_path".to_string(),
+                    });
+                    continue;
+                }
+            }
+        } else {
+            from_posix_rel(ws_path, raw_path)
+        };
+
+        let lexical_key = path_lookup_key(&cand_abs_raw);
+        if shared_file_keys.contains(&lexical_key) {
+            skipped_shared_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: raw_path.to_string(),
+                reason: "shared_with_other_session".to_string(),
+            });
+            continue;
+        }
+
+        // Map candidate into canonical `real_ws` so Windows 8.3 short paths or macOS `/var -> /private/var`
+        // never mismatch while still enforcing strict workspace containment & symlink checks below `real_ws`.
+        let ws_segs = path_comparable_segments(ws_path);
+        let real_ws_segs = path_comparable_segments(real_ws);
+        let cand_raw_segs = path_comparable_segments(&cand_abs_raw);
+        let cand_under_real_ws = if segments_equal(&ws_segs, &cand_raw_segs)
+            || segments_equal(&real_ws_segs, &cand_raw_segs)
+        {
+            real_ws.to_path_buf()
+        } else if segments_strictly_inside(&ws_segs, &cand_raw_segs) {
+            let rel = to_posix_rel(ws_path, &cand_abs_raw);
+            from_posix_rel(real_ws, &rel)
+        } else if segments_strictly_inside(&real_ws_segs, &cand_raw_segs) {
+            cand_abs_raw.clone()
+        } else {
+            skipped_external_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: raw_path.to_string(),
+                reason: "outside_workspace".to_string(),
+            });
+            continue;
+        };
+
+        let real_lexical_key = path_lookup_key(&cand_under_real_ws);
+        if shared_file_keys.contains(&real_lexical_key) {
+            skipped_shared_count += 1;
+            skipped_files.push(OmicWorkDeleteSkippedFile {
+                path: raw_path.to_string(),
+                reason: "shared_with_other_session".to_string(),
+            });
+            continue;
+        }
+
+        match verify_strict_regular_file_in_workspace(real_ws, real_ws, &cand_under_real_ws) {
+            SafeFileCheck::Missing => {
+                skipped_missing_count += 1;
+                skipped_files.push(OmicWorkDeleteSkippedFile {
+                    path: raw_path.to_string(),
+                    reason: "file_missing".to_string(),
+                });
+            }
+            SafeFileCheck::OutsideWorkspace => {
+                skipped_external_count += 1;
+                skipped_files.push(OmicWorkDeleteSkippedFile {
+                    path: raw_path.to_string(),
+                    reason: "outside_workspace".to_string(),
+                });
+            }
+            SafeFileCheck::Unsafe(reason) => {
+                skipped_unsafe_count += 1;
+                skipped_files.push(OmicWorkDeleteSkippedFile {
+                    path: raw_path.to_string(),
+                    reason: reason.to_string(),
+                });
+            }
+            SafeFileCheck::Safe {
+                abs_path,
+                canonical_key,
+                size_bytes,
+            } => {
+                if shared_file_keys.contains(&canonical_key) {
+                    skipped_shared_count += 1;
+                    skipped_files.push(OmicWorkDeleteSkippedFile {
+                        path: raw_path.to_string(),
+                        reason: "shared_with_other_session".to_string(),
+                    });
+                    continue;
+                }
+                if !seen_deletable_keys.insert(canonical_key) {
+                    continue;
+                }
+                let display_rel = to_posix_rel(real_ws, &abs_path);
+                let display_path = if display_rel.is_empty() || display_rel.starts_with("..") {
+                    raw_path.to_string()
+                } else {
+                    display_rel
+                };
+                total_deletable_bytes = total_deletable_bytes.saturating_add(size_bytes);
+                deletable_files.push(OmicWorkDeleteFileCandidate {
+                    asset_id: asset.id.clone(),
+                    path: display_path,
+                    abs_path: abs_path.to_string_lossy().into_owned(),
+                    size_bytes,
+                    category: asset.category.clone(),
+                    role: asset.role.clone(),
+                });
+            }
+        }
+    }
+
+    deletable_files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    let total_deletable_count = deletable_files.len();
+
+    Ok(SessionDeletePlan {
+        preview: OmicWorkDeleteFilesPreview {
+            session_id: rec.id,
+            session_title,
+            workspace: workspace_opt,
+            deletable_files,
+            total_deletable_count,
+            total_deletable_bytes,
+            skipped_shared_count,
+            skipped_external_count,
+            skipped_missing_count,
+            skipped_unsafe_count,
+            skipped_files,
+        },
+        real_workspace,
+        protected_dirs,
+    })
+}
+
+fn cleanup_empty_subdirs(
+    real_workspace: &Path,
+    candidate_parents: &HashSet<PathBuf>,
+    protected_dirs: &HashSet<String>,
+) -> usize {
+    let real_ws_segs = path_comparable_segments(real_workspace);
+    let real_ws_key = path_lookup_key(real_workspace);
+
+    let mut dirs: Vec<PathBuf> = candidate_parents.iter().cloned().collect();
+    // Sort deepest directories first so child empty dirs are pruned before their parents.
+    dirs.sort_by(|a, b| {
+        path_comparable_segments(b)
+            .len()
+            .cmp(&path_comparable_segments(a).len())
+    });
+
+    let mut removed_count: usize = 0;
+    for start_dir in dirs {
+        let mut current = start_dir;
+        loop {
+            let cur_key = path_lookup_key(&current);
+            if cur_key == real_ws_key || protected_dirs.contains(&cur_key) {
+                break;
+            }
+            let Ok(meta) = fs::symlink_metadata(&current) else {
+                break;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                break;
+            }
+            let Ok(real_cur) = fs::canonicalize(&current) else {
+                break;
+            };
+            let real_cur_key = path_lookup_key(&real_cur);
+            if real_cur_key == real_ws_key || protected_dirs.contains(&real_cur_key) {
+                break;
+            }
+            let real_cur_segs = path_comparable_segments(&real_cur);
+            if !segments_strictly_inside(&real_ws_segs, &real_cur_segs) {
+                break;
+            }
+
+            let is_empty = match fs::read_dir(&current) {
+                Ok(mut it) => it.next().is_none(),
+                Err(_) => false,
+            };
+            if !is_empty {
+                break;
+            }
+
+            // `remove_dir` is inherently safe: OS refuses to remove any non-empty directory.
+            if fs::remove_dir(&current).is_ok() {
+                removed_count += 1;
+                match current.parent() {
+                    Some(parent) if parent != current => current = parent.to_path_buf(),
+                    _ => break,
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    removed_count
+}
+
+pub fn preview_session_delete_files(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<OmicWorkDeleteFilesPreview> {
+    let plan = build_session_delete_plan(conn, session_id)?;
+    Ok(plan.preview)
+}
+
+pub fn delete_session_with_options(
+    conn: &Connection,
+    session_id: &str,
+    delete_files: bool,
+) -> Result<OmicWorkDeleteSessionResult> {
+    if !delete_files {
+        let affected = conn.execute(
+            "DELETE FROM omicwork_sessions WHERE id = ?1",
+            params![session_id],
+        )?;
+        if affected == 0 {
+            return Err(anyhow!("OmicWork session '{}' not found.", session_id));
+        }
+        return Ok(OmicWorkDeleteSessionResult {
+            session_id: session_id.to_string(),
+            delete_files: false,
+            deleted_file_count: 0,
+            deleted_bytes: 0,
+            removed_empty_dirs: 0,
+            skipped_files: Vec::new(),
+            failed_files: Vec::new(),
+        });
+    }
+
+    let plan = build_session_delete_plan(conn, session_id)?;
+    let mut deleted_file_count: usize = 0;
+    let mut deleted_bytes: u64 = 0;
+    let mut skipped_files = plan.preview.skipped_files.clone();
+    let mut failed_files: Vec<OmicWorkDeleteSkippedFile> = Vec::new();
+    let mut candidate_empty_dirs: HashSet<PathBuf> = HashSet::new();
+
+    if let Some(ref real_ws) = plan.real_workspace {
+        for candidate in &plan.preview.deletable_files {
+            let cand_path = PathBuf::from(&candidate.abs_path);
+            // Re-verify right before unlink (TOCTOU symlink/boundary guard)
+            match verify_strict_regular_file_in_workspace(real_ws, real_ws, &cand_path) {
+                SafeFileCheck::Safe {
+                    abs_path,
+                    size_bytes,
+                    ..
+                } => match fs::remove_file(&abs_path) {
+                    Ok(()) => {
+                        deleted_file_count += 1;
+                        deleted_bytes = deleted_bytes.saturating_add(size_bytes);
+                        if let Some(parent) = abs_path.parent() {
+                            candidate_empty_dirs.insert(parent.to_path_buf());
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        skipped_files.push(OmicWorkDeleteSkippedFile {
+                            path: candidate.path.clone(),
+                            reason: "file_missing".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        failed_files.push(OmicWorkDeleteSkippedFile {
+                            path: candidate.path.clone(),
+                            reason: err.to_string(),
+                        });
+                    }
+                },
+                SafeFileCheck::Missing => {
+                    skipped_files.push(OmicWorkDeleteSkippedFile {
+                        path: candidate.path.clone(),
+                        reason: "file_missing".to_string(),
+                    });
+                }
+                SafeFileCheck::OutsideWorkspace => {
+                    skipped_files.push(OmicWorkDeleteSkippedFile {
+                        path: candidate.path.clone(),
+                        reason: "outside_workspace".to_string(),
+                    });
+                }
+                SafeFileCheck::Unsafe(reason) => {
+                    skipped_files.push(OmicWorkDeleteSkippedFile {
+                        path: candidate.path.clone(),
+                        reason: reason.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    let removed_empty_dirs = if let Some(ref real_ws) = plan.real_workspace {
+        if !candidate_empty_dirs.is_empty() {
+            cleanup_empty_subdirs(real_ws, &candidate_empty_dirs, &plan.protected_dirs)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
     let affected = conn.execute(
         "DELETE FROM omicwork_sessions WHERE id = ?1",
         params![session_id],
@@ -1896,6 +2564,20 @@ pub fn delete_session(conn: &Connection, session_id: &str) -> Result<()> {
     if affected == 0 {
         return Err(anyhow!("OmicWork session '{}' not found.", session_id));
     }
+
+    Ok(OmicWorkDeleteSessionResult {
+        session_id: session_id.to_string(),
+        delete_files: true,
+        deleted_file_count,
+        deleted_bytes,
+        removed_empty_dirs,
+        skipped_files,
+        failed_files,
+    })
+}
+
+pub fn delete_session(conn: &Connection, session_id: &str) -> Result<()> {
+    delete_session_with_options(conn, session_id, false)?;
     Ok(())
 }
 
@@ -3263,17 +3945,19 @@ pub fn get_db_revision(conn: &Connection) -> Result<i64> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap_or((0, String::new()));
-    let (sess_count, sess_max): (i64, String) = conn
-        .query_row(
-            "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM omicwork_sessions",
+    let (sess_count, sess_max, sess_pinned_count, sess_pinned_max): (i64, String, i64, String) =
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(pinned), 0), COALESCE(MAX(pinned_at), '') FROM omicwork_sessions",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .unwrap_or((0, String::new()));
+        .unwrap_or((0, String::new(), 0, String::new()));
 
     // FNV-1a 64-bit hash clamped to positive i64
     let mut hash: u64 = 0xcbf29ce484222325;
-    let payload = format!("{data_version}|{proj_count}|{proj_max}|{sess_count}|{sess_max}");
+    let payload = format!(
+        "{data_version}|{proj_count}|{proj_max}|{sess_count}|{sess_max}|{sess_pinned_count}|{sess_pinned_max}"
+    );
     for b in payload.as_bytes() {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
@@ -4497,5 +5181,346 @@ mod tests {
             .unwrap();
         assert_eq!(d01_after_lingering.status, "decided");
         assert_eq!(d01_after_lingering.revisions.len(), expected_rev_len);
+    }
+
+    #[test]
+    fn test_session_pinning_order_and_unpin() {
+        let conn = test_conn();
+        let proj = create_project(&conn, r"D:\科研\PinOrderTest", None).unwrap();
+
+        let s1 = create_local_session(&conn, &proj.id, Some("Session Oldest"), None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        let s2 = create_local_session(&conn, &proj.id, Some("Session Middle"), None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        let s3 = create_local_session(&conn, &proj.id, Some("Session Newest"), None).unwrap();
+
+        // Default order: newest updated_at first
+        let list0 = list_projects(&conn, true, None).unwrap();
+        let ids0: Vec<String> = list0[0].sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids0, vec![s3.id.clone(), s2.id.clone(), s1.id.clone()]);
+        assert!(list0[0].sessions.iter().all(|s| !s.pinned));
+
+        let rev_before_pin = get_db_revision(&conn).unwrap();
+
+        // Pin oldest session s1 -> jumps to top, keeps original updated_at
+        let s1_pinned = set_session_pinned(&conn, &s1.id, true).unwrap();
+        assert!(s1_pinned.pinned);
+        assert!(s1_pinned.pinned_at.is_some());
+        assert_eq!(s1_pinned.updated_at, s1.updated_at);
+
+        let rev_after_pin = get_db_revision(&conn).unwrap();
+        assert_ne!(rev_before_pin, rev_after_pin);
+
+        let list1 = list_projects(&conn, true, None).unwrap();
+        let ids1: Vec<String> = list1[0].sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids1, vec![s1.id.clone(), s3.id.clone(), s2.id.clone()]);
+        assert!(list1[0].sessions[0].pinned);
+
+        // Pin s2 later -> most recently pinned sits above s1
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        let s2_pinned = set_session_pinned(&conn, &s2.id, true).unwrap();
+        assert!(s2_pinned.pinned);
+        let list2 = list_projects(&conn, true, None).unwrap();
+        let ids2: Vec<String> = list2[0].sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids2, vec![s2.id.clone(), s1.id.clone(), s3.id.clone()]);
+
+        // Unpin s2 -> returns to natural updated_at order behind s1 (pinned) and s3 (newer)
+        let s2_unpinned = set_session_pinned(&conn, &s2.id, false).unwrap();
+        assert!(!s2_unpinned.pinned);
+        assert!(s2_unpinned.pinned_at.is_none());
+        let list3 = list_projects(&conn, true, None).unwrap();
+        let ids3: Vec<String> = list3[0].sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids3, vec![s1.id.clone(), s3.id.clone(), s2.id.clone()]);
+    }
+
+    #[test]
+    fn test_delete_session_without_files_keeps_disk_files_intact() {
+        let conn = test_conn();
+        let ws_dir = std::env::temp_dir().join(format!("ow-del-only-{}", Uuid::new_v4()));
+        fs::create_dir_all(ws_dir.join("step1")).unwrap();
+        let exclusive_file = ws_dir.join("step1").join("volcano.png");
+        fs::write(&exclusive_file, b"png-bytes").unwrap();
+        let ws_str = ws_dir.to_string_lossy().into_owned();
+
+        let (sess, _) = register_assets(
+            &conn,
+            RegisterAssetInput {
+                conversation_id: "conv-del-only".into(),
+                workspace: Some(ws_str),
+                task_dir: Some("step1".into()),
+                path: Some("step1/volcano.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let outcome = delete_session_with_options(&conn, &sess.id, false).unwrap();
+        assert!(!outcome.delete_files);
+        assert_eq!(outcome.deleted_file_count, 0);
+        assert_eq!(outcome.removed_empty_dirs, 0);
+        assert!(get_session_detail_opt(&conn, &sess.id).unwrap().is_none());
+        assert!(exclusive_file.is_file(), "delete_files=false must NEVER delete disk files");
+        assert!(ws_dir.is_dir());
+
+        let _ = fs::remove_dir_all(&ws_dir);
+    }
+
+    #[test]
+    fn test_delete_session_with_files_only_deletes_exclusive_and_protects_shared_external_and_root() {
+        let conn = test_conn();
+        let sandbox = std::env::temp_dir().join(format!("ow-del-safe-{}", Uuid::new_v4()));
+        let ws_dir = sandbox.join("workspace");
+        let ext_dir = sandbox.join("external_cohort");
+        fs::create_dir_all(ws_dir.join("step_a").join("nested")).unwrap();
+        fs::create_dir_all(ws_dir.join("step_b_protected")).unwrap();
+        fs::create_dir_all(ws_dir.join("shared")).unwrap();
+        fs::create_dir_all(&ext_dir).unwrap();
+
+        let excl_1 = ws_dir.join("step_a").join("exclusive_1.png");
+        let excl_2 = ws_dir.join("step_a").join("nested").join("exclusive_2.tsv");
+        let excl_in_b = ws_dir.join("step_b_protected").join("a_temp.png");
+        let shared_file = ws_dir.join("shared").join("cohort.csv");
+        let untracked_file = ws_dir.join("untracked_raw.fastq");
+        let ext_file = ext_dir.join("external_matrix.h5ad");
+        let outside_secret = sandbox.join("outside_secret.txt");
+        let outside_abs_sneaky = sandbox.join("outside_abs.csv");
+
+        fs::write(&excl_1, b"exclusive-1-payload").unwrap();
+        fs::write(&excl_2, b"gene\tlogFC\nTP53\t2.1\n").unwrap();
+        fs::write(&excl_in_b, b"temp-fig").unwrap();
+        fs::write(&shared_file, b"sample,group\ns1,ctrl\n").unwrap();
+        fs::write(&untracked_file, b"@READ1\nACGT\n+\nIIII\n").unwrap();
+        fs::write(&ext_file, b"h5ad-external").unwrap();
+        fs::write(&outside_secret, b"do-not-delete").unwrap();
+        fs::write(&outside_abs_sneaky, b"do-not-delete-abs").unwrap();
+
+        let ws_str = ws_dir.to_string_lossy().into_owned();
+
+        // Session A owns exclusive files, a shared file, an external file, and a file inside B's task_dir
+        let (sess_a, _) = register_assets(
+            &conn,
+            RegisterAssetInput {
+                conversation_id: "conv-sess-a".into(),
+                workspace: Some(ws_str.clone()),
+                task_dir: Some("step_a".into()),
+                assets: Some(vec![
+                    RegisterAssetItemInput {
+                        path: "step_a/exclusive_1.png".into(),
+                        category: None,
+                        role: None,
+                        description: None,
+                        depends_on: None,
+                    },
+                    RegisterAssetItemInput {
+                        path: "step_a/nested/exclusive_2.tsv".into(),
+                        category: None,
+                        role: None,
+                        description: None,
+                        depends_on: None,
+                    },
+                    RegisterAssetItemInput {
+                        path: "step_b_protected/a_temp.png".into(),
+                        category: None,
+                        role: None,
+                        description: None,
+                        depends_on: None,
+                    },
+                    RegisterAssetItemInput {
+                        path: "shared/cohort.csv".into(),
+                        category: None,
+                        role: None,
+                        description: None,
+                        depends_on: None,
+                    },
+                    RegisterAssetItemInput {
+                        path: ext_file.to_string_lossy().into_owned(),
+                        category: None,
+                        role: None,
+                        description: None,
+                        depends_on: None,
+                    },
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Session B shares workspace, references `shared/cohort.csv`, and owns `task_dir = "step_b_protected"`
+        let (sess_b, _) = register_assets(
+            &conn,
+            RegisterAssetInput {
+                conversation_id: "conv-sess-b".into(),
+                workspace: Some(ws_str.clone()),
+                task_dir: Some("step_b_protected".into()),
+                path: Some("shared/cohort.csv".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(sess_a.project_id, sess_b.project_id);
+
+        // Inject adversarial/malformed asset rows directly into Session A to verify defense-in-depth:
+        // (1) workspace root itself, (2) '..' traversal to real outside file,
+        // (3) non-external flagged absolute outside file, (4) missing file.
+        let mut rec_a = load_session_record(&conn, &sess_a.id).unwrap().unwrap();
+        let make_synthetic = |id: &str, path: String| BioAssetItem {
+            id: id.into(),
+            category: "file".into(),
+            role: "other".into(),
+            name: "synthetic".into(),
+            path,
+            file_uri: String::new(),
+            description: String::new(),
+            depends_on: vec![],
+            status: "valid".into(),
+            stale_reasons: vec![],
+            source: "agent".into(),
+            external: false,
+            extension: String::new(),
+            language: None,
+            preview_kind: "other".into(),
+            exists: true,
+            size_bytes: 10,
+            updated_at: now_iso_ms(),
+        };
+        rec_a.assets.push(make_synthetic("A90", ws_str.clone()));
+        rec_a.assets.push(make_synthetic("A91", "../outside_secret.txt".into()));
+        rec_a.assets.push(make_synthetic(
+            "A92",
+            outside_abs_sneaky.to_string_lossy().into_owned(),
+        ));
+        rec_a.assets.push(make_synthetic("A93", "step_a/already_gone.png".into()));
+        save_session_record(&conn, &rec_a).unwrap();
+
+        // Preview must accurately separate deletable exclusive files from protected ones
+        let preview = preview_session_delete_files(&conn, &sess_a.id).unwrap();
+        assert_eq!(preview.total_deletable_count, 3);
+        let preview_paths: Vec<String> = preview.deletable_files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(
+            preview_paths,
+            vec![
+                "step_a/exclusive_1.png".to_string(),
+                "step_a/nested/exclusive_2.tsv".to_string(),
+                "step_b_protected/a_temp.png".to_string(),
+            ]
+        );
+        assert_eq!(preview.skipped_shared_count, 1);
+        assert_eq!(preview.skipped_external_count, 2); // external_matrix.h5ad + outside_abs_sneaky
+        assert_eq!(preview.skipped_missing_count, 1); // already_gone.png
+        assert_eq!(preview.skipped_unsafe_count, 2); // workspace root + ../outside_secret.txt
+
+        // Execute delete with files
+        let result = delete_session_with_options(&conn, &sess_a.id, true).unwrap();
+        assert!(result.delete_files);
+        assert_eq!(result.deleted_file_count, 3);
+        assert!(result.failed_files.is_empty());
+
+        // Exclusive files deleted; empty exclusive dirs (`step_a/nested`, `step_a`) cleaned up
+        assert!(!excl_1.exists());
+        assert!(!excl_2.exists());
+        assert!(!excl_in_b.exists());
+        assert!(!ws_dir.join("step_a").join("nested").exists());
+        assert!(!ws_dir.join("step_a").exists());
+
+        // Protected files & directories MUST remain completely untouched!
+        assert!(ws_dir.is_dir(), "Project workspace root must NEVER be deleted");
+        assert!(
+            ws_dir.join("step_b_protected").is_dir(),
+            "Another session's task_dir must NEVER be removed even when empty"
+        );
+        assert!(shared_file.is_file(), "Shared file referenced by Session B must NOT be deleted");
+        assert!(untracked_file.is_file(), "Untracked workspace file must NOT be deleted");
+        assert!(ext_file.is_file(), "External asset outside workspace must NOT be deleted");
+        assert!(outside_secret.is_file(), "Traversal target outside workspace must NOT be deleted");
+        assert!(outside_abs_sneaky.is_file(), "Absolute outside path must NOT be deleted");
+
+        // Session A deleted from DB; Session B still intact
+        assert!(get_session_detail_opt(&conn, &sess_a.id).unwrap().is_none());
+        assert!(get_session_detail_opt(&conn, &sess_b.id).unwrap().is_some());
+
+        // Also test last session in a project deleting its sole workspace file -> workspace root STILL preserved!
+        let solo_ws = sandbox.join("solo_workspace");
+        fs::create_dir_all(&solo_ws).unwrap();
+        let solo_file = solo_ws.join("only_plot.png");
+        fs::write(&solo_file, b"solo-plot").unwrap();
+        let (sess_c, _) = register_assets(
+            &conn,
+            RegisterAssetInput {
+                conversation_id: "conv-solo-c".into(),
+                workspace: Some(solo_ws.to_string_lossy().into_owned()),
+                path: Some("only_plot.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let solo_res = delete_session_with_options(&conn, &sess_c.id, true).unwrap();
+        assert_eq!(solo_res.deleted_file_count, 1);
+        assert!(!solo_file.exists());
+        assert!(
+            solo_ws.is_dir(),
+            "Empty project root directory must STILL remain intact after deleting last session's files"
+        );
+
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn test_delete_session_with_files_blocks_symlink_escape_when_supported() {
+        let conn = test_conn();
+        let sandbox = std::env::temp_dir().join(format!("ow-del-sym-{}", Uuid::new_v4()));
+        let ws_dir = sandbox.join("ws");
+        let outside_dir = sandbox.join("outside");
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_target = outside_dir.join("victim.txt");
+        fs::write(&outside_target, b"precious-outside-data").unwrap();
+        let link_path = ws_dir.join("escape_link.txt");
+
+        #[cfg(unix)]
+        let symlink_created = std::os::unix::fs::symlink(&outside_target, &link_path).is_ok();
+        #[cfg(windows)]
+        let symlink_created = std::os::windows::fs::symlink_file(&outside_target, &link_path).is_ok();
+
+        if !symlink_created {
+            let _ = fs::remove_dir_all(&sandbox);
+            return;
+        }
+
+        let proj = create_project(&conn, &ws_dir.to_string_lossy(), None).unwrap();
+        let sess = create_local_session(&conn, &proj.id, Some("Symlink Guard"), None).unwrap();
+        let mut rec = load_session_record(&conn, &sess.id).unwrap().unwrap();
+        rec.assets.push(BioAssetItem {
+            id: "A01".into(),
+            category: "data".into(),
+            role: "raw_data".into(),
+            name: "escape_link.txt".into(),
+            path: "escape_link.txt".into(),
+            file_uri: String::new(),
+            description: String::new(),
+            depends_on: vec![],
+            status: "valid".into(),
+            stale_reasons: vec![],
+            source: "agent".into(),
+            external: false,
+            extension: ".txt".into(),
+            language: None,
+            preview_kind: "text".into(),
+            exists: true,
+            size_bytes: 21,
+            updated_at: now_iso_ms(),
+        });
+        save_session_record(&conn, &rec).unwrap();
+
+        let preview = preview_session_delete_files(&conn, &sess.id).unwrap();
+        assert_eq!(preview.total_deletable_count, 0);
+        assert_eq!(preview.skipped_unsafe_count, 1);
+
+        let res = delete_session_with_options(&conn, &sess.id, true).unwrap();
+        assert_eq!(res.deleted_file_count, 0);
+        assert!(outside_target.is_file(), "Symlink target outside workspace must NEVER be deleted");
+        assert!(fs::symlink_metadata(&link_path).is_ok(), "Symlink itself must be skipped safely");
+
+        let _ = fs::remove_dir_all(&sandbox);
     }
 }

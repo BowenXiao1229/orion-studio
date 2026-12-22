@@ -475,6 +475,24 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         "UPDATE scholar_papers SET updated_at = created_at WHERE TRIM(updated_at) = ''",
         [],
     )?;
+    // v1.8.4 migration: add `pinned` and `pinned_at` to `omicwork_sessions` for pinned session sorting
+    if !table_has_column(conn, "omicwork_sessions", "pinned")? {
+        conn.execute(
+            "ALTER TABLE omicwork_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "omicwork_sessions", "pinned_at")? {
+        conn.execute(
+            "ALTER TABLE omicwork_sessions ADD COLUMN pinned_at TEXT",
+            [],
+        )?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_omicwork_sessions_project_pinned_updated
+         ON omicwork_sessions(project_id, pinned DESC, pinned_at DESC, updated_at DESC)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -1011,6 +1029,8 @@ CREATE TABLE IF NOT EXISTS omicwork_sessions (
   assets_json TEXT NOT NULL DEFAULT '[]',
   notes_json TEXT NOT NULL DEFAULT '[]',
   pending_feedback_json TEXT NOT NULL DEFAULT '[]',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  pinned_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_mcp_activity_at TEXT
@@ -1677,5 +1697,84 @@ model = "should-ignore-section"
             )
             .unwrap();
         assert_eq!(after, 0);
+    }
+
+    #[test]
+    fn test_v184_omicwork_sessions_pinned_migration_idempotent() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE omicwork_projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    workspace_path TEXT NOT NULL UNIQUE,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    collapsed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO omicwork_projects (id, name, workspace_path, created_at, updated_at)
+                VALUES ('proj-legacy', 'LegacyBio', 'D:\\LegacyBio', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+
+                CREATE TABLE omicwork_sessions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES omicwork_projects(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL DEFAULT '',
+                    workspace_path TEXT NOT NULL DEFAULT '',
+                    task_dir TEXT,
+                    language TEXT NOT NULL DEFAULT 'zh-CN',
+                    goal_title TEXT NOT NULL DEFAULT '',
+                    goal_summary TEXT NOT NULL DEFAULT '',
+                    source_harness TEXT NOT NULL DEFAULT 'mcp',
+                    decisions_json TEXT NOT NULL DEFAULT '[]',
+                    results_json TEXT NOT NULL DEFAULT '[]',
+                    assets_json TEXT NOT NULL DEFAULT '[]',
+                    notes_json TEXT NOT NULL DEFAULT '[]',
+                    pending_feedback_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_mcp_activity_at TEXT
+                );
+                INSERT INTO omicwork_sessions (id, project_id, title, workspace_path, created_at, updated_at)
+                VALUES ('ow-legacy-1', 'proj-legacy', 'Old Session', 'D:\\LegacyBio', '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z');",
+            )
+            .unwrap();
+
+        assert!(!table_has_column(&legacy, "omicwork_sessions", "pinned").unwrap());
+        assert!(!table_has_column(&legacy, "omicwork_sessions", "pinned_at").unwrap());
+
+        init_db(&legacy).unwrap();
+        init_db(&legacy).unwrap();
+
+        assert!(table_has_column(&legacy, "omicwork_sessions", "pinned").unwrap());
+        assert!(table_has_column(&legacy, "omicwork_sessions", "pinned_at").unwrap());
+
+        let (pinned, pinned_at): (i64, Option<String>) = legacy
+            .query_row(
+                "SELECT pinned, pinned_at FROM omicwork_sessions WHERE id = 'ow-legacy-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pinned, 0);
+        assert_eq!(pinned_at, None);
+
+        legacy
+            .execute(
+                "UPDATE omicwork_sessions SET pinned = 1, pinned_at = '2026-12-20T10:00:00.000Z' WHERE id = 'ow-legacy-1'",
+                [],
+            )
+            .unwrap();
+        init_db(&legacy).unwrap();
+
+        let (pinned_after, pinned_at_after): (i64, Option<String>) = legacy
+            .query_row(
+                "SELECT pinned, pinned_at FROM omicwork_sessions WHERE id = 'ow-legacy-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pinned_after, 1);
+        assert_eq!(pinned_at_after.as_deref(), Some("2026-12-20T10:00:00.000Z"));
     }
 }

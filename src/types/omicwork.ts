@@ -68,6 +68,8 @@ export interface OmicWorkSessionSummary {
   goalTitle: string;
   taskDir: string | null;
   sourceHarness: string;
+  pinned?: boolean;
+  pinnedAt?: string | null;
   updatedAt: string;
   createdAt: string;
   pendingDecisions: number;
@@ -260,9 +262,49 @@ export interface OmicWorkSessionDetail {
   needsChangesDecisionIds: string[];
   staleResultIds: string[];
   staleAssetIds: string[];
+  pinned?: boolean;
+  pinnedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastMcpActivityAt?: string | null;
+}
+
+export interface OmicWorkDeleteFileCandidate {
+  assetId: string;
+  path: string;
+  absPath: string;
+  sizeBytes: number;
+  category: string;
+  role: string;
+}
+
+export interface OmicWorkDeleteSkippedFile {
+  path: string;
+  reason: string;
+}
+
+export interface OmicWorkDeleteFilesPreview {
+  sessionId: string;
+  sessionTitle: string;
+  workspace: string | null;
+  deletableFiles: OmicWorkDeleteFileCandidate[];
+  totalDeletableCount: number;
+  totalDeletableBytes: number;
+  skippedSharedCount: number;
+  skippedExternalCount: number;
+  skippedMissingCount: number;
+  skippedUnsafeCount: number;
+  skippedFiles: OmicWorkDeleteSkippedFile[];
+}
+
+export interface OmicWorkDeleteSessionResult {
+  sessionId: string;
+  deleteFiles: boolean;
+  deletedFileCount: number;
+  deletedBytes: number;
+  removedEmptyDirs: number;
+  skippedFiles: OmicWorkDeleteSkippedFile[];
+  failedFiles: OmicWorkDeleteSkippedFile[];
 }
 
 export interface ScanWorkspaceSummary {
