@@ -3,7 +3,7 @@ import type { CodexUsage } from "./orion";
 export type { CodexUsage };
 
 // ============================================================
-// Orion Studio v1.8.3 — OmicWork TypeScript Contract
+// Orion Studio v1.8.4 — OmicWork TypeScript Contract
 // Strictly aligned with Rust serde(rename_all = "camelCase") DTOs
 // ============================================================
 
